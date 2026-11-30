@@ -5,7 +5,7 @@ A native Final Cut Pro subtitle title with bold white SF Pro Display text, a thi
 ## Caption a clip
 
 1. Open the project you want to edit. In the **timeline at the bottom**, click the body of the clip that contains the speech. A **yellow border** shows which clip is selected.
-2. In the menu bar, choose **Edit → Generate Captions → Subtitles**. Holding **Shift** and **Command** while pressing **S** does the same thing. On first use, let Final Cut download its speech model if prompted.
+2. In the menu bar, choose **Edit → Generate Captions → Subtitles**. The shortcut shown beside **Subtitles** comes from your active Final Cut command set. On first use, let Final Cut download its speech model if prompted.
 3. Final Cut places individual subtitle title clips above the selected footage. Click the timeline ruler over one of these titles to see the words in the viewer. The subtitles follow the timing of the speech.
 4. To fix a word, select the title clip that contains it. Press **⌘4** to show the inspector, open the **Text** inspector, and edit the sentence in its text box. The viewer updates as you type.
 5. To change timing, drag the left or right edge of that title in the timeline. You can also type quotation marks, asterisks, or a line break in the text.
