@@ -5,11 +5,11 @@ Select a speaking clip in Final Cut Pro and press **Command–Shift–J (⇧⌘J
 ## Caption one clip
 
 1. Open the project you want to edit. In the **timeline at the bottom**, click the body of the video or audio clip containing the speech. Look for a yellow border around that clip.
-2. Hold **Command** and **Shift**, tap **J**, then release. On a Windows keyboard where **Alt** acts as Mac Command, use **Alt + Shift + J**. Keep Final Cut in front to watch the titles appear. If you switch apps during transcription, return to the same project so the helper can finish quoting. The helper uses the language already selected in Final Cut’s Spoken Language dialog. On first use, Final Cut may need to download its speech model.
+2. Hold **Command** and **Shift**, tap **J**, then release. On a Windows keyboard where **Alt** acts as Mac Command, use **Alt + Shift + J**. Keep Final Cut in front to watch the titles appear. If you switch projects or restart Final Cut before the quotes appear, return to the project and select the original speaking clip. The helper resumes its pending titles. You can also press the shortcut again to finish that clip. The helper uses the language already selected in Final Cut’s Spoken Language dialog. On first use, Final Cut may need to download its speech model.
 3. Click the timeline ruler above one of the new title clips to see the quoted phrase in the viewer.
 4. To correct a word, click that **title clip** above the footage. Open **Text** in the inspector at the upper right. If the inspector is hidden, press **Command–4** to show it. Click between the quotation marks and edit the words. To adjust timing, drag an edge of the title in the timeline.
 
-For captions you already generated, select one or more **SF Outline** titles and press **Command–Shift–J** to quote just those titles. To quote all generated SF Outline titles in the open project, click the **quotation-bubble icon in the Mac menu bar** and choose **Quote Existing Titles in This Timeline**. Both commands recognize existing quotation marks. The menu also shows progress and the result of the last run.
+For captions you already generated, select one or more **SF Outline** titles and press **Command–Shift–J** to quote just those titles. To quote all generated SF Outline titles in the open project, click the **quotation-bubble icon in the Mac menu bar** and choose **Quote Existing Titles in This Timeline**. Both commands recognize existing quotation marks. The quotation-bubble icon shows an ellipsis while the helper works. Open its menu for progress or the result of the last run.
 
 ## Install
 
@@ -38,4 +38,6 @@ Run the checks from the repository root on a Mac. Supply the path to the factory
 python3 tests/test_style.py "/path/to/Subtitle.moti"
 swiftc -parse-as-library Helper/Sources/CaptionText.swift tests/CaptionTextTests.swift -o /tmp/sf-outline-text-tests
 /tmp/sf-outline-text-tests
+swiftc -parse-as-library Helper/Sources/CaptionRecovery.swift tests/CaptionRecoveryTests.swift -o /tmp/sf-outline-recovery-tests
+/tmp/sf-outline-recovery-tests
 ```

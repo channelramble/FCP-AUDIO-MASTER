@@ -29,6 +29,19 @@ struct TimelineClip {
     struct Key: Hashable { let label, start, end: String }
     var key: Key { Key(label:label, start:start, end:end) }
 
+    var captionID: String {
+        // FCP derives the displayed name from the first line. Adding outer quotes
+        // may change only its opening mark when the title contains a hard return.
+        let suffix = " - SF Outline"
+        let body = name.hasSuffix(suffix) ? String(name.dropLast(suffix.count)) : name
+        let marks = CharacterSet(charactersIn: "\"“”").union(.whitespacesAndNewlines)
+        return captionFingerprint(start, end, body.trimmingCharacters(in: marks))
+    }
+
+    func sourceID(in project: String) -> String {
+        captionFingerprint(project, label, start, end)
+    }
+
     func contains(_ clip: TimelineClip) -> Bool {
         // FCP exposes both handles in the project's display units, including drop-frame timecode.
         func parts(_ value: String) -> [Int] { value.split(whereSeparator: { !$0.isNumber }).compactMap { Int($0) } }
@@ -73,12 +86,16 @@ struct FinalCut {
         throw CaptionError("Open a project and click a speaking clip in its timeline.")
     }
 
+    var isOpen: Bool {
+        !process.isTerminated && projectButton.string("AXTitle") == projectName && area.role == "AXLayoutArea"
+    }
+
     func checkProject() throws {
-        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == process.processIdentifier,
-              projectButton.string("AXTitle") == projectName, area.role == "AXLayoutArea" else {
-            throw CaptionError("Paused because you switched away. Return to your project and use Quote Existing Titles.")
-        }
         try Task.checkCancellation()
+        guard isOpen else { throw CaptionError("Project changed. Pending quotation marks are saved for when you return.") }
+        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == process.processIdentifier else {
+            throw CaptionError("Return to Final Cut to finish the pending quotation marks.")
+        }
     }
 
     /// Let native transcription continue while an editor briefly checks another app.
@@ -87,8 +104,8 @@ struct FinalCut {
         let deadline = Date().addingTimeInterval(600)
         while NSWorkspace.shared.frontmostApplication?.processIdentifier != process.processIdentifier {
             try Task.checkCancellation()
-            guard !process.isTerminated, Date() < deadline else {
-                throw CaptionError("Return to Final Cut and use Quote Existing Titles to finish.")
+            guard Date() < deadline, isOpen else {
+                throw CaptionError("Pending quotation marks are saved for when you return to the project.")
             }
             try await Task.sleep(nanoseconds: 350_000_000)
         }
@@ -139,6 +156,18 @@ struct FinalCut {
 extension FinalCut {
     var activeSheet: AXUIElement? {
         (window.attribute("AXSheets") as? [AXUIElement])?.first ?? window.children.first { $0.role == "AXSheet" }
+    }
+
+    // Checking the front window's sheet is cheap even on a long timeline. Final
+    // Cut may receive its native keyboard command before a hot key registers.
+    static func showsSpeechSheet(in process: NSRunningApplication) -> Bool {
+        let ax = AXUIElementCreateApplication(process.processIdentifier)
+        guard let window = ax.element("AXMainWindow"),
+              let sheet = window.element("AXSheet") ?? (window.attribute("AXSheets") as? [AXUIElement])?.first
+                ?? window.children.first(where: { $0.role == "AXSheet" }) else { return false }
+        return sheet.firstDescendant(depth:3, matching:{
+            $0.role == "AXStaticText" && ["Spoken Language", "Generating Captions"].contains($0.string("AXValue"))
+        }) != nil
     }
 
     /// Recent Final Cut versions present a spoken-language sheet even for an installed speech model.
