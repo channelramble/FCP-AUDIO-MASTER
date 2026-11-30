@@ -35,4 +35,5 @@ if [[ -z "$current" || "$current" == "$uid" || "$current" == *'/Subtitles.locali
 else
   print "To switch from your custom subtitle default, right-click SF Outline in Titles and choose Make Default Subtitle."
 fi
-print 'Select a speaking clip in the timeline and press Shift-Command-S. Correct any words in the Text inspector.'
+"$PWD/Helper/install.zsh"
+print 'In Final Cut, select a speaking clip and press Command–Shift–J. Edit the quoted words in the Text inspector.'
