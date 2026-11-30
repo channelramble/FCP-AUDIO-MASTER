@@ -3,6 +3,7 @@ from collections import Counter
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 import unittest
 import xml.etree.ElementTree as ET
 
@@ -77,6 +78,38 @@ class SubtitleStyleTests(unittest.TestCase):
         self.assertEqual(float(opacity.get("value")), 0)
         animation = self.output.find(".//scenenode[@name='Animation Style']/parameter[@name='Object']/parameter[@name='Animation Style']")
         self.assertEqual(float(animation.get("value")), 0)
+
+    def test_install_reinstall_and_protection_of_edits(self):
+        builder = ROOT / "Style/build-title.zsh"
+        with tempfile.TemporaryDirectory(prefix="SF Outline test ") as tmp:
+            destination = Path(tmp) / "Titles" / "SF Outline"
+            command = [str(builder), str(FACTORY.resolve()), str(destination)]
+            subprocess.run(command, check=True)
+            title = destination / "SF Outline.moti"
+            self.assertTrue(title.read_bytes().startswith(b'<?xml'))
+            self.assertTrue((destination / "large.png").is_file())
+            self.assertTrue((destination / "small.png").is_file())
+            originally_written = title.stat().st_mtime_ns
+            subprocess.run(command, check=True)
+            self.assertEqual(originally_written, title.stat().st_mtime_ns)
+            custom = title.read_bytes().replace(b"Your caption", b"Custom title")
+            title.write_bytes(custom)
+            blocked = subprocess.run(command, capture_output=True)
+            self.assertNotEqual(blocked.returncode, 0)
+            self.assertEqual(title.read_bytes(), custom)
+
+    def test_bad_update_preserves_existing_title(self):
+        builder = ROOT / "Style/build-title.zsh"
+        with tempfile.TemporaryDirectory() as tmp:
+            destination = Path(tmp) / "SF Outline"
+            subprocess.run([str(builder), str(FACTORY.resolve()), str(destination)], check=True)
+            title = destination / "SF Outline.moti"
+            expected = title.read_bytes()
+            invalid = Path(tmp) / "unrecognized.moti"
+            invalid.write_text("<ozml/>")
+            result = subprocess.run([str(builder), str(invalid), str(destination)], capture_output=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(title.read_bytes(), expected)
 
     def test_unknown_factory_layout_fails_closed(self):
         result = transform(b"<ozml><scene/></ozml>")
