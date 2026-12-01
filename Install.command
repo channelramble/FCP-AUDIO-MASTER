@@ -36,4 +36,9 @@ else
   print "To switch from your custom subtitle default, right-click SF Outline in Titles and choose Make Default Subtitle."
 fi
 "$PWD/Helper/install.zsh"
+# AppKit can leave the service shortcut blank until an explicit app binding exists.
+if ! /usr/bin/defaults read "$domain" NSUserKeyEquivalents 2>/dev/null | /usr/bin/grep -Fq '"Generate Quoted Captions"'; then
+  /usr/bin/defaults write "$domain" NSUserKeyEquivalents -dict-add 'Generate Quoted Captions' '@$j'
+fi
+print 'If Final Cut was open during installation, reopen it to load the shortcut.'
 print 'In Final Cut, select a speaking clip and press Command–Shift–J. Edit the quoted words in the Text inspector.'

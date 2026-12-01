@@ -5,18 +5,21 @@ Select a speaking clip in Final Cut Pro and press **Command–Shift–J (⇧⌘J
 ## Caption one clip
 
 1. Open the project you want to edit. In the **timeline at the bottom**, click the body of the video or audio clip containing the speech. Look for a yellow border around that clip.
-2. Hold **Command** and **Shift**, tap **J**, then release. On a Windows keyboard where **Alt** acts as Mac Command, use **Alt + Shift + J**. Keep Final Cut in front to watch the titles appear. If you switch projects or restart Final Cut before the quotes appear, return to the project and select the original speaking clip. The helper resumes its pending titles. You can also press the shortcut again to finish that clip. The helper uses the language already selected in Final Cut’s Spoken Language dialog. On first use, Final Cut may need to download its speech model.
+2. Hold **Command** and **Shift**, tap **J**, then release. On a Windows keyboard where **Alt** acts as Mac Command, use **Alt + Shift + J**. Keep Final Cut in front until the words appear. If interrupted, select the original speaking clip and press the shortcut again to finish its pending titles. The helper uses the language already selected in Final Cut’s Spoken Language dialog. On first use, Final Cut may need to download its speech model.
 3. Click the timeline ruler above one of the new title clips to see the quoted phrase in the viewer.
 4. To correct a word, click that **title clip** above the footage. Open **Text** in the inspector at the upper right. If the inspector is hidden, press **Command–4** to show it. Click between the quotation marks and edit the words. To adjust timing, drag an edge of the title in the timeline.
 
-For captions you already generated, select one or more **SF Outline** titles and press **Command–Shift–J** to quote just those titles. To quote all generated SF Outline titles in the open project, click the **quotation-bubble icon in the Mac menu bar** and choose **Quote Existing Titles in This Timeline**. Both commands recognize existing quotation marks. The quotation-bubble icon shows an ellipsis while the helper works. Open its menu for progress or the result of the last run.
+If you prefer the menu, choose **Final Cut Pro → Services → Generate Quoted Captions**. This is the command that transcribes and quotes in one step. Final Cut’s built-in **Edit → Generate Captions → Subtitles** runs Apple’s transcription by itself.
+
+For titles already generated, select the SF Outline titles and use the same command. **Final Cut Pro → Services → Quote Existing SF Outline Titles** applies quotes to all generated SF Outline titles in the open timeline. Repeated runs recognize existing quotes.
 
 ## Install
 
-1. Download the **SF-Outline-Captions** ZIP from [GitHub Releases](https://github.com/channelramble/sf-outline-captions/releases/latest), extract it, and double-click **Install.command**. It installs the title, starts **SF Outline Quotes**, and selects SF Outline as the default when the current default is Apple’s subtitle title.
-2. In **System Settings → Privacy & Security → Accessibility**, turn on **SF Outline Quotes**. If it’s missing, use **+** to add the installed app from **Applications** or your user’s **Applications** folder. The helper uses this permission to edit the generated title text in Final Cut.
-3. If Final Cut uses a different title, open **Titles → Outline Captions**, right-click **SF Outline**, and choose **Make Default Subtitle**.
-4. The helper listens for the shortcut while Final Cut is in front. To start it automatically on future logins, click its quotation-bubble menu and choose **Open at Login**. You can also open **SF Outline Quotes** from Applications at any time.
+1. Download the ZIP from [GitHub Releases](https://github.com/channelramble/sf-outline-captions/releases/latest), extract it, and double-click **Install.command**. It registers the two Final Cut services and installs the SF Outline title.
+2. In **System Settings → Privacy & Security → Accessibility**, enable **SF Outline Quotes** so the command can edit title text. Existing installations retain their permission.
+3. If Final Cut uses a different subtitle style, right-click **Titles → Outline Captions → SF Outline** and choose **Make Default Subtitle**.
+
+macOS launches the service when invoked. It exits after the command finishes. The app also exits after its installer or a Finder launch. The previous login item is removed on upgrade. If your custom Final Cut command set already assigns **Command–Shift–J** to Apple’s Subtitles command, remove that binding in **Final Cut Pro → Command Sets → Customize**, or invoke **Generate Quoted Captions** from Services.
 
 The release helper is signed with an Apple Development certificate. It has not been notarized. macOS may ask you to approve a downloaded app under **Privacy & Security**.
 
@@ -30,7 +33,7 @@ The installer uses the factory Subtitle template from your installed copy of Fin
 ~/Movies/Motion Templates.localized/Titles.localized/Outline Captions/SF Outline/
 ```
 
-`Style/SF Outline.xsl` defines the styling. `Helper/Sources` contains the Swift menu-bar app. The release ZIP includes the compiled helper. Installing from a source checkout builds the helper with the Xcode Command Line Tools. To restore Apple’s default title, right-click **Titles → Subtitles → Subtitle** and choose **Make Default Subtitle**. Existing projects use the installed SF Outline title to render.
+`Style/SF Outline.xsl` defines the styling. `Helper/Sources` contains the on-demand Swift service. The release ZIP includes the compiled helper. Installing from a source checkout builds the helper with the Xcode Command Line Tools. To restore Apple’s default title, right-click **Titles → Subtitles → Subtitle** and choose **Make Default Subtitle**. Existing projects use the installed SF Outline title to render.
 
 Run the checks from the repository root on a Mac. Supply the path to the factory Subtitle.moti for the style checks.
 

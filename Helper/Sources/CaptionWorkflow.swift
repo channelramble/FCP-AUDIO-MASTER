@@ -3,7 +3,6 @@ import AppKit
 enum CaptionAction {
     case selection
     case existing
-    case resume(CaptionReceipt)
 }
 
 @MainActor
@@ -12,44 +11,12 @@ final class CaptionWorkflow {
     private let status: (String) -> Void
     init(status: @escaping (String) -> Void) { self.status = status }
 
-    var hasPending: Bool { recovery.receipts.values.contains { !$0.finished } }
-
     func forgetPending(_ id: String?) {
         if let id, recovery.receipts[id]?.finished == false { recovery.discard(id) }
     }
 
-    /// The editor can also start speech from Final Cut's own menu. Observe the
-    /// selected source while its speech sheet is open, without pressing Generate.
-    func observeNativeSpeech(in fcp: FinalCut) {
-        let selection = fcp.selected
-        guard selection.count == 1 else { return }
-        let source = TimelineClip(selection[0])
-        guard source.element.role == "AXLayoutItem", !source.isTitle,
-              !source.start.isEmpty, !source.end.isEmpty else { return }
-        let project = captionFingerprint(fcp.projectName)
-        let id = source.sourceID(in:project)
-        guard recovery.receipts[id]?.finished != false else { return }
-        let before = fcp.titles().filter { $0.isOutline && source.contains($0) }
-        recovery.save(CaptionReceipt(project:project, source:id, before:Set(before.map(\.captionID))))
-    }
-
-    /// Recover only when the editor returns to the project and the originating
-    /// source or one of its known titles is selected. Never start speech from a timer.
-    func resumable(in fcp: FinalCut, selection: [AXUIElement]) -> CaptionReceipt? {
-        guard selection.count == 1, fcp.activeSheet == nil else { return nil }
-        let project = captionFingerprint(fcp.projectName)
-        let clip = TimelineClip(selection[0])
-        if clip.isOutline {
-            return recovery.receipts.values.first {
-                !$0.finished && $0.project == project && $0.titles.contains(clip.captionID)
-            }
-        }
-        guard let receipt = recovery.receipts[clip.sourceID(in:project)], !receipt.finished else { return nil }
-        let current = fcp.titles().filter { $0.isOutline && clip.contains($0) }
-        return receipt.candidates(from:Set(current.map(\.captionID))).isEmpty ? nil : receipt
-    }
-
     func run(_ action: CaptionAction, in fcp: FinalCut, selection: [AXUIElement]) async throws -> String {
+        var fcp = fcp
         try fcp.checkProject()
         let project = captionFingerprint(fcp.projectName)
         var targets: [TimelineClip]
@@ -59,24 +26,6 @@ final class CaptionWorkflow {
         case .existing:
             targets = fcp.titles().filter(\.isOutline)
             guard !targets.isEmpty else { throw CaptionError("This timeline has no generated SF Outline titles to quote.") }
-        case .resume(let pending):
-            let all = fcp.titles().filter(\.isOutline)
-            let selected = selection.map(TimelineClip.init)
-            guard pending.project == project, selected.count == 1, let clip = selected.first else {
-                throw CaptionError("Select the original clip to finish its pending quotation marks.")
-            }
-            let current: [TimelineClip]
-            if clip.sourceID(in: project) == pending.source {
-                current = all.filter { clip.contains($0) }
-            } else if clip.isOutline && pending.titles.contains(clip.captionID) {
-                current = all.filter { pending.titles.contains($0.captionID) }
-            } else {
-                throw CaptionError("The timeline selection changed.")
-            }
-            let ids = pending.candidates(from:Set(current.map(\.captionID)))
-            targets = current.filter { ids.contains($0.captionID) }
-            guard !targets.isEmpty else { throw CaptionError("The pending titles have moved or been removed.") }
-            receipt = pending
         case .selection:
             let clips = selection.map(TimelineClip.init)
             guard !clips.isEmpty else { throw CaptionError("Click the body of a speaking clip in your timeline, then press ⇧⌘J.") }
@@ -103,7 +52,7 @@ final class CaptionWorkflow {
                     } else {
                         try fcp.select(source.element)
                         recovery.save(pending)
-                        do { try fcp.generate() } catch {
+                        do { try await fcp.generate(for: source.element) } catch {
                             if let prior { recovery.save(prior) } else { recovery.discard(sourceID) }
                             throw error
                         }
@@ -111,6 +60,7 @@ final class CaptionWorkflow {
                     }
                     status("Transcribing the selected clip…")
                     targets = try await generatedTitles(fcp, source:source, sourceID:sourceID, existing:Set(before.map(\.key)))
+                    fcp = try fcp.currentTimeline()
                 }
             }
         }
@@ -121,11 +71,11 @@ final class CaptionWorkflow {
             recovery.save(saved)
             receipt = saved
         }
-        try await fcp.waitForProject()
+        try fcp.checkProject()
         try fcp.showInspector()
         var changed = 0
         for (index, entry) in targets.enumerated() {
-            try await fcp.waitForProject()
+            try fcp.checkProject()
             var target = entry
             if target.element.role != "AXLayoutItem" {
                 let matches = fcp.titles().filter { $0.key == entry.key }
@@ -140,7 +90,7 @@ final class CaptionWorkflow {
             saved.finished = true
             recovery.save(saved)
         }
-        try await fcp.waitForProject()
+        try fcp.checkProject()
         if !selection.isEmpty && selection.allSatisfy({ $0.role == "AXLayoutItem" }) {
             _ = fcp.area.set("AXSelectedChildren", selection as CFArray)
             _ = fcp.area.set("AXFocused", kCFBooleanTrue)
@@ -150,6 +100,8 @@ final class CaptionWorkflow {
     }
 
     private func generatedTitles(_ fcp: FinalCut, source: TimelineClip, sourceID: String, existing: Set<TimelineClip.Key>) async throws -> [TimelineClip] {
+        var fcp = fcp
+        var unavailableSince: Date?
         let deadline = Date().addingTimeInterval(600)
         var previous = Set<TimelineClip.Key>()
         var stableSince = Date()
@@ -158,8 +110,8 @@ final class CaptionWorkflow {
         var sawProgress = false
         while Date() < deadline {
             try await pause(350)
-            try await fcp.waitForProject()
-            if !confirmedLanguage { confirmedLanguage = fcp.confirmLanguageIfShown() }
+            try fcp.checkFocus()
+            if fcp.activeSheet != nil, !confirmedLanguage { confirmedLanguage = fcp.confirmLanguageIfShown() }
             if let sheet = fcp.activeSheet {
                 if sheet.firstDescendant(depth:3, matching:{ $0.role == "AXProgressIndicator" }) != nil {
                     sawProgress = true
@@ -167,6 +119,21 @@ final class CaptionWorkflow {
                 }
                 continue
             }
+            if !fcp.isOpen {
+                // AppKit may rebuild or temporarily hide the timeline while a sheet closes.
+                if let refreshed = try? FinalCut() {
+                    guard refreshed.projectName == fcp.projectName, refreshed.process.processIdentifier == fcp.process.processIdentifier else {
+                        throw CaptionError("The active timeline changed during transcription.")
+                    }
+                    fcp = refreshed
+                } else {
+                    let firstMiss = unavailableSince ?? Date()
+                    unavailableSince = firstMiss
+                    if Date().timeIntervalSince(firstMiss) > 5 { throw CaptionError("The original timeline is unavailable.") }
+                    continue
+                }
+            }
+            unavailableSince = nil
             let added = fcp.titles().filter { source.contains($0) && !existing.contains($0.key) }
             let keys = Set(added.map(\.key))
             if keys.isEmpty, sawProgress, let lastProgress, Date().timeIntervalSince(lastProgress) > 8 {
@@ -186,6 +153,6 @@ final class CaptionWorkflow {
             }
         }
         forgetPending(sourceID)
-        throw CaptionError("No new titles appeared. Check Final Cut’s speech result. You can quote generated titles from the quotation-mark menu.")
+        throw CaptionError("No new titles appeared. Check Final Cut’s speech result. Select a generated title and run Generate Quoted Captions again.")
     }
 }

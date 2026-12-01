@@ -44,6 +44,8 @@ if [[ ! -x "$target/Contents/MacOS/SFOutlineQuotes" ]] ||
   fi
   /bin/mv "$pending/new.app" "$target"
 fi
+/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$target"
+/System/Library/CoreServices/pbs -update
 /usr/bin/open -gj "$target"
-print "Installed and opened $target."
+print "Registered caption services from $target."
 print 'Allow SF Outline Quotes in System Settings → Privacy & Security → Accessibility.'

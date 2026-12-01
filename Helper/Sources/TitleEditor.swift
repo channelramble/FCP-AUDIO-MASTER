@@ -28,7 +28,7 @@ extension FinalCut {
     /// The header must identify this title before its text editor can be used.
     private func field(for clip: TimelineClip) async throws -> AXUIElement {
         for _ in 0..<20 {
-            try await waitForProject()
+            try checkProject()
             let selection = selected
             guard selection.count == 1, CFEqual(selection[0], clip.element) else {
                 throw CaptionError("The timeline selection changed. Select the title and try again.")
@@ -78,11 +78,11 @@ extension FinalCut {
             throw CaptionError("Final Cut could not edit this title’s text.")
         }
         try await pause(260)
-        try await waitForProject()
+        try checkProject()
         _ = area.set("AXFocused", kCFBooleanTrue)
         for _ in 0..<24 {
             try await pause(100)
-            try await waitForProject()
+            try checkProject()
             guard let current = selected.first, selected.count == 1 else { break }
             let saved = TimelineClip(current)
             if saved.start == clip.start, saved.end == clip.end, saved.isOutline,

@@ -92,24 +92,23 @@ struct FinalCut {
 
     func checkProject() throws {
         try Task.checkCancellation()
-        guard isOpen else { throw CaptionError("Project changed. Pending quotation marks are saved for when you return.") }
-        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == process.processIdentifier else {
-            throw CaptionError("Return to Final Cut to finish the pending quotation marks.")
-        }
+        guard isOpen else { throw CaptionError("Project changed. Return to the original clip and run Generate Quoted Captions again.") }
+        try checkFocus()
     }
 
-    /// Let native transcription continue while an editor briefly checks another app.
-    /// Revalidate the original project before making any changes when they return.
-    func waitForProject() async throws {
-        let deadline = Date().addingTimeInterval(600)
-        while NSWorkspace.shared.frontmostApplication?.processIdentifier != process.processIdentifier {
-            try Task.checkCancellation()
-            guard Date() < deadline, isOpen else {
-                throw CaptionError("Pending quotation marks are saved for when you return to the project.")
-            }
-            try await Task.sleep(nanoseconds: 350_000_000)
+    func currentTimeline() throws -> FinalCut {
+        let current = try FinalCut()
+        guard current.projectName == projectName, current.process.processIdentifier == process.processIdentifier else {
+            throw CaptionError("The active timeline changed during transcription.")
         }
-        try checkProject()
+        return current
+    }
+
+    func checkFocus() throws {
+        try Task.checkCancellation()
+        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == process.processIdentifier else {
+            throw CaptionError("Return to the clip and run Generate Quoted Captions to finish.")
+        }
     }
 
     var selected: [AXUIElement] { area.attribute("AXSelectedChildren") as? [AXUIElement] ?? [] }
@@ -138,8 +137,23 @@ struct FinalCut {
         }
     }
 
-    func generate() throws {
-        try checkProject()
+    func generate(for source: AXUIElement) async throws {
+        // Final Cut validates its Edit menu after the Services menu closes.
+        for _ in 0..<25 {
+            try checkProject()
+            guard selected.count == 1, let current = selected.first, CFEqual(current, source) else {
+                throw CaptionError("The selected clip changed before transcription.")
+            }
+            if let item = subtitleCommand(), (item.attribute("AXEnabled") as? NSNumber)?.boolValue == true {
+                if item.press() { return }
+                break
+            }
+            try await Task.sleep(nanoseconds: 120_000_000)
+        }
+        throw CaptionError("Final Cut could not generate subtitles. Click the body of one speaking clip in the timeline.")
+    }
+
+    private func subtitleCommand() -> AXUIElement? {
         let path = ["Edit","Generate Captions","Subtitles"]
         var menu = application.element("AXMenuBar")
         var item: AXUIElement?
@@ -147,27 +161,13 @@ struct FinalCut {
             item = menu?.children.first { $0.string("AXTitle").trimmingCharacters(in: CharacterSet(charactersIn:"….")) == title }
             menu = item?.children.first { $0.role == "AXMenu" }
         }
-        guard let item, (item.attribute("AXEnabled") as? NSNumber)?.boolValue == true, item.press() else {
-            throw CaptionError("Final Cut could not generate subtitles. Click the body of one speaking clip in the timeline.")
-        }
+        return item
     }
 }
 
 extension FinalCut {
     var activeSheet: AXUIElement? {
         (window.attribute("AXSheets") as? [AXUIElement])?.first ?? window.children.first { $0.role == "AXSheet" }
-    }
-
-    // Checking the front window's sheet is cheap even on a long timeline. Final
-    // Cut may receive its native keyboard command before a hot key registers.
-    static func showsSpeechSheet(in process: NSRunningApplication) -> Bool {
-        let ax = AXUIElementCreateApplication(process.processIdentifier)
-        guard let window = ax.element("AXMainWindow"),
-              let sheet = window.element("AXSheet") ?? (window.attribute("AXSheets") as? [AXUIElement])?.first
-                ?? window.children.first(where: { $0.role == "AXSheet" }) else { return false }
-        return sheet.firstDescendant(depth:3, matching:{
-            $0.role == "AXStaticText" && ["Spoken Language", "Generating Captions"].contains($0.string("AXValue"))
-        }) != nil
     }
 
     /// Recent Final Cut versions present a spoken-language sheet even for an installed speech model.
