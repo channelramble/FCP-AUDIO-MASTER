@@ -1,0 +1,212 @@
+import Foundation
+
+struct CaptionError: LocalizedError {
+    let message: String
+    init(_ message: String) { self.message = message }
+    var errorDescription: String? { message }
+}
+
+/// Final Cut's private clipboard type for timeline items.
+let finalCutClipboardType = "com.apple.flexo.proFFPasteboardUTI"
+
+/// What the helper needs to know about the timeline it pastes into.
+struct TimelineFormat: Equatable {
+    /// Duration of one timeline frame.
+    var frameDuration: RationalTime
+    /// Archived frame rectangle, for example `{{0, 0}, {3840, 2160}}`.
+    var frameBounds: String
+    var colorSpace: Int64?
+    /// The library's archived role set, passed back unchanged with pasted titles.
+    var roleSet: Data?
+    /// Role assigned to pasted titles.
+    var titleRole: String?
+
+    var frameSize: (width: Double, height: Double)? {
+        let numbers = frameBounds.split(whereSeparator: { !$0.isNumber && $0 != "." }).compactMap { Double($0) }
+        return numbers.count == 4 ? (numbers[2], numbers[3]) : nil
+    }
+}
+
+/// The selected timeline clip, read from what Final Cut puts on the clipboard for it.
+struct SourceClip {
+    var name: String
+    /// Final Cut's bookmark for the media file holding the clip's audio, when the file lives outside the library.
+    var bookmark: Data?
+    /// Path of the media inside its event, for example `Original Media/IMG_0602.mov`.
+    var relativePath: String?
+    var libraryID: String?
+    var fileSize: Int64?
+    /// Seconds from the start of the media file to the first frame of the clip.
+    var mediaStart: Double
+    /// Length of the whole media file in seconds, when Final Cut recorded it.
+    var mediaDuration: Double?
+    /// Length of the clip in timeline frames.
+    var frames: Int
+    var format: TimelineFormat
+
+    var duration: Double { Double(frames) * format.frameDuration.seconds }
+
+    init(clipboard: Data) throws {
+        guard let outer = try BinaryPlist.read(clipboard).dict, let inner = outer["ffpasteboardobject"]?.data else {
+            throw CaptionError("Final Cut did not put a timeline clip on the clipboard.")
+        }
+        let archive = try KeyedArchive(data: inner)
+        guard let root = archive.top["root"]?.uid,
+              let container = archive.members(archive.entries(root)["objects"]).first,
+              archive.string(container, "displayName") == "__timelineContainerClip" else {
+            throw CaptionError("Select one clip in the timeline, then press ⇧⌘J.")
+        }
+
+        // Timeline format.
+        let props = archive.entries(archive.reference(container, "videoProps"))
+        let rate = archive.entries(props["FRD"])
+        guard let frameValue = rate["value"].flatMap({ archive.objects[$0].int }),
+              let frameScale = rate["timescale"].flatMap({ archive.objects[$0].int }), frameValue > 0, frameScale > 0,
+              let bounds = props["PB"].flatMap({ archive.objects[$0].string }) else {
+            throw CaptionError("Could not read this timeline's frame rate.")
+        }
+        let roles = archive.top["sourceRoleSetData"]?.uid.flatMap { archive.fields($0)["NS.data"]?.data }
+        format = TimelineFormat(
+            frameDuration: RationalTime(frameValue, frameScale),
+            frameBounds: bounds,
+            colorSpace: props["CSE"].flatMap { archive.objects[$0].int },
+            roleSet: roles,
+            titleRole: roles.flatMap { subtitleRole(in: $0) })
+
+        // A connected clip is copied inside a gap that carries it.
+        var items = archive.members(archive.reference(container, "containedItems"))
+        if items.count == 1, archive.className(items[0]) == "FFAnchoredGapGeneratorComponent" {
+            items = archive.members(archive.reference(items[0], "anchoredItems"))
+        }
+        guard items.count == 1, let clip = items.first else {
+            throw CaptionError("Select one speaking clip, then press ⇧⌘J.")
+        }
+        name = archive.string(clip, "displayName") ?? "Clip"
+        let kind = archive.className(clip)
+        guard kind == "FFAnchoredCollection" || kind == "FFAnchoredMediaComponent" else {
+            if archive.classes(clip).contains("FFAnchoredGeneratorComponent") {
+                throw CaptionError("That is a title or generator. Select the speaking clip under it.")
+            }
+            throw CaptionError("“\(name)” is a compound, multicam or synced clip. Open it and caption the clip inside.")
+        }
+        guard let range = parseTimeRange(archive.string(clip, "clippedRange")),
+              let timeline = parseTimeRange(archive.string(container, "clippedRange")) else {
+            throw CaptionError("Could not read the range of “\(name)”.")
+        }
+        let frame = format.frameDuration.seconds
+        frames = Int((timeline.duration.seconds / frame).rounded())
+        guard frames > 0 else { throw CaptionError("“\(name)” is empty.") }
+
+        // A speed change makes the timeline length differ from the source length.
+        let retimed = abs(range.duration.seconds - timeline.duration.seconds) > frame / 2 ||
+            archive.fields(clip).keys.contains { $0.lowercased().contains("retim") || $0.lowercased().contains("timemap") }
+        guard !retimed else {
+            throw CaptionError("“\(name)” has a speed change. Captions need a clip at normal speed.")
+        }
+
+        // Find the component that plays the audio and map clip time to its media file.
+        var clipTime = range.start.seconds
+        var component: Int?
+        if kind == "FFAnchoredMediaComponent" {
+            component = clip
+        } else {
+            let start = RationalTime(archive.string(clip, "unclippedStart") ?? "")?.seconds
+            let contained = archive.members(archive.reference(clip, "containedItems"))
+            var fallback: (index: Int, time: Double)?
+            for item in contained where archive.className(item) == "FFAnchoredMediaComponent" {
+                // The primary item starts where the clip's own time starts.
+                var itemTime = clipTime
+                if let start, let own = parseTimeRange(archive.string(item, "clippedRange")) {
+                    itemTime = own.start.seconds + (clipTime - start)
+                }
+                if archive.fields(item)["hasAudio"]?.bool == true { component = item; clipTime = itemTime; break }
+                for anchored in archive.members(archive.reference(item, "anchoredItems"))
+                where archive.className(anchored) == "FFAnchoredMediaComponent" && archive.fields(anchored)["hasAudio"]?.bool == true {
+                    var audioTime = itemTime
+                    if let pair = parseTimeRange(archive.string(anchored, "anchorPair")) {
+                        // The pair holds the audio's own time first, then the matching time on the video.
+                        audioTime = pair.start.seconds + (itemTime - pair.duration.seconds)
+                    }
+                    component = anchored
+                    clipTime = audioTime
+                    break
+                }
+                if component != nil { break }
+                if fallback == nil { fallback = (item, itemTime) }
+            }
+            if component == nil, let fallback { component = fallback.index; clipTime = fallback.time }
+        }
+        guard let component, let reference = archive.reference(component, "media") else {
+            throw CaptionError("“\(name)” has no media file to transcribe.")
+        }
+        let identifier = archive.string(reference, "mediaIdentifier")
+        let assets = archive.members(archive.top["media"]?.uid)
+        guard let asset = assets.first(where: { archive.string($0, "mediaIdentifier") == identifier }) ?? (assets.count == 1 ? assets.first : nil) else {
+            throw CaptionError("“\(name)” is a compound, multicam or synced clip. Open it and caption the clip inside.")
+        }
+        guard archive.fields(asset)["hasAudio"]?.bool != false else {
+            throw CaptionError("“\(name)” has no audio to transcribe.")
+        }
+        let mediaRange = parseTimeRange(archive.string(asset, "mediaRange"))
+        mediaStart = clipTime - (mediaRange?.start.seconds ?? 0)
+        mediaDuration = mediaRange?.duration.seconds
+
+        bookmark = Self.bookmark(in: archive, from: asset)
+        libraryID = archive.string(reference, "library")
+        if let rep = archive.reference(asset, "originalMediaRep") {
+            relativePath = archive.string(rep, "projectRelativePath")
+            fileSize = archive.fields(rep)["fileSize"]?.int ?? archive.field(rep, "fileSize")?.int
+        }
+        guard bookmark != nil || relativePath != nil else {
+            throw CaptionError("Final Cut did not say where the media for “\(name)” is stored.")
+        }
+    }
+
+    /// The media file on disk. `editor` is the running Final Cut process.
+    func media(editor: pid_t) throws -> URL {
+        var stale = false
+        if let bookmark, let url = try? URL(resolvingBookmarkData: bookmark, options: [.withoutUI, .withoutMounting], relativeTo: nil, bookmarkDataIsStale: &stale),
+           FileManager.default.fileExists(atPath: url.path) {
+            return url
+        }
+        if let relativePath, let url = MediaLocator.find(relativePath: relativePath, libraryID: libraryID, fileSize: fileSize, editor: editor) {
+            return url
+        }
+        throw CaptionError("The media for “\(name)” is offline. Reconnect its drive and try again.")
+    }
+
+    /// Finds the file bookmark stored with an asset's original media.
+    private static func bookmark(in archive: KeyedArchive, from asset: Int) -> Data? {
+        var seen = Set<Int>()
+        var queue = [asset]
+        while let index = queue.popLast() {
+            guard seen.insert(index).inserted, seen.count < 4000 else { continue }
+            if let target = archive.entries(index)["bookmark"], let data = archive.objects[target].data { return data }
+            func follow(_ value: Plist) {
+                switch value {
+                case .uid(let target): if target > 0, target < archive.objects.count { queue.append(target) }
+                case .array(let items), .set(let items): items.forEach(follow)
+                default: break
+                }
+            }
+            for (key, value) in archive.fields(index) where key != "$class" { follow(value) }
+        }
+        return nil
+    }
+}
+
+/// Picks the role Final Cut gives generated subtitles, from a library's archived role set.
+func subtitleRole(in roleSet: Data, language: String = "en") -> String? {
+    guard let archive = try? KeyedArchive(data: roleSet), let main = archive.top["mainRoles"]?.uid else { return nil }
+    func subroles(_ name: String) -> [Int]? {
+        guard let role = archive.members(main).first(where: { archive.string($0, "name") == name }) else { return nil }
+        let children = archive.members(archive.reference(role, "subRoles"))
+        return children.isEmpty ? [role] : children
+    }
+    if let subtitles = subroles("subtitles") {
+        let spoken = subtitles.filter { archive.string($0, "languageIdentifier") != nil }
+        let match = spoken.first { archive.string($0, "languageIdentifier")?.hasPrefix(language) == true } ?? spoken.first ?? subtitles.first
+        if let match, let id = archive.string(match, "uuid") { return id }
+    }
+    return subroles("titles")?.first.flatMap { archive.string($0, "uuid") }
+}

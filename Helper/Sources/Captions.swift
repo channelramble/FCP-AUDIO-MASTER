@@ -1,0 +1,130 @@
+import Foundation
+
+/// One recognized word with its position in the media file, in seconds.
+struct SpokenWord: Equatable {
+    var text: String
+    var start: Double
+    var end: Double
+}
+
+/// Turns recognized words into quoted caption titles for one timeline clip.
+enum CaptionBuilder {
+    /// Longest caption before a sentence is split. Two lines hold about twice this.
+    static let maxCharacters = 40
+    /// A silence this long starts a new caption.
+    static let pause = 0.8
+
+    static func quoted(_ text: String) -> String {
+        let marks = CharacterSet(charactersIn: "\"“”")
+        let body = text.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: marks)
+        return "\"" + body + "\""
+    }
+
+    /// Words that are spoken inside the clip. A word cut by an edit counts when at least half of it is heard.
+    static func words(_ words: [SpokenWord], from start: Double, to end: Double) -> [SpokenWord] {
+        var result = [SpokenWord]()
+        for word in words {
+            let text = word.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty else { continue }
+            let length = word.end - word.start
+            let heard = min(word.end, end) - max(word.start, start)
+            let inside = length > 0 ? heard >= length / 2 : (word.start >= start && word.start < end)
+            guard inside else { continue }
+            // Punctuation that arrives as its own token belongs to the word before it.
+            if !text.contains(where: { $0.isLetter || $0.isNumber }), var last = result.popLast() {
+                last.text += text
+                last.end = max(last.end, word.end)
+                result.append(last)
+            } else {
+                result.append(SpokenWord(text: text, start: word.start, end: word.end))
+            }
+        }
+        return result
+    }
+
+    /// Groups words into captions: one per sentence, split evenly when a sentence is long.
+    static func phrases(_ words: [SpokenWord]) -> [[SpokenWord]] {
+        var sentences = [[SpokenWord]]()
+        var current = [SpokenWord]()
+        for word in words {
+            if let last = current.last, word.start - last.end >= pause {
+                sentences.append(current)
+                current = []
+            }
+            current.append(word)
+            if endsSentence(word.text) {
+                sentences.append(current)
+                current = []
+            }
+        }
+        if !current.isEmpty { sentences.append(current) }
+        return sentences.flatMap(split)
+    }
+
+    static func text(_ words: [SpokenWord]) -> String { words.map(\.text).joined(separator: " ") }
+
+    private static func endsSentence(_ text: String) -> Bool {
+        let closers = CharacterSet(charactersIn: "\"”’')]")
+        guard let last = text.trimmingCharacters(in: closers).last else { return false }
+        return last == "." || last == "?" || last == "!" || last == "…"
+    }
+
+    private static func split(_ words: [SpokenWord]) -> [[SpokenWord]] {
+        guard words.count > 1, text(words).count > maxCharacters else { return [words] }
+        let total = text(words).count
+        var best = 1
+        var bestScore = Double.infinity
+        var length = 0
+        for index in 1..<words.count {
+            length += words[index - 1].text.count + (index > 1 ? 1 : 0)
+            // Prefer the middle of the sentence, and a clause boundary over a bare word gap.
+            var score = abs(Double(length) - Double(total) / 2)
+            if let mark = words[index - 1].text.last, ",;:—–".contains(mark) { score -= Double(total) * 0.2 }
+            if words[index].start - words[index - 1].end >= 0.35 { score -= Double(total) * 0.1 }
+            if score < bestScore { bestScore = score; best = index }
+        }
+        return split(Array(words[..<best])) + split(Array(words[best...]))
+    }
+
+    /// Places each caption on the clip's frames. Captions never overlap or leave the clip.
+    static func titles(words: [SpokenWord], clipStart: Double, clipFrames: Int, frame: Double) -> [CaptionTitle] {
+        let clipEnd = clipStart + Double(clipFrames) * frame
+        let groups = phrases(self.words(words, from: clipStart, to: clipEnd))
+        guard !groups.isEmpty, clipFrames > 0, frame > 0 else { return [] }
+        func frames(_ seconds: Double) -> Int { Int((seconds / frame).rounded()) }
+
+        var spans = groups.map { group -> (start: Int, end: Int) in
+            let start = max(0, min(clipFrames - 1, Int(((group[0].start - clipStart) / frame).rounded(.down))))
+            let end = max(start + 1, min(clipFrames, Int(((group[group.count - 1].end - clipStart) / frame).rounded(.up))))
+            return (start, end)
+        }
+        // A caption that starts right after the cut starts on the cut.
+        if spans[0].start <= frames(0.25) { spans[0].start = 0 }
+        for index in spans.indices {
+            if index > 0 { spans[index].start = max(spans[index].start, spans[index - 1].end) }
+            spans[index].end = max(spans[index].end, spans[index].start + 1)
+            let limit = index + 1 < spans.count ? max(spans[index + 1].start, spans[index].end) : clipFrames
+            // Hold each caption briefly, and close short gaps so the words do not flicker.
+            let room = limit - spans[index].end
+            if room <= frames(index + 1 < spans.count ? 0.6 : 0.75) {
+                spans[index].end = limit
+            } else {
+                spans[index].end += frames(0.25)
+            }
+            // Keep very short captions readable when there is room after them.
+            let short = frames(0.5) - (spans[index].end - spans[index].start)
+            if short > 0 { spans[index].end = min(limit, spans[index].end + short) }
+            spans[index].end = min(max(spans[index].end, spans[index].start + 1), clipFrames)
+        }
+
+        var result = [CaptionTitle]()
+        for (index, group) in groups.enumerated() where spans[index].start < clipFrames && spans[index].end > spans[index].start {
+            var words = text(group)
+            if index == 0, let first = words.first, first.isLowercase {
+                words = first.uppercased() + words.dropFirst()
+            }
+            result.append(CaptionTitle(text: quoted(words), startFrame: spans[index].start, frames: spans[index].end - spans[index].start))
+        }
+        return result
+    }
+}

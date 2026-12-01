@@ -1,0 +1,150 @@
+import AppKit
+
+/// Captions the selected timeline clip: copy it, transcribe its audio, paste quoted titles above it.
+@MainActor
+struct CaptionWorkflow {
+    var status: (String) -> Void = { _ in }
+    /// When set, the helper stops before changing the timeline and saves what it would paste here.
+    var rehearsal: URL?
+    /// Caption a clip even when it already has captions. Used when testing.
+    var again = false
+    var language = UserDefaults.standard.string(forKey: "language") ?? "en-US"
+
+    func run() async throws -> String {
+        let fcp = try FinalCut()
+        let selection = fcp.selected
+        guard selection.count == 1, let element = selection.first else {
+            throw CaptionError(selection.isEmpty ? "Click a speaking clip in the timeline, then press ⇧⌘J."
+                                                 : "Select one speaking clip, then press ⇧⌘J.")
+        }
+        let item = TimelineItem(element)
+        guard !item.isTitle, element.role == "AXLayoutItem", !item.start.isEmpty, !item.end.isEmpty else {
+            throw CaptionError("That is a title. Click the speaking clip under it, then press ⇧⌘J.")
+        }
+        let existing = fcp.captions()
+        guard again || !existing.contains(where: { item.contains($0) }) else {
+            throw CaptionError("“\(item.name)” already has captions. Delete them first to caption it again.")
+        }
+        status("Captioning “\(item.name)”…")
+
+        // Borrow the clipboard to ask Final Cut what the selected clip is made of.
+        let pasteboard = NSPasteboard.general
+        let saved = ClipboardSnapshot(pasteboard)
+        defer { saved.restore(to: pasteboard) }
+        let type = NSPasteboard.PasteboardType(finalCutClipboardType)
+        _ = fcp.area.set("AXFocused", kCFBooleanTrue)
+        let change = pasteboard.changeCount
+        try await fcp.choose(["Edit", "Copy"])
+        try await waitForClipboard(pasteboard, after: change)
+        guard let copied = pasteboard.data(forType: type) else {
+            throw CaptionError("Final Cut did not copy the clip. Click it in the timeline and try again.")
+        }
+        try rehearsal.map { try copied.write(to: $0.appendingPathComponent("clip.archive")) }
+        let clip = try SourceClip(clipboard: copied)
+
+        let words = try await Transcriber.words(in: try clip.media(editor: fcp.process.processIdentifier), from: clip.mediaStart, to: clip.mediaStart + clip.duration, language: language)
+        let titles = CaptionBuilder.titles(words: words, clipStart: clip.mediaStart, clipFrames: clip.frames, frame: clip.format.frameDuration.seconds)
+        if let rehearsal {
+            let heard = words.map { String(format: "%.2f–%.2f %@", $0.start, $0.end, $0.text) }.joined(separator: "\n")
+            try heard.write(to: rehearsal.appendingPathComponent("words.txt"), atomically: true, encoding: .utf8)
+        }
+        guard !titles.isEmpty else { throw CaptionError("No speech found in “\(item.name)”.") }
+
+        guard let template = Bundle.main.url(forResource: "ConnectedTitle", withExtension: "plist").flatMap({ try? Data(contentsOf: $0) }) else {
+            throw CaptionError("SF Outline Quotes is incomplete. Reinstall it.")
+        }
+        let data = try TitleArchive.clipboard(template: template, titles: titles, clipFrames: clip.frames, format: clip.format, templateFile: Self.templateFile(for: fcp.process))
+        if let rehearsal {
+            try data.write(to: rehearsal.appendingPathComponent("titles.archive"))
+            return "Rehearsed \(titles.count): " + titles.map { "\($0.text) [\($0.startFrame)+\($0.frames)]" }.joined(separator: " ")
+        }
+
+        // The clip must still be the selection: transcription takes a moment and the editor may have moved on.
+        let current = try FinalCut()
+        guard current.projectName == fcp.projectName, TimelineItem(element).start == item.start, TimelineItem(element).label == item.label else {
+            throw CaptionError("The timeline changed while transcribing. Select the clip and press ⇧⌘J again.")
+        }
+        try await paste(data, type: type, onto: item, titles: titles, clip: clip, existing: existing, in: current)
+        let summary = titles.count == 1 ? titles[0].text : "\(titles.count) captions"
+        return "Added \(summary)"
+    }
+
+    private func paste(_ data: Data, type: NSPasteboard.PasteboardType, onto item: TimelineItem, titles: [CaptionTitle], clip: SourceClip, existing: [TimelineItem], in fcp: FinalCut) async throws {
+        let pasteboard = NSPasteboard.general
+        // With skimming on, Final Cut pastes under the pointer. Pause it so the playhead decides.
+        // The command is a toggle, so choosing it a second time always restores the editor's setting.
+        let skimming = fcp.isChecked(["View", "Skimming"])
+        if skimming { try await fcp.choose(["View", "Skimming"]) }
+        defer { if skimming { _ = fcp.menuItem(["View", "Skimming"])?.press() } }
+
+        func goToClipStart() async throws -> Bool {
+            guard fcp.select([item.element]) else { return false }
+            try await fcp.choose(["Mark", "Go to", "Range Start"])
+            for _ in 0..<20 {
+                if fcp.playhead == item.start { return true }
+                try await Task.sleep(nanoseconds: 50_000_000)
+            }
+            return false
+        }
+        guard try await goToClipStart() else { throw CaptionError("Could not move the playhead to the start of “\(item.name)”.") }
+
+        pasteboard.clearContents()
+        pasteboard.setData(data, forType: type)
+        try await fcp.choose(["Edit", "Paste"])
+
+        // Find the titles Final Cut added by comparing the timeline with what was there before.
+        func key(_ title: TimelineItem) -> String { "\(title.label)|\(title.start)|\(title.end)" }
+        var known = [String: Int]()
+        for title in existing { known[key(title), default: 0] += 1 }
+        var added = [TimelineItem]()
+        for _ in 0..<12 {
+            try await Task.sleep(nanoseconds: 150_000_000)
+            var remaining = known
+            added = fcp.captions().filter { title in
+                if let count = remaining[key(title)], count > 0 { remaining[key(title)] = count - 1; return false }
+                return true
+            }
+            if added.count >= titles.count { break }
+        }
+        let rate = Int((1 / clip.format.frameDuration.seconds).rounded())
+        let sorted = added.sorted { TimelineItem.fields($0.start).lexicographicallyPrecedes(TimelineItem.fields($1.start)) }
+        var placed = added.count == titles.count && TimelineItem(item.element).start == item.start && sorted.allSatisfy { item.contains($0) }
+        if placed, let first = sorted.first, let offset = TimelineItem.frames(from: item.start, to: first.start, rate: rate) {
+            placed = offset == titles[0].startFrame
+        }
+        guard placed else {
+            // Take back a paste that landed anywhere but on the clip. Only the titles just added are removed.
+            var removed = added.isEmpty
+            if !added.isEmpty, fcp.select(added.map(\.element)) {
+                try? await Task.sleep(nanoseconds: 200_000_000)
+                let chosen = fcp.selected
+                if chosen.count == added.count, chosen.allSatisfy({ TimelineItem($0).isCaption }) {
+                    removed = (try? await fcp.choose(["Edit", "Delete"])) != nil
+                }
+            }
+            _ = fcp.select([item.element])
+            if added.isEmpty { throw CaptionError("Final Cut did not paste the captions for “\(item.name)”. Try again.") }
+            throw CaptionError(removed ? "Final Cut misplaced the captions for “\(item.name)”, so they were removed. Try again."
+                                       : "Final Cut misplaced the captions for “\(item.name)”. Press ⌘Z to remove them.")
+        }
+        // Leave the clip selected with the playhead on its first frame, where the first caption shows.
+        _ = try? await goToClipStart()
+    }
+
+    private func waitForClipboard(_ pasteboard: NSPasteboard, after change: Int) async throws {
+        for _ in 0..<40 {
+            if pasteboard.changeCount != change { return }
+            try await Task.sleep(nanoseconds: 75_000_000)
+        }
+        throw CaptionError("Final Cut did not copy the clip. Click it in the timeline and try again.")
+    }
+
+    /// Where the running editor reads the SF Outline title from. The sandboxed edition sees its own Movies folder.
+    static func templateFile(for process: NSRunningApplication) -> URL {
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        let path = "Movies/Motion Templates.localized/Titles.localized/Outline Captions/SF Outline/SF Outline.moti"
+        let container = home.appendingPathComponent("Library/Containers/\(process.bundleIdentifier ?? "")/Data")
+        let sandboxed = FileManager.default.fileExists(atPath: container.appendingPathComponent("Movies").path)
+        return (sandboxed ? container : home).appendingPathComponent(path)
+    }
+}

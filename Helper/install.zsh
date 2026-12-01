@@ -47,5 +47,5 @@ fi
 /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$target"
 /System/Library/CoreServices/pbs -update
 /usr/bin/open -gj "$target"
-print "Registered caption services from $target."
+print "Registered the caption service from $target."
 print 'Allow SF Outline Quotes in System Settings → Privacy & Security → Accessibility.'

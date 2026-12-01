@@ -36,9 +36,16 @@ else
   print "To switch from your custom subtitle default, right-click SF Outline in Titles and choose Make Default Subtitle."
 fi
 "$PWD/Helper/install.zsh"
-# AppKit can leave the service shortcut blank until an explicit app binding exists.
+
+# Give the Services command its shortcut. macOS keeps service shortcuts in the pbs domain,
+# and AppKit can leave the menu item blank until the app has an explicit binding too.
+service='com.channelramble.sf-outline-captions.quotes - Generate Quoted Captions - quoteCaptions'
+if ! /usr/bin/defaults read pbs NSServicesStatus 2>/dev/null | /usr/bin/grep -Fq "$service"; then
+  /usr/bin/defaults write pbs NSServicesStatus -dict-add "$service" '{key_equivalent = "@$j"; enabled_services_menu = 1; enabled_context_menu = 1;}'
+  /System/Library/CoreServices/pbs -update
+fi
 if ! /usr/bin/defaults read "$domain" NSUserKeyEquivalents 2>/dev/null | /usr/bin/grep -Fq '"Generate Quoted Captions"'; then
   /usr/bin/defaults write "$domain" NSUserKeyEquivalents -dict-add 'Generate Quoted Captions' '@$j'
 fi
-print 'If Final Cut was open during installation, reopen it to load the shortcut.'
-print 'In Final Cut, select a speaking clip and press Command–Shift–J. Edit the quoted words in the Text inspector.'
+print 'If Final Cut was open during installation, reopen it once to load the shortcut.'
+print 'In Final Cut, click a speaking clip and press Command–Shift–J.'

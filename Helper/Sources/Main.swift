@@ -1,90 +1,131 @@
 import AppKit
 import ApplicationServices
-import ServiceManagement
 
-/// macOS launches this Services provider for a menu command and it exits after that command.
+/// A small message near the bottom of the screen. It never takes focus from the editor.
 @MainActor
-final class QuoteServices: NSObject, NSApplicationDelegate {
+final class Notice {
+    private var panel: NSPanel?
+    private let label = NSTextField(labelWithString: "")
+
+    func show(_ message: String) {
+        if panel == nil {
+            let panel = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+            panel.level = .statusBar
+            panel.isOpaque = false
+            panel.backgroundColor = .clear
+            panel.hasShadow = true
+            panel.ignoresMouseEvents = true
+            panel.hidesOnDeactivate = false
+            panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
+            let back = NSVisualEffectView()
+            back.material = .hudWindow
+            back.state = .active
+            back.wantsLayer = true
+            back.layer?.cornerRadius = 12
+            back.layer?.masksToBounds = true
+            label.font = .systemFont(ofSize: 15, weight: .semibold)
+            label.textColor = .white
+            label.alignment = .center
+            label.lineBreakMode = .byTruncatingMiddle
+            label.translatesAutoresizingMaskIntoConstraints = false
+            back.addSubview(label)
+            NSLayoutConstraint.activate([
+                label.leadingAnchor.constraint(equalTo: back.leadingAnchor, constant: 18),
+                label.trailingAnchor.constraint(equalTo: back.trailingAnchor, constant: -18),
+                label.centerYAnchor.constraint(equalTo: back.centerYAnchor),
+            ])
+            panel.contentView = back
+            self.panel = panel
+        }
+        label.stringValue = message
+        let screen = NSScreen.main ?? NSScreen.screens.first
+        let area = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let width = min(max(label.intrinsicContentSize.width + 36, 220), area.width - 80)
+        panel?.setFrame(NSRect(x: area.midX - width / 2, y: area.minY + 90, width: width, height: 44), display: true)
+        panel?.orderFrontRegardless()
+    }
+}
+
+/// macOS launches this app for the Services command and it quits when the command is done.
+@MainActor
+final class CaptionService: NSObject, NSApplicationDelegate {
     private var job: Task<Void, Never>?
-    private var statusItem: NSStatusItem?
-    private let info = NSMenuItem(title: "", action: nil, keyEquivalent: "")
-    private var idleExit: Timer?
+    private let notice = Notice()
+    private var exit: Timer?
+    private var statusFile: URL?
+    private var again = false
 
     func applicationWillFinishLaunching(_ notification: Notification) {
         NSApp.servicesProvider = self
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        if SMAppService.mainApp.status == .enabled { try? SMAppService.mainApp.unregister() }
-        if !AXIsProcessTrusted() {
-            let prompt = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
-            _ = AXIsProcessTrustedWithOptions(prompt)
+        var arguments = Array(CommandLine.arguments.dropFirst())
+        if let index = arguments.firstIndex(of: "--status"), index + 1 < arguments.count {
+            statusFile = URL(fileURLWithPath: arguments[index + 1])
+            arguments.removeSubrange(index...(index + 1))
         }
-        // A Finder launch, installation, or an abandoned Services request must also exit.
-        if job == nil { scheduleExit(after: 8) }
+        if let index = arguments.firstIndex(of: "--again") {
+            again = true
+            arguments.remove(at: index)
+        }
+        switch arguments.first {
+        case "--caption":
+            start(rehearsal: nil)
+        case "--rehearse" where arguments.count > 1:
+            start(rehearsal: URL(fileURLWithPath: arguments[1], isDirectory: true))
+        case "--save-clipboard" where arguments.count > 1:
+            let data = NSPasteboard.general.data(forType: NSPasteboard.PasteboardType(finalCutClipboardType))
+            let saved = (try? data?.write(to: URL(fileURLWithPath: arguments[1]))) != nil
+            report(saved ? "Saved the copied Final Cut item." : "The clipboard holds no Final Cut item.", final: true)
+            quit(after: 0.1)
+        default:
+            if !AXIsProcessTrusted() {
+                let prompt = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
+                _ = AXIsProcessTrustedWithOptions(prompt)
+            }
+            // A launch from Finder or the installer has nothing to do.
+            if job == nil { quit(after: 8) }
+        }
     }
 
     @objc(quoteCaptions:userData:error:)
     func quoteCaptions(_ pasteboard: NSPasteboard, userData: String?, error: AutoreleasingUnsafeMutablePointer<NSString?>) {
+        start(rehearsal: nil)
+    }
+
+    private func start(rehearsal: URL?) {
         guard job == nil else { return }
-        idleExit?.invalidate()
-        let action: CaptionAction = userData == "existing" ? .existing : .selection
-        // Return to the Services caller before asking its Accessibility server for the timeline.
-        job = Task { @MainActor in
+        exit?.invalidate()
+        // Return to the caller first: Final Cut cannot answer accessibility requests while it waits on the service.
+        job = Task { @MainActor [weak self] in
+            guard let self else { return }
+            var failed = false
             do {
-                try Task.checkCancellation()
-                try await Self.returnFocusToFinalCut()
-                let fcp = try FinalCut()
-                let workflow = CaptionWorkflow(status: self.report)
-                let result = try await workflow.run(action, in: fcp, selection: fcp.selected)
-                report(result)
-                job = nil
-                scheduleExit(after: 0.3)
+                var workflow = CaptionWorkflow()
+                workflow.status = { [weak self] in self?.report($0, final: false) }
+                workflow.rehearsal = rehearsal
+                workflow.again = again
+                report(try await workflow.run(), final: true)
             } catch {
-                report(error is CancellationError ? "Stopped." : error.localizedDescription)
-                job = nil
-                scheduleExit(after: 5)
+                failed = true
+                report(error is CancellationError ? "Stopped." : error.localizedDescription, final: true)
             }
+            NSSound(named: failed ? "Basso" : "Glass")?.play()
+            job = nil
+            quit(after: failed ? 4.5 : 1.8)
         }
     }
 
-    // Launch Services can briefly activate the provider before delivering the request.
-    // Return focus only when our own process owns it. A user switch cancels the handoff.
-    private static func returnFocusToFinalCut() async throws {
-        let workspace = NSWorkspace.shared
-        guard workspace.frontmostApplication?.processIdentifier == ProcessInfo.processInfo.processIdentifier else { return }
-        guard let editor = workspace.runningApplications.first(where: { finalCutIDs.contains($0.bundleIdentifier ?? "") }) else { return }
-        _ = editor.activate(options: [.activateIgnoringOtherApps])
-        for _ in 0..<40 {
-            try Task.checkCancellation()
-            if let front = workspace.frontmostApplication,
-               front.processIdentifier != ProcessInfo.processInfo.processIdentifier { return }
-            try await Task.sleep(nanoseconds: 50_000_000)
-        }
-    }
-
-    private func report(_ message: String) {
+    private func report(_ message: String, final: Bool) {
         UserDefaults.standard.set(message, forKey: "lastStatus")
-        if statusItem == nil {
-            let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-            item.button?.image = NSImage(systemSymbolName: "quote.bubble", accessibilityDescription: "Quoted captions")
-            let menu = NSMenu()
-            menu.addItem(info)
-            let stop = NSMenuItem(title: "Stop", action: #selector(cancel), keyEquivalent: "")
-            stop.target = self
-            menu.addItem(stop)
-            item.menu = menu
-            statusItem = item
-        }
-        info.title = message
-        statusItem?.button?.toolTip = message
+        notice.show(message)
+        if final, let statusFile { try? message.write(to: statusFile, atomically: true, encoding: .utf8) }
     }
 
-    @objc private func cancel() { job?.cancel() }
-
-    private func scheduleExit(after seconds: TimeInterval) {
-        idleExit?.invalidate()
-        idleExit = Timer.scheduledTimer(withTimeInterval: seconds, repeats: false) { _ in
+    private func quit(after seconds: TimeInterval) {
+        exit?.invalidate()
+        exit = Timer.scheduledTimer(withTimeInterval: seconds, repeats: false) { _ in
             Task { @MainActor in if self.job == nil { NSApp.terminate(nil) } }
         }
     }
@@ -93,9 +134,10 @@ final class QuoteServices: NSObject, NSApplicationDelegate {
 @main struct SFOutlineQuotes {
     @MainActor static func main() {
         let app = NSApplication.shared
-        app.setActivationPolicy(.accessory)
-        let services = QuoteServices()
-        app.delegate = services
-        withExtendedLifetime(services) { app.run() }
+        // Never become the active app: the editor must keep keyboard focus.
+        app.setActivationPolicy(.prohibited)
+        let service = CaptionService()
+        app.delegate = service
+        withExtendedLifetime(service) { app.run() }
     }
 }
