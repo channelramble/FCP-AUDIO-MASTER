@@ -247,6 +247,11 @@ import AppKit
                 lines.append("selected: \(found.map { fcp.select([$0]) } ?? false)")
                 try await Task.sleep(nanoseconds: 300_000_000)
                 info()
+            case "guardmenu":
+                // Chooses a menu command only while the named project is the open timeline.
+                guard rest.count > 1, fcp.projectName == rest[0] else { lines.append("refused: timeline shows \(fcp.projectName)"); break }
+                try await fcp.choose(Array(rest.dropFirst()))
+                lines.append("chose \(rest.dropFirst().joined(separator: " > ")) on \(fcp.projectName)")
             case "menu":
                 try await fcp.choose(rest)
                 try await Task.sleep(nanoseconds: 500_000_000)

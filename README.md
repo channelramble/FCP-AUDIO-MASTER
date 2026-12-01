@@ -23,7 +23,7 @@ When the edit is finished, open the project and choose **Final Cut Pro → Servi
 It measures the actual sound of every clip, so footage from different microphones is handled clip by clip:
 
 - **Speech** is brought to one level, with peaks around −6 to −3 dB on Final Cut's meters and no sample above −1 dB.
-- **Music** (sound files of eight seconds or longer) is set about 22 dB under the speech: audible, in the background.
+- **Music** (sound files of eight seconds or longer) is set about 23 dB under the speech: audible, in the background. Each track is also measured in the range where voices sit. A track that is busy there is set up to 3 dB lower, so it does not compete with the words, and a track with little there is set slightly higher.
 - **Clips without speech** are never raised. Loud ones are lowered.
 - **Quiet speech already at Final Cut's +12 dB limit** gets a Gain effect, but only where speech recognition hears real words and the background noise would stay low.
 - **Loudness** is switched off on clips that have it, so their measured level is the real one. Voice Isolation is left on.
@@ -37,9 +37,10 @@ Before changing anything, it takes a **snapshot of the project** in the same eve
 To change the levels it aims for, set any of these and run it again:
 
 ```sh
-defaults write com.channelramble.sf-outline-captions.quotes musicLevel -float -35   # louder music (default -37)
+defaults write com.channelramble.sf-outline-captions.quotes musicLevel -float -37   # louder music (default -39)
 defaults write com.channelramble.sf-outline-captions.quotes speechLevel -float -16  # default -15.5
 defaults write com.channelramble.sf-outline-captions.quotes balanceSnapshot -bool false  # skip the project snapshot
+defaults write com.channelramble.sf-outline-captions.quotes keepLoudness -bool true      # leave clips with Loudness on untouched
 ```
 
 The Gain step needs the **Gain** effect to be listed in the Effects browser, so leave the browser on **All Video & Audio**. The balancer opens and closes the browser itself.

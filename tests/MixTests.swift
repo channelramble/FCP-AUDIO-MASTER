@@ -17,8 +17,8 @@ import Foundation
         return clip
     }
 
-    static func levels(peak: Double, trimmed: Double, loud: Double, floor: Double, count: Int = 100) -> ClipLevels {
-        ClipLevels(peak: peak, trimmedPeak: trimmed, loud: loud, floor: floor, count: count, spread: 0)
+    static func levels(peak: Double, trimmed: Double, loud: Double, floor: Double, count: Int = 100, voice: Double? = nil) -> ClipLevels {
+        ClipLevels(peak: peak, trimmedPeak: trimmed, loud: loud, floor: floor, count: count, spread: 0, voice: voice)
     }
 
     static func main() {
@@ -65,7 +65,12 @@ import Foundation
 
         // Music goes to its own level. A short sound file is an effect and is left alone.
         decision = MixPlanner.decide(clip(volume: -10, audioOnly: true), levels: levels(peak: -1, trimmed: -2, loud: -10, floor: -14), seconds: 90, targets: targets)
-        expect(decision.kind == .music && decision.change == -17, "music: \(decision.kind) \(decision.change)")
+        expect(decision.kind == .music && decision.change == -19, "music: \(decision.kind) \(decision.change)")
+        // A track busy in the voice range goes up to 3 dB lower. A dull one goes a little higher.
+        decision = MixPlanner.decide(clip(volume: -10, audioOnly: true), levels: levels(peak: -1, trimmed: -2, loud: -10, floor: -14, voice: -11), seconds: 90, targets: targets)
+        expect(decision.change == -22, "busy music: \(decision.change)")
+        decision = MixPlanner.decide(clip(volume: -10, audioOnly: true), levels: levels(peak: -1, trimmed: -2, loud: -10, floor: -14, voice: -18.5), seconds: 90, targets: targets)
+        expect(decision.change == -18, "dull music: \(decision.change)")
         decision = MixPlanner.decide(clip(audioOnly: true), levels: levels(peak: -1, trimmed: -2, loud: -10, floor: -14), seconds: 0.4, targets: targets)
         expect(decision.kind == .effect && decision.change == 0, "sound effect: \(decision.kind)")
 
@@ -91,7 +96,11 @@ import Foundation
             expect(abs(measured.peak - -6.02) < 0.1, "tone peak \(measured.peak)")
             expect(abs(measured.loud - -9.03) < 0.3, "tone level \(measured.loud)")
             expect(!measured.soundsLikeSpeech, "a steady tone is not speech")
+            expect(abs((measured.voice ?? 0) - -9.03) < 0.5, "a 1 kHz tone is all in the voice range: \(measured.voice ?? 0)")
         } else { expect(false, "tone not measured") }
+        // A low hum is not in the voice range.
+        let hum = (0..<32_000).map { Float(0.5 * sin(Double($0) * 2 * .pi * 80 / 16_000)) }
+        expect((LevelMeter.measure(hum)?.voice ?? 0) < -30, "an 80 Hz hum is outside the voice range: \(LevelMeter.measure(hum)?.voice ?? 0)")
         // Bursts with silence between them rise and fall like speech.
         let bursts = (0..<48_000).map { index -> Float in (index / 4000) % 2 == 0 ? Float(0.3 * sin(Double(index) * 2 * .pi * 500 / 16_000)) : 0.0005 }
         expect(LevelMeter.measure(bursts)?.soundsLikeSpeech == true, "bursts read as speech")

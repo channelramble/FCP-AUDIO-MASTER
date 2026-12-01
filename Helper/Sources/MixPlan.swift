@@ -9,11 +9,16 @@ struct MixTargets {
     /// Highest single sample allowed. Above this an export can clip.
     var ceiling = -1.0
     /// Level of music under speech: audible, in the background.
-    var music = -37.0
+    var music = -39.0
+    /// How much of a typical track sits in the range of a voice, relative to its overall level.
+    /// A track with more than this crowds speech and is set lower. One with less is set a little higher.
+    var musicPresence = -4.8
     /// Clips without speech are never raised, and are lowered to this if louder.
     var ambience = -21.0
     /// Extra gain stops before a clip's background noise reaches this level.
     var noise = -31.5
+    /// Leave clips with the Loudness enhancement exactly as they are, instead of switching it off and balancing them.
+    var keepLoudness = false
 
     init(defaults: UserDefaults = .standard) {
         func value(_ key: String, _ fallback: Double) -> Double { defaults.object(forKey: key) == nil ? fallback : defaults.double(forKey: key) }
@@ -21,6 +26,7 @@ struct MixTargets {
         peak = value("speechPeak", peak)
         music = value("musicLevel", music)
         ambience = value("ambienceLevel", ambience)
+        keepLoudness = defaults.bool(forKey: "keepLoudness")
     }
 }
 
@@ -58,6 +64,7 @@ enum MixPlanner {
         if clip.volume <= -90 { decision.kind = .muted; return decision }
         if clip.keyframed { decision.note = "has volume keyframes, left as it is"; return decision }
         if clip.retimed { decision.note = "has a speed change, left as it is"; return decision }
+        if clip.loudness && targets.keepLoudness { decision.note = "has Loudness on, left as it is"; return decision }
 
         let existing = clip.gain ?? 0
         let level = levels.loud + clip.volume + existing
@@ -66,7 +73,10 @@ enum MixPlanner {
         if clip.audioOnly || clip.role == "music" {
             guard seconds >= shortestMusic || clip.role == "music" else { decision.kind = .effect; return decision }
             decision.kind = .music
-            wanted = targets.music - level
+            // The same overall level does not sound equally loud under talking: a track busy in the voice range gets in the way more.
+            let lean = levels.presence.map { max(-3, min(1.5, targets.musicPresence - $0)) } ?? 0
+            wanted = targets.music + lean - level
+            if abs(lean) >= 1 { decision.note = lean < 0 ? "busy in the voice range, set \(Int((-lean).rounded())) dB lower" : "little in the voice range, set \(Int(lean.rounded())) dB higher" }
         } else if levels.soundsLikeSpeech {
             decision.kind = .speech
             decision.loudnessOff = clip.loudness

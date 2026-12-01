@@ -54,6 +54,7 @@ final class CaptionService: NSObject, NSApplicationDelegate {
     private var exit: Timer?
     private var statusFile: URL?
     private var again = false
+    private var onlyProject: String?
 
     func applicationWillFinishLaunching(_ notification: Notification) {
         NSApp.servicesProvider = self
@@ -63,6 +64,10 @@ final class CaptionService: NSObject, NSApplicationDelegate {
         var arguments = Array(CommandLine.arguments.dropFirst())
         if let index = arguments.firstIndex(of: "--status"), index + 1 < arguments.count {
             statusFile = URL(fileURLWithPath: arguments[index + 1])
+            arguments.removeSubrange(index...(index + 1))
+        }
+        if let index = arguments.firstIndex(of: "--only-project"), index + 1 < arguments.count {
+            onlyProject = arguments[index + 1]
             arguments.removeSubrange(index...(index + 1))
         }
         if let index = arguments.firstIndex(of: "--again") {
@@ -118,6 +123,7 @@ final class CaptionService: NSObject, NSApplicationDelegate {
                 var balance = AudioBalance()
                 balance.status = { [weak self] in self?.report($0, final: false) }
                 balance.rehearsal = rehearsal
+                balance.onlyProject = onlyProject
                 report(undo ? "Undoing audio balance…" : "Balancing audio…", final: false)
                 report(try await (undo ? balance.undo() : balance.run()), final: true)
             } catch {

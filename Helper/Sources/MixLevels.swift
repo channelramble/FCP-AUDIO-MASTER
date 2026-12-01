@@ -14,6 +14,11 @@ struct ClipLevels {
     var count: Int
     /// Decibels between the loudest and quietest stretches of speech inside the clip.
     var spread: Double
+    /// Level of the louder moments counting only 300 to 3400 Hz, the range a voice lives in.
+    var voice: Double?
+
+    /// How much of the sound sits in the voice range, in decibels relative to its overall level. Higher crowds speech more.
+    var presence: Double? { voice.map { $0 - loud } }
 
     /// Speech rises and falls. Steady noise does not.
     var soundsLikeSpeech: Bool { (loud - floor >= 9 || count < 10) && loud > -48 }
@@ -49,6 +54,23 @@ enum LevelMeter {
     }
 
     static func decibels(_ value: Double) -> Double { value > 0 ? max(-120, 20 * log10(value)) : -120 }
+
+    /// One second-order Butterworth filter section at 16 kHz.
+    static func filter(_ input: [Float], highPass: Bool, cutoff: Double) -> [Float] {
+        let w = 2 * Double.pi * cutoff / rate, c = cos(w), alpha = sin(w) / (2 * 0.70710678)
+        let a0 = 1 + alpha
+        let b: [Double] = highPass ? [(1 + c) / 2, -(1 + c), (1 + c) / 2] : [(1 - c) / 2, 1 - c, (1 - c) / 2]
+        let a1 = -2 * c / a0, a2 = (1 - alpha) / a0
+        var output = [Float](repeating: 0, count: input.count)
+        var x1 = 0.0, x2 = 0.0, y1 = 0.0, y2 = 0.0
+        for index in input.indices {
+            let x = Double(input[index])
+            let y = (b[0] * x + b[1] * x1 + b[2] * x2) / a0 - a1 * y1 - a2 * y2
+            x2 = x1; x1 = x; y2 = y1; y1 = y
+            output[index] = Float(y)
+        }
+        return output
+    }
 
     static func measure(_ samples: [Float]) -> ClipLevels? {
         guard samples.count >= 400 else { return nil }
@@ -92,6 +114,19 @@ enum LevelMeter {
             }
         }
         let spread = runs.count >= 2 ? (runs.max()! - runs.min()!) : 0
-        return ClipLevels(peak: decibels(peak), trimmedPeak: decibels(trimmed), loud: loud, floor: floor, count: levels.count, spread: spread)
+
+        // The same measurement through a 300 to 3400 Hz band-pass.
+        let band = filter(filter(samples, highPass: true, cutoff: 300), highPass: false, cutoff: 3400)
+        var bandLevels = [Double]()
+        var index = 0
+        while index + 800 <= band.count {
+            var total = 0.0
+            for sample in band[index..<(index + 800)] { total += Double(sample) * Double(sample) }
+            bandLevels.append(decibels((total / 800).squareRoot()))
+            index += 800
+        }
+        bandLevels.sort()
+        let voice = bandLevels.isEmpty ? nil : bandLevels[min(bandLevels.count - 1, Int(Double(bandLevels.count) * 0.9))]
+        return ClipLevels(peak: decibels(peak), trimmedPeak: decibels(trimmed), loud: loud, floor: floor, count: levels.count, spread: spread, voice: voice)
     }
 }

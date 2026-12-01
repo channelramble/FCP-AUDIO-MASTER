@@ -69,6 +69,8 @@ struct FinalCut {
         application = AXUIElementCreateApplication(process.processIdentifier)
         AXUIElementSetMessagingTimeout(application, 3)
         let windows = application.attribute("AXWindows") as? [AXUIElement] ?? []
+        // macOS reports no windows for an app whose windows are all on another desktop.
+        guard !windows.isEmpty else { throw CaptionError("Final Cut's window is on another desktop. Bring it onto this one and try again.") }
         // The timeline can be on a second display.
         for window in windows {
             guard let area = window.firstDescendant(depth: 16, skipping: Self.panelsToSkip, matching: {

@@ -29,6 +29,18 @@ struct AudioBalance {
     var rehearsal: URL?
     var targets = MixTargets()
     var language = UserDefaults.standard.string(forKey: "language") ?? "en-US"
+    /// When set, the balancer refuses to work on any project but this one. Used when testing.
+    var onlyProject: String?
+
+    /// The open timeline, checked against `onlyProject` in the same step that reads it.
+    private func openProject() throws -> FinalCut {
+        let fcp = try FinalCut()
+        guard !fcp.projectName.isEmpty else { throw CaptionError("Open the project you want to balance, then try again.") }
+        if let onlyProject, fcp.projectName != onlyProject {
+            throw CaptionError("Final Cut is showing “\(fcp.projectName)”, not “\(onlyProject)”. Nothing was changed.")
+        }
+        return fcp
+    }
 
     // MARK: Measuring
 
@@ -78,8 +90,7 @@ struct AudioBalance {
     // MARK: Running
 
     func run() async throws -> String {
-        let fcp = try FinalCut()
-        guard !fcp.projectName.isEmpty else { throw CaptionError("Open the project you want to balance, then try again.") }
+        let fcp = try openProject()
         let saved = ClipboardSnapshot()
         defer { saved.restore() }
         let editor = fcp.process.processIdentifier
@@ -141,7 +152,8 @@ struct AudioBalance {
                     if round == 0 {
                         _ = try await driver.sweepVolume(remaining)
                     } else {
-                        try await driver.zoom(toPointsPerFrame: 2)
+                        // Closer in each round, so even clips a few frames long can be picked out.
+                        try await driver.zoom(toPointsPerFrame: round == 1 ? 2 : 4)
                         _ = try await driver.visitVolume(remaining)
                     }
                     status("Balancing audio: checking…")
@@ -186,6 +198,18 @@ struct AudioBalance {
                     notes.append("The Gain effect was not listed in the Effects browser, so no extra gain was added. Show All Video & Audio in the Effects browser and run it again.")
                 }
             }
+            if !gains.isEmpty {
+                // Read the timeline once more and keep only the gain that is really there.
+                status("Balancing audio: checking…")
+                timeline = try MixTimeline(clipboard: try await driver.snapshot())
+                let now = Dictionary(timeline.clips.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+                var missing = 0
+                for (id, amount) in gains {
+                    let wantedTotal = Double(amount) + (original[id]?.gain ?? 0)
+                    if let clip = now[id], abs((clip.gain ?? 0) - wantedTotal) > 0.6 { gains[id] = nil; missing += 1 }
+                }
+                if missing > 0 { notes.append("Gain did not take on \(missing) clips.") }
+            }
             for index in decisions.indices { decisions[index].gain = gains[decisions[index].clip.id] ?? 0 }
             save()
 
@@ -217,7 +241,7 @@ struct AudioBalance {
         guard let data = try? Data(contentsOf: MixUndoRecord.file), let record = try? JSONDecoder().decode(MixUndoRecord.self, from: data), !record.entries.isEmpty else {
             throw CaptionError("There is no audio balance to undo.")
         }
-        let fcp = try FinalCut()
+        let fcp = try openProject()
         guard fcp.projectName == record.project else {
             throw CaptionError("The last audio balance was on “\(record.project)”. Open that project to undo it.")
         }

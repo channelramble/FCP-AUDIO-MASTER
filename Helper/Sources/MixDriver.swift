@@ -174,7 +174,14 @@ final class MixDriver {
         }
         collect(fcp.area)
         var found = [String: AXUIElement]()
-        for item in raw { found["\(item.name)|\(item.frame - (origin ?? 0))"] = item.element }
+        var doubled = Set<String>()
+        for item in raw {
+            let key = "\(item.name)|\(item.frame - (origin ?? 0))"
+            if found[key] != nil { doubled.insert(key) }
+            found[key] = item.element
+        }
+        // Two clips with the same name starting on the same frame cannot be told apart, so neither is touched.
+        for key in doubled { found[key] = nil }
         return found
     }
 

@@ -21,7 +21,8 @@ enum MixReport {
         let onTarget = level.filter { abs($0 - targets.speech) <= 3 }.count
         lines.append("WHAT CHANGED")
         lines.append("Speech: \(speech.count) clips. \(raised) raised, \(lowered) lowered. \(onTarget) are within 3 dB of the same level.")
-        lines.append("Music: \(music.count) clips, \(music.filter { $0.change != 0 }.count) changed, set about \(Int((targets.speech - targets.music).rounded())) dB under the speech.")
+        let leaned = music.filter { !$0.note.isEmpty }.count
+        lines.append("Music: \(music.count) clips, \(music.filter { $0.change != 0 }.count) changed, set about \(Int((targets.speech - targets.music).rounded())) dB under the speech\(leaned > 0 ? ", with \(leaned) adjusted for how much they sit in the voice range" : "").")
         let ambience = decisions.filter { $0.kind == .ambience }
         lines.append("Clips without speech: \(ambience.count), \(ambience.filter { $0.change != 0 }.count) lowered, none raised.")
         if !gains.isEmpty { lines.append("Extra gain: \(gains.count) quiet clips that were already at +12 dB got a Gain effect, because speech was recognized in them.") }
@@ -106,6 +107,7 @@ enum MixReport {
             if decision.change != 0 { parts.append(String(format: "volume %+.1f → %+.1f dB", decision.clip.volume, decision.volumeAfter)) }
             if decision.gain != 0 { parts.append("Gain +\(decision.gain) dB") }
             if decision.loudnessOff { parts.append("Loudness off") }
+            if decision.kind == .music, !decision.note.isEmpty { parts.append(decision.note) }
             lines.append("\(time(decision.clip.start))  \(decision.kind.rawValue)  \(decision.clip.name): " + parts.joined(separator: ", "))
         }
         lines.append("")
