@@ -9,6 +9,100 @@ import AppKit
         guard arguments.count >= 2 else { return }
         var lines = [String]()
         defer { try? lines.joined(separator: "\n").write(toFile: arguments[0], atomically: true, encoding: .utf8) }
+        if arguments[1] == "rawtree", let process = FinalCut.running {
+            // Dumps every window even when no timeline is open.
+            let application = AXUIElementCreateApplication(process.processIdentifier)
+            AXUIElementSetMessagingTimeout(application, 3)
+            func dump(_ element: AXUIElement, _ depth: Int) {
+                guard depth < 22, lines.count < 8000 else { return }
+                let role = element.role
+                lines.append(String(repeating: " ", count: depth) + "\(role) t=\(element.string("AXTitle")) d=\(element.string("AXDescription")) v=\(String(describing: element.attribute("AXValue") ?? "" as CFString).prefix(60)) id=\(element.string("AXIdentifier"))")
+                if role == "AXLayoutArea" { lines.append(String(repeating: " ", count: depth + 1) + "children: \(element.children.count)"); return }
+                for child in element.children { dump(child, depth + 1) }
+            }
+            var raw: CFTypeRef?
+            let code = AXUIElementCopyAttributeValue(application, "AXWindows" as CFString, &raw)
+            lines.append("pid \(process.processIdentifier) hidden=\(process.isHidden) active=\(process.isActive) AXWindows error=\(code.rawValue) count=\((raw as? [AXUIElement])?.count ?? -1) trusted=\(AXIsProcessTrusted())")
+            let listed = (CGWindowListCopyWindowInfo([.optionAll], kCGNullWindowID) as? [[String: Any]]) ?? []
+            for window in listed where (window[kCGWindowOwnerPID as String] as? Int32) == process.processIdentifier {
+                lines.append("cgwindow layer=\(window[kCGWindowLayer as String] ?? "") onscreen=\(window[kCGWindowIsOnscreen as String] ?? 0) bounds=\(window[kCGWindowBounds as String] ?? "")".replacingOccurrences(of: "\n", with: " "))
+            }
+            for window in raw as? [AXUIElement] ?? [] { dump(window, 0) }
+            return
+        }
+        if arguments[1] == "openproject", arguments.count > 2, let process = FinalCut.running {
+            // Opens a project from the browser by double-clicking its thumbnail, then reports what the timeline shows.
+            let application = AXUIElementCreateApplication(process.processIdentifier)
+            AXUIElementSetMessagingTimeout(application, 3)
+            var group: AXUIElement?
+            for window in application.attribute("AXWindows") as? [AXUIElement] ?? [] where group == nil {
+                group = window.firstDescendant(depth: 20, skipping: ["AXLayoutArea", "AXOutline", "AXTextArea"], matching: {
+                    $0.role == "AXGroup" && $0.string("AXDescription") == arguments[2]
+                })
+            }
+            guard let group, let image = group.children.first(where: { $0.role == "AXImage" }) else { lines.append("project not shown in the browser"); return }
+            var names: CFArray?
+            AXUIElementCopyActionNames(image, &names)
+            lines.append("image actions: \((names as? [String]) ?? [])")
+            var point = CGPoint.zero, size = CGSize.zero
+            if let position = image.attribute("AXPosition"), let extent = image.attribute("AXSize") {
+                AXValueGetValue(position as! AXValue, .cgPoint, &point)
+                AXValueGetValue(extent as! AXValue, .cgSize, &size)
+            }
+            lines.append("thumbnail at \(point) size \(size)")
+            if arguments.contains("click"), size.width > 4 {
+                let centre = CGPoint(x: point.x + size.width / 2, y: point.y + size.height / 2)
+                let source = CGEventSource(stateID: .hidSystemState)
+                for count in 1...2 {
+                    for type in [CGEventType.leftMouseDown, .leftMouseUp] {
+                        let event = CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: centre, mouseButton: .left)
+                        event?.setIntegerValueField(.mouseEventClickState, value: Int64(count))
+                        event?.post(tap: .cghidEventTap)
+                    }
+                    try? await Task.sleep(nanoseconds: 60_000_000)
+                }
+                try? await Task.sleep(nanoseconds: 2_500_000_000)
+            }
+            lines.append("timeline shows: \((try? FinalCut())?.projectName ?? "?")")
+            return
+        }
+        if arguments[1] == "slowtree", let fcp = try? FinalCut() {
+            // Times a full walk of each branch near the top of the window, to find what makes searches slow.
+            func walk(_ element: AXUIElement, _ depth: Int) -> Int {
+                guard depth < 20 else { return 1 }
+                let role = element.role
+                if FinalCut.panelsToSkip.contains(role) { return 1 }
+                return 1 + element.children.reduce(0) { $0 + walk($1, depth + 1) }
+            }
+            func report(_ element: AXUIElement, _ path: String, _ level: Int) {
+                let began = Date()
+                let count = walk(element, 0)
+                let took = Date().timeIntervalSince(began)
+                lines.append(String(format: "%@ %@ d=%@ id=%@: %d elements, %.2fs", path, element.role, element.string("AXDescription"), element.string("AXIdentifier"), count, took))
+                if took > 2, level < 7 { for (index, child) in element.children.enumerated() { report(child, path + ".\(index)", level + 1) } }
+            }
+            report(fcp.window, "w", 0)
+            return
+        }
+        if arguments[1] == "timing" {
+            var mark = Date()
+            func lap(_ name: String) { lines.append(String(format: "%@: %.2fs", name, Date().timeIntervalSince(mark))); mark = Date() }
+            guard let fcp = try? FinalCut() else { lines.append("no timeline"); return }
+            lap("find window and timeline")
+            _ = fcp.selected; lap("selection")
+            let children = fcp.area.children; lap("timeline children (\(children.count))")
+            _ = children.prefix(200).map { $0.string("AXDescription") }; lap("200 descriptions")
+            _ = fcp.playhead; lap("playhead")
+            let quick = fcp.window.firstDescendant(depth: 18, skipping: FinalCut.panelsToSkip.union(["AXScrollArea"]), matching: { $0.string("AXDescription") == "Timecode LCD" })
+            lap("playhead skipping scroll areas (\(quick?.string("AXValue") ?? "not found"))")
+            var chain = [String](); var up = quick
+            while let current = up, chain.count < 12 { chain.append(current.role + "/" + current.string("AXIdentifier")); up = current.element("AXParent") }
+            lines.append("lcd chain: \(chain)")
+            _ = fcp.undoTitle; lap("undo title")
+            _ = fcp.isChecked(["View", "Skimming"]); lap("menu check")
+            _ = fcp.menuItem(["Modify", "Adjust Volume", "Up (+1 dB)"]); lap("menu item")
+            return
+        }
         do {
             let fcp = try FinalCut()
             let mode = arguments[1]
@@ -134,6 +228,371 @@ import AppKit
                     lines.append("helper said: \(UserDefaults.standard.string(forKey: "lastStatus") ?? "?")")
                 }
                 if rest.contains("return") { _ = previous?.activate(options: []) }
+            case "copyall":
+                // Saves Final Cut's clipboard data for the whole timeline of one named project. Changes nothing but the selection.
+                guard rest.count == 2, fcp.projectName == rest[1] else { lines.append("refused: timeline shows \(fcp.projectName)"); break }
+                let before = fcp.selected
+                let pasteboard = NSPasteboard.general
+                let saved = ClipboardSnapshot(pasteboard)
+                _ = fcp.area.set("AXFocused", kCFBooleanTrue)
+                try await fcp.choose(["Edit", "Select All"])
+                try await Task.sleep(nanoseconds: 800_000_000)
+                lines.append("selected \(fcp.selected.count) items")
+                let change = pasteboard.changeCount
+                try await fcp.choose(["Edit", "Copy"])
+                for _ in 0..<100 where pasteboard.changeCount == change { try await Task.sleep(nanoseconds: 100_000_000) }
+                if let data = pasteboard.data(forType: NSPasteboard.PasteboardType(finalCutClipboardType)) {
+                    try data.write(to: URL(fileURLWithPath: rest[0]))
+                    lines.append("saved \(data.count) bytes")
+                }
+                saved.restore(to: pasteboard)
+                _ = fcp.select(before)
+            case "geometry":
+                // Every clip with its on-screen frame, nesting depth and order, as tab-separated lines.
+                var order = 0
+                func frame(_ element: AXUIElement) -> String {
+                    var point = CGPoint.zero, size = CGSize.zero
+                    if let position = element.attribute("AXPosition"), let extent = element.attribute("AXSize") {
+                        AXValueGetValue(position as! AXValue, .cgPoint, &point)
+                        AXValueGetValue(extent as! AXValue, .cgSize, &size)
+                    }
+                    return "\(point.x)\t\(point.y)\t\(size.width)\t\(size.height)"
+                }
+                func collect(_ parent: AXUIElement, _ depth: Int) {
+                    for child in parent.children {
+                        let role = child.role
+                        if role == "AXLayoutItem" {
+                            let item = TimelineItem(child)
+                            lines.append("\(order)\t\(depth)\t\(frame(child))\t\(item.start)\t\(item.end)\t\(item.label)")
+                            order += 1
+                            collect(child, depth + 1)
+                        } else if role == "AXGroup" { collect(child, depth) }
+                    }
+                }
+                lines.append("area\t\(frame(fcp.area))\t\(fcp.projectName)")
+                collect(fcp.area, 0)
+            case "nudge":
+                // Raises or lowers clip volume in 1 dB steps. Input lines: delta \t order \t label, where order is the
+                // clip's index in the same walk the geometry mode prints. Refuses any project but the one named.
+                guard rest.count >= 2, fcp.projectName == rest[1] else { lines.append("refused: timeline shows \(fcp.projectName)"); break }
+                var elements = [AXUIElement]()
+                func collect(_ parent: AXUIElement) {
+                    for child in parent.children {
+                        let role = child.role
+                        if role == "AXLayoutItem" { elements.append(child); collect(child) } else if role == "AXGroup" { collect(child) }
+                    }
+                }
+                collect(fcp.area)
+                var groups = [Int: [AXUIElement]]()
+                var wrong = 0
+                for line in (try String(contentsOfFile: rest[0], encoding: .utf8)).split(separator: "\n") {
+                    let parts = line.components(separatedBy: "\t")
+                    guard parts.count >= 3, let delta = Int(parts[0]), let order = Int(parts[1]), order < elements.count else { wrong += 1; continue }
+                    guard elements[order].string("AXDescription") == parts[2] else { wrong += 1; continue }
+                    groups[delta, default: []].append(elements[order])
+                }
+                guard wrong == 0 else { lines.append("refused: \(wrong) clips no longer match the snapshot"); break }
+                let before = fcp.selected
+                for delta in groups.keys.sorted() where delta != 0 {
+                    let all = groups[delta]!
+                    for begin in stride(from: 0, to: all.count, by: 50) {
+                        let chunk = Array(all[begin..<min(all.count, begin + 50)])
+                        guard (try? FinalCut())?.projectName == rest[1] else { lines.append("stopped: project changed"); return }
+                        guard fcp.select(chunk) else { lines.append("\(delta): could not select \(chunk.count)"); continue }
+                        try await Task.sleep(nanoseconds: 350_000_000)
+                        let chosen = fcp.selected
+                        guard chosen.count == chunk.count else { lines.append("\(delta): selected \(chosen.count) of \(chunk.count), skipped"); continue }
+                        let command = delta > 0 ? "Up (+1 dB)" : "Down (-1 dB)"
+                        var pressed = 0
+                        for _ in 0..<abs(delta) {
+                            try await fcp.choose(["Modify", "Adjust Volume", command])
+                            pressed += 1
+                            try await Task.sleep(nanoseconds: 150_000_000)
+                        }
+                        lines.append("\(delta): \(chunk.count) clips, \(pressed) steps")
+                    }
+                }
+                _ = fcp.select(before)
+            case "scrollinfo":
+                var parent = fcp.area.element("AXParent")
+                while let current = parent, current.role != "AXScrollArea" { parent = current.element("AXParent") }
+                guard let scroll = parent, let bar = scroll.element("AXHorizontalScrollBar") else { lines.append("no scroll area"); break }
+                var view = CGSize.zero, whole = CGSize.zero
+                if let extent = scroll.attribute("AXSize") { AXValueGetValue(extent as! AXValue, .cgSize, &view) }
+                if let extent = fcp.area.attribute("AXSize") { AXValueGetValue(extent as! AXValue, .cgSize, &whole) }
+                lines.append("view \(view.width) area \(whole.width) bar \(String(describing: bar.attribute("AXValue"))) items \(fcp.area.children.count)")
+                if let target = rest.first.flatMap({ Double($0) }) {
+                    lines.append("set \(bar.set("AXValue", target as CFNumber))")
+                    try await Task.sleep(nanoseconds: 700_000_000)
+                    lines.append("bar now \(String(describing: bar.attribute("AXValue")))")
+                }
+            case "survey", "sweep":
+                // Final Cut can only select or time clips it is drawing, so both modes walk the timeline view along in sections.
+                // survey: prints label \t start \t end \t row for every clip.
+                // sweep: reads lines of delta \t start timecode \t label and changes those clips' volume in 1 dB steps,
+                //        printing start \t label \t delta for each clip changed. Refuses any project but the one named.
+                let applying = mode == "sweep"
+                let name = applying ? (rest.count > 1 ? rest[1] : "") : (rest.first ?? "")
+                guard fcp.projectName == name else { lines.append("# refused: timeline shows \(fcp.projectName)"); break }
+                var parent = fcp.area.element("AXParent")
+                while let current = parent, current.role != "AXScrollArea" { parent = current.element("AXParent") }
+                guard let scroll = parent, let bar = scroll.element("AXHorizontalScrollBar") else { lines.append("# no scroll area"); break }
+                var view = CGSize.zero, whole = CGSize.zero
+                if let extent = scroll.attribute("AXSize") { AXValueGetValue(extent as! AXValue, .cgSize, &view) }
+                if let extent = fcp.area.attribute("AXSize") { AXValueGetValue(extent as! AXValue, .cgSize, &whole) }
+                var wanted = [String: Int]()
+                if applying {
+                    for line in (try String(contentsOfFile: rest[0], encoding: .utf8)).split(separator: "\n") {
+                        let parts = line.components(separatedBy: "\t")
+                        if parts.count >= 3, let delta = Int(parts[0]), delta != 0 { wanted[parts[2] + "|" + parts[1]] = delta }
+                    }
+                }
+                func drawn() -> [(key: String, item: TimelineItem)] {
+                    var found = [(String, TimelineItem)]()
+                    func collect(_ parent: AXUIElement) {
+                        for child in parent.children {
+                            let role = child.role
+                            if role == "AXLayoutItem" {
+                                let item = TimelineItem(child)
+                                if !item.start.isEmpty { found.append((item.label + "|" + item.start, item)) }
+                                collect(child)
+                            } else if role == "AXGroup" { collect(child) }
+                        }
+                    }
+                    collect(fcp.area)
+                    return found
+                }
+                let original = bar.attribute("AXValue")
+                let step = max(0.02, min(1, Double(view.width) / max(Double(whole.width), 1)) * 0.6)
+                var position = 0.0
+                var done = Set<String>()
+                var log = [String]()
+                while true {
+                    guard (try? FinalCut())?.projectName == name else { log.append("stopped: project changed"); break }
+                    _ = bar.set("AXValue", min(position, 1) as CFNumber)
+                    try await Task.sleep(nanoseconds: 800_000_000)
+                    let visible = drawn()
+                    if applying {
+                        var groups = [Int: [(String, AXUIElement)]]()
+                        var grouped = Set<String>()
+                        for (key, item) in visible {
+                            guard let delta = wanted[key], !done.contains(key), grouped.insert(key).inserted else { continue }
+                            groups[delta, default: []].append((key, item.element))
+                        }
+                        for delta in groups.keys.sorted() {
+                            let group = groups[delta]!
+                            guard fcp.select(group.map(\.1)) else { continue }
+                            try await Task.sleep(nanoseconds: 300_000_000)
+                            guard fcp.selected.count == group.count else { log.append("at \(position): \(delta) selected \(fcp.selected.count) of \(group.count), retry later"); continue }
+                            if rest.count > 2, rest[2] == "@select" {
+                                // Leave these clips selected and the view where it is, for inspection.
+                                lines.append("# left \(group.count) selected at \(position)")
+                                return
+                            }
+                            if let effect = rest.count > 2 ? rest[2] : nil {
+                                // Apply a named effect from the open Effects browser to the selected clips, once.
+                                var image: AXUIElement?
+                                func find(_ element: AXUIElement, _ depth: Int) {
+                                    guard depth < 24, image == nil else { return }
+                                    let role = element.role
+                                    if role == "AXImage", element.string("AXTitle") == effect { image = element; return }
+                                    if role == "AXLayoutArea" || role == "AXOutline" { return }
+                                    for child in element.children { find(child, depth + 1) }
+                                }
+                                find(fcp.window, 0)
+                                var names: CFArray?
+                                if let image { AXUIElementCopyActionNames(image, &names) }
+                                guard let image, let action = ((names as? [String]) ?? []).first(where: { $0.contains("Apply to Selected") }),
+                                      AXUIElementPerformAction(image, action as CFString) == .success else {
+                                    log.append("at \(position): effect \(effect) could not be applied"); continue
+                                }
+                                try await Task.sleep(nanoseconds: 600_000_000)
+                                if effect == "Gain" {
+                                    // The inspector shows the new effect for the whole selection. Set its amount: 0 dB sits at 0.8 of the slider's travel.
+                                    func control(_ wanted: String) -> AXUIElement? {
+                                        var target: AXUIElement?
+                                        func search(_ element: AXUIElement, _ depth: Int) {
+                                            guard depth < 24, target == nil else { return }
+                                            if element.string("AXDescription") == wanted { target = element; return }
+                                            let role = element.role
+                                            if role == "AXLayoutArea" || role == "AXOutline" || role == "AXGrid" { return }
+                                            for child in element.children { search(child, depth + 1) }
+                                        }
+                                        search(fcp.window, 0)
+                                        return target
+                                    }
+                                    if control("gain [db] slider") == nil { _ = control("toggle parameters")?.press(); try await Task.sleep(nanoseconds: 500_000_000) }
+                                    let set = control("gain [db] slider")?.set("AXValue", ((Double(delta) + 96) / 120) as CFNumber) == true
+                                    try await Task.sleep(nanoseconds: 400_000_000)
+                                    let shown = control("gain [db] scrubber").map { String(describing: $0.attribute("AXValue") ?? "" as CFString) } ?? "?"
+                                    log.append("gain \(delta) on \(group.count) clips: set \(set), inspector shows \(shown)")
+                                }
+                            } else {
+                            let command = delta > 0 ? "Up (+1 dB)" : "Down (-1 dB)"
+                            for _ in 0..<abs(delta) {
+                                try await fcp.choose(["Modify", "Adjust Volume", command])
+                                try await Task.sleep(nanoseconds: 120_000_000)
+                            }
+                            }
+                            for (key, _) in group { done.insert(key); lines.append("\(key)\t\(delta)") }
+                        }
+                        if done.count == wanted.count { break }
+                    } else {
+                        for (key, item) in visible where done.insert(key + "|" + item.end).inserted {
+                            var point = CGPoint.zero
+                            if let position = item.element.attribute("AXPosition") { AXValueGetValue(position as! AXValue, .cgPoint, &point) }
+                            lines.append("\(item.label)\t\(item.start)\t\(item.end)\t\(point.y)")
+                        }
+                    }
+                    if position >= 1 { break }
+                    position += step
+                }
+                if applying { _ = fcp.select([]) }
+                if let original { _ = bar.set("AXValue", original) }
+                lines.append("# done \(done.count)\(applying ? " of \(wanted.count)" : ""); step \(step); view \(view.width) of \(whole.width)")
+                lines += log.map { "# " + $0 }
+            case "effect":
+                // Lists (and with "apply", performs) the accessibility actions of an effect thumbnail in the Effects browser.
+                var matches = [AXUIElement]()
+                func find(_ element: AXUIElement, _ depth: Int) {
+                    guard depth < 24 else { return }
+                    let role = element.role
+                    if role == "AXImage", element.string("AXTitle") == rest[0] { matches.append(element) }
+                    if role == "AXLayoutArea" || role == "AXOutline" { return }
+                    for child in element.children { find(child, depth + 1) }
+                }
+                find(fcp.window, 0)
+                lines.append("found \(matches.count)")
+                for image in matches {
+                    var names: CFArray?
+                    AXUIElementCopyActionNames(image, &names)
+                    let actions = (names as? [String]) ?? []
+                    lines.append("actions: \(actions.map { $0.replacingOccurrences(of: "\n", with: " ") })")
+                    lines.append("parent: \(image.element("AXParent")?.role ?? "") help: \(image.string("AXHelp")) desc: \(image.string("AXDescription")) selected: \(String(describing: image.attribute("AXSelected")))")
+                }
+                if rest.contains("apply"), let image = matches.first {
+                    var names: CFArray?
+                    AXUIElementCopyActionNames(image, &names)
+                    if let action = ((names as? [String]) ?? []).first(where: { $0.contains("Name:") }) {
+                        lines.append("performed: \(AXUIElementPerformAction(image, action as CFString).rawValue)")
+                    }
+                }
+            case "press":
+                // Presses the first control in the window whose description matches.
+                var target: AXUIElement?
+                func find(_ element: AXUIElement, _ depth: Int) {
+                    guard depth < 24, target == nil else { return }
+                    if element.string("AXDescription") == rest[0] { target = element; return }
+                    let role = element.role
+                    if role == "AXLayoutArea" || role == "AXOutline" || role == "AXGrid" { return }
+                    for child in element.children { find(child, depth + 1) }
+                }
+                find(fcp.window, 0)
+                lines.append("pressed: \(target?.press() == true) value: \(String(describing: target?.attribute("AXValue")))")
+            case "setvalue":
+                // Sets the value of the first control whose description matches, then reads back named controls.
+                func find(_ wanted: String) -> AXUIElement? {
+                    var target: AXUIElement?
+                    func search(_ element: AXUIElement, _ depth: Int) {
+                        guard depth < 24, target == nil else { return }
+                        if element.string("AXDescription") == wanted { target = element; return }
+                        let role = element.role
+                        if role == "AXLayoutArea" || role == "AXOutline" || role == "AXGrid" { return }
+                        for child in element.children { search(child, depth + 1) }
+                    }
+                    search(fcp.window, 0)
+                    return target
+                }
+                if let control = find(rest[0]), let number = Double(rest[1]) {
+                    lines.append("set: \(control.set("AXValue", number as CFNumber))")
+                    try await Task.sleep(nanoseconds: 500_000_000)
+                }
+                for name in rest.dropFirst(2) + [rest[0]] {
+                    lines.append("\(name) = \(String(describing: find(name)?.attribute("AXValue")))")
+                }
+            case "visit":
+                // Jumps the timeline view straight to each listed clip and sets its Gain effect amount.
+                // Arguments: file, project, total frames. Input lines: gain dB \t start timecode \t label \t apply|set
+                guard rest.count >= 3, fcp.projectName == rest[1], let total = Double(rest[2]) else { lines.append("# refused: timeline shows \(fcp.projectName)"); break }
+                var parent = fcp.area.element("AXParent")
+                while let current = parent, current.role != "AXScrollArea" { parent = current.element("AXParent") }
+                guard let scroll = parent, let bar = scroll.element("AXHorizontalScrollBar") else { lines.append("# no scroll area"); break }
+                var view = CGSize.zero, whole = CGSize.zero
+                if let extent = scroll.attribute("AXSize") { AXValueGetValue(extent as! AXValue, .cgSize, &view) }
+                if let extent = fcp.area.attribute("AXSize") { AXValueGetValue(extent as! AXValue, .cgSize, &whole) }
+                func frames(_ timecode: String) -> Double {
+                    let t = TimelineItem.fields(timecode)
+                    return t.count == 4 ? Double(((t[0] * 60 + t[1]) * 60 + t[2]) * 60 + t[3]) : 0
+                }
+                // Searching the whole window is slow, so find the inspector once and look only inside it.
+                guard let inspector = fcp.window.firstDescendant(depth: 20, skipping: FinalCut.panelsToSkip, matching: {
+                    $0.role == "AXScrollArea" && $0.string("AXDescription") == "inspector"
+                }) else { lines.append("# inspector not showing"); break }
+                // Final Cut rebuilds parts of the inspector for each selection. Search outward from where it was,
+                // starting with the nearest container that still exists, and stop before the slow parts of the window.
+                var containers = [inspector]
+                while containers.count < 5, let up = containers.last?.element("AXParent"), up.role != "AXWindow" { containers.append(up) }
+                lines.append("# inspector containers: \(containers.map { $0.role + "/" + $0.string("AXIdentifier") })")
+                func control(_ wanted: String) -> AXUIElement? {
+                    for container in containers where !container.role.isEmpty {
+                        if let found = container.firstDescendant(depth: 12, skipping: FinalCut.panelsToSkip, matching: { $0.string("AXDescription") == wanted }) { return found }
+                    }
+                    return nil
+                }
+                func locate(_ label: String, _ start: String) -> AXUIElement? {
+                    var found: AXUIElement?
+                    func collect(_ parent: AXUIElement) {
+                        for child in parent.children where found == nil {
+                            let role = child.role
+                            if role == "AXLayoutItem" {
+                                if child.string("AXDescription") == label, TimelineItem(child).start == start { found = child; return }
+                                collect(child)
+                            } else if role == "AXGroup" { collect(child) }
+                        }
+                    }
+                    collect(fcp.area)
+                    return found
+                }
+                var effectImage: AXUIElement?
+                func find(_ element: AXUIElement, _ depth: Int) {
+                    guard depth < 24, effectImage == nil else { return }
+                    let role = element.role
+                    if role == "AXImage", element.string("AXTitle") == "Gain" { effectImage = element; return }
+                    if role == "AXLayoutArea" || role == "AXOutline" { return }
+                    for child in element.children { find(child, depth + 1) }
+                }
+                find(fcp.window, 0)
+                var names: CFArray?
+                if let effectImage { AXUIElementCopyActionNames(effectImage, &names) }
+                let applyAction = ((names as? [String]) ?? []).first { $0.contains("Apply to Selected") }
+                for line in (try String(contentsOfFile: rest[0], encoding: .utf8)).split(separator: "\n") {
+                    let parts = line.components(separatedBy: "\t")
+                    guard parts.count >= 4, let gain = Double(parts[0]) else { continue }
+                    guard (try? FinalCut())?.projectName == rest[1] else { lines.append("# stopped: project changed"); break }
+                    let began = Date()
+                    let centre = frames(parts[1]) / total * Double(whole.width)
+                    var element: AXUIElement?
+                    for offset in [0.5, 0.2, 0.8] where element == nil {
+                        let value = max(0, min(1, (centre - Double(view.width) * offset) / max(Double(whole.width - view.width), 1)))
+                        _ = bar.set("AXValue", value as CFNumber)
+                        try await Task.sleep(nanoseconds: 700_000_000)
+                        element = locate(parts[2], parts[1])
+                    }
+                    guard let element, fcp.select([element]) else { lines.append("\(parts[1])\t\(parts[2])\tnot found"); continue }
+                    try await Task.sleep(nanoseconds: 400_000_000)
+                    guard fcp.selected.count == 1 else { lines.append("\(parts[1])\t\(parts[2])\tnot selected"); continue }
+                    if parts[3] == "apply" {
+                        guard control("gain check box") == nil else { lines.append("\(parts[1])\t\(parts[2])\talready has gain, skipped"); continue }
+                        guard let effectImage, let applyAction, AXUIElementPerformAction(effectImage, applyAction as CFString) == .success else { lines.append("\(parts[1])\t\(parts[2])\teffect failed"); continue }
+                        try await Task.sleep(nanoseconds: 700_000_000)
+                    }
+                    if control("gain [db] slider") == nil { _ = control("toggle parameters")?.press(); try await Task.sleep(nanoseconds: 500_000_000) }
+                    let set = control("gain [db] slider")?.set("AXValue", ((gain + 96) / 120) as CFNumber) == true
+                    try await Task.sleep(nanoseconds: 400_000_000)
+                    let shown = control("gain [db] scrubber").map { String(describing: $0.attribute("AXValue") ?? "" as CFString) } ?? "?"
+                    lines.append("\(parts[1])\t\(parts[2])\tset \(set) shows \(shown) wanted \(gain) in \(Int(Date().timeIntervalSince(began)))s")
+                }
+                _ = fcp.select([])
             case "nav":
                 // Step through Final Cut's timeline history, like the arrows beside the project name.
                 let suffix = rest.first == "forward" ? "/timelineNavigationForwardButton" : "/timelineNavigationBackButton"

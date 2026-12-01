@@ -52,7 +52,8 @@ struct FinalCut {
     let area: AXUIElement
     let projectName: String
 
-    static let panelsToSkip: Set<String> = ["AXOutline", "AXTable", "AXLayoutArea", "AXTextArea", "AXBrowser"]
+    // Browser grids can hold hundreds of thumbnails. Walking them makes every lookup slow.
+    static let panelsToSkip: Set<String> = ["AXOutline", "AXTable", "AXLayoutArea", "AXTextArea", "AXBrowser", "AXGrid"]
 
     static var running: NSRunningApplication? {
         let apps = NSWorkspace.shared.runningApplications.filter { finalCutIDs.contains($0.bundleIdentifier ?? "") && !$0.isTerminated }
@@ -111,7 +112,8 @@ struct FinalCut {
 
     /// Timecode under the playhead, read from the display below the viewer.
     var playhead: String? {
-        window.firstDescendant(depth: 18, skipping: Self.panelsToSkip, matching: {
+        // The display is not inside a scrolling panel. Skipping those keeps this quick when the browser lists hundreds of clips.
+        window.firstDescendant(depth: 18, skipping: Self.panelsToSkip.union(["AXScrollArea"]), matching: {
             $0.string("AXDescription") == "Timecode LCD"
         })?.string("AXValue")
     }
