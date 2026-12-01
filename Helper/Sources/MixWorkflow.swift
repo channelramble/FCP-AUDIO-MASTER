@@ -115,6 +115,10 @@ struct AudioBalance {
         let driver = try MixDriver(fcp: fcp, rate: timeline.rate, totalFrames: timeline.totalFrames)
         driver.progress = status
         var undo = MixUndoRecord(project: fcp.projectName, date: Date(), entries: [])
+        // Balancing the same project again keeps the first run's record, so Undo still returns to how the project started.
+        if let data = try? Data(contentsOf: MixUndoRecord.file), let earlier = try? JSONDecoder().decode(MixUndoRecord.self, from: data), earlier.project == fcp.projectName {
+            undo.entries = earlier.entries
+        }
         func remember(_ id: String) {
             guard let clip = original[id], !undo.entries.contains(where: { $0.id == id }) else { return }
             undo.entries.append(MixUndoEntry(id: id, name: clip.name, volume: clip.volume, gain: clip.gain, loudness: clip.loudness))

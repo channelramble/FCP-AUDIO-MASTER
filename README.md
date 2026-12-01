@@ -32,7 +32,7 @@ Muted clips, clips with volume keyframes, clips with a speed change, and sound e
 
 Before changing anything, it takes a **snapshot of the project** in the same event. When it finishes, it re-reads the timeline to confirm each change and opens a report from `~/Movies/Audio Balance Reports`. The report lists every change, what could not be fixed (clips still quiet, recordings that distorted at the source, clips with a quiet part and a loud part), and a review of the edit: flash clips, reused footage, titles on screen at the same time, unfinished auditions.
 
-**Final Cut Pro → Services → Undo Audio Balance** puts back the volume, Gain amount and Loudness setting of every clip the last run changed.
+**Final Cut Pro → Services → Undo Audio Balance** puts back the volume, Gain amount and Loudness setting of every clip the balancer changed in that project. If you balanced the project more than once, it returns each clip to how it was before the first run.
 
 To change the levels it aims for, set any of these and run it again:
 
