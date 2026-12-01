@@ -155,9 +155,17 @@ final class MixDriver {
         try await scroll(to: (x - view * position) / max(whole - view, 1))
     }
 
-    /// Clips Final Cut is drawing right now whose names are in `names`, keyed by name and frame.
-    private func drawn(named names: Set<String>) -> [String: AXUIElement] {
-        var raw = [(name: String, frame: Int, element: AXUIElement)]()
+    /// A clip Final Cut is drawing right now, with its edges in project frames.
+    private struct Drawn {
+        var name: String
+        var start: Int
+        var end: Int
+        var element: AXUIElement
+    }
+
+    /// Clips Final Cut is drawing right now whose names are in `names`.
+    private func drawn(named names: Set<String>) -> [Drawn] {
+        var found = [Drawn]()
         func collect(_ parent: AXUIElement) {
             for child in parent.children {
                 let role = child.role
@@ -166,23 +174,34 @@ final class MixDriver {
                     let name = label.range(of: ": ").map { String(label[$0.upperBound...]) } ?? label
                     if !label.hasPrefix("Title: "), names.contains(name) {
                         let item = TimelineItem(child)
-                        if let frame = frame(of: item.start) { raw.append((name, frame, child)) }
+                        if let start = frame(of: item.start) {
+                            let shift = origin ?? 0
+                            found.append(Drawn(name: name, start: start - shift, end: (frame(of: item.end) ?? start) - shift, element: child))
+                        }
                     }
                     collect(child)
                 } else if role == "AXGroup" { collect(child) }
             }
         }
         collect(fcp.area)
-        var found = [String: AXUIElement]()
-        var doubled = Set<String>()
-        for item in raw {
-            let key = "\(item.name)|\(item.frame - (origin ?? 0))"
-            if found[key] != nil { doubled.insert(key) }
-            found[key] = item.element
-        }
-        // Two clips with the same name starting on the same frame cannot be told apart, so neither is touched.
-        for key in doubled { found[key] = nil }
         return found
+    }
+
+    /// Pairs targets with drawn clips. Sound files are not cut on frame boundaries, so a clip can be drawn one
+    /// frame from where its timing says, and a clip under another can be drawn from where it becomes visible.
+    /// A pairing that is not one-to-one is dropped, so the wrong clip is never changed.
+    private func pair(_ targets: [ClipTarget], with drawn: [Drawn]) -> [(target: ClipTarget, element: AXUIElement)] {
+        let byName = Dictionary(grouping: drawn.indices, by: { drawn[$0].name })
+        var claims = [Int: [ClipTarget]]()
+        for target in targets {
+            let candidates = byName[target.name] ?? []
+            let exact = candidates.filter { drawn[$0].start == target.start }
+            let near = candidates.filter { abs(drawn[$0].start - target.start) <= 1 }
+            let byEnd = candidates.filter { abs(drawn[$0].end - (target.start + target.frames)) <= 1 }
+            let chosen = exact.count == 1 ? exact : near.count == 1 ? near : byEnd.count == 1 ? byEnd : []
+            if let index = chosen.first { claims[index, default: []].append(target) }
+        }
+        return claims.compactMap { index, owners in owners.count == 1 ? (owners[0], drawn[index].element) : nil }
     }
 
     /// Works out the timecode the project starts at, by lining up drawn clips with the clips read from the timeline.
@@ -193,14 +212,9 @@ final class MixDriver {
         for sample in [ordered[ordered.count / 2], ordered[ordered.count / 4], ordered[0]] {
             try await show(frame: sample.start)
             let byName = Dictionary(grouping: ordered, by: \.name)
-            origin = 0
-            for (key, _) in drawn(named: Set(byName.keys)) {
-                let parts = key.split(separator: "|", omittingEmptySubsequences: false)
-                guard let frame = parts.last.flatMap({ Int($0) }) else { continue }
-                let name = parts.dropLast().joined(separator: "|")
-                for candidate in byName[name] ?? [] { votes[frame - candidate.start, default: 0] += 1 }
+            for item in drawn(named: Set(byName.keys)) {
+                for candidate in byName[item.name] ?? [] { votes[item.start - candidate.start, default: 0] += 1 }
             }
-            origin = nil
         }
         // The true offset is the one many different clips agree on.
         guard let best = votes.max(by: { $0.value < $1.value }), best.value >= min(3, targets.count) else {
@@ -223,12 +237,7 @@ final class MixDriver {
     /// Returns the ids of the clips it could reach. Clips too narrow to pick out at this zoom are left for `visitVolume`.
     func sweepVolume(_ targets: [ClipTarget]) async throws -> Set<String> {
         var pending = [String: ClipTarget]()
-        var duplicates = Set<String>()
-        for target in targets where target.value != 0 {
-            if pending[target.key] != nil { duplicates.insert(target.key) }
-            pending[target.key] = target
-        }
-        for key in duplicates { pending[key] = nil }
+        for target in targets where target.value != 0 { pending[target.id] = target }
         let names = Set(pending.values.map(\.name))
         var done = Set<String>()
         let stride = max(0.02, min(1, viewWidth / max(timelineWidth, 1)) * 0.6)
@@ -240,16 +249,17 @@ final class MixDriver {
             section += 1
             progress("Balancing audio: adjusting section \(min(section, sections)) of \(sections)…")
             try await scroll(to: position)
-            let visible = drawn(named: names)
             var groups = [Int: [(String, AXUIElement)]]()
-            for (key, element) in visible { if let target = pending[key] { groups[target.value, default: []].append((key, element)) } }
+            for (target, element) in pair(Array(pending.values), with: drawn(named: names)) {
+                groups[target.value, default: []].append((target.id, element))
+            }
             for change in groups.keys.sorted() {
                 let group = groups[change]!
                 guard fcp.select(group.map(\.1)) else { continue }
                 try await pause(280)
                 guard fcp.selected.count == group.count else { continue }
                 try await step(change)
-                for (key, _) in group { if let target = pending.removeValue(forKey: key) { done.insert(target.id) } }
+                for (id, _) in group { pending[id] = nil; done.insert(id) }
             }
             if position >= 1 { break }
             position += stride
@@ -263,7 +273,7 @@ final class MixDriver {
         try checkProject()
         for position in [0.4, 0.15, 0.75] {
             try await show(frame: target.start, at: position)
-            if let element = drawn(named: [target.name])[target.key], fcp.select([element]) {
+            if let element = pair([target], with: drawn(named: [target.name])).first?.element, fcp.select([element]) {
                 try await pause(350)
                 if fcp.selected.count == 1 { return true }
             }
