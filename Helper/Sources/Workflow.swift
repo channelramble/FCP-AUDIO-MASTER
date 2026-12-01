@@ -45,7 +45,7 @@ struct CaptionWorkflow {
         let words = try await Transcriber.words(in: try clip.media(editor: fcp.process.processIdentifier), from: clip.mediaStart, to: clip.mediaStart + clip.duration, language: language)
         let titles = CaptionBuilder.titles(words: words, clipStart: clip.mediaStart, clipFrames: clip.frames, frame: clip.format.frameDuration.seconds)
         if let rehearsal {
-            let heard = words.map { String(format: "%.2f–%.2f %@", $0.start, $0.end, $0.text) }.joined(separator: "\n")
+            let heard = words.map { String(format: "%.2f–%.2f %.2f %@", $0.start, $0.end, $0.confidence, $0.text) }.joined(separator: "\n")
             try heard.write(to: rehearsal.appendingPathComponent("words.txt"), atomically: true, encoding: .utf8)
         }
         guard !titles.isEmpty else { throw CaptionError("No speech found in “\(item.name)”.") }

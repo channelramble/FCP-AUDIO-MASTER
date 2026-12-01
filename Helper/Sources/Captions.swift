@@ -5,6 +5,8 @@ struct SpokenWord: Equatable {
     var text: String
     var start: Double
     var end: Double
+    /// How sure the recognizer is of this word, from 0 to 1.
+    var confidence = 1.0
 }
 
 /// Turns recognized words into quoted caption titles for one timeline clip.
@@ -20,26 +22,47 @@ enum CaptionBuilder {
         return "\"" + body + "\""
     }
 
+    /// Below this confidence the recognizer's timing for a word is loose, as with a quiet or distant voice.
+    static let unsure = 0.35
+
     /// Words that are spoken inside the clip. A word cut by an edit counts when at least half of it is heard.
     static func words(_ words: [SpokenWord], from start: Double, to end: Double) -> [SpokenWord] {
-        var result = [SpokenWord]()
+        // Tidy the tokens first. Punctuation that arrives as its own token belongs to the word before it.
+        var all = [SpokenWord]()
         for word in words {
             let text = word.text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !text.isEmpty else { continue }
-            let length = word.end - word.start
-            let heard = min(word.end, end) - max(word.start, start)
-            let inside = length > 0 ? heard >= length / 2 : (word.start >= start && word.start < end)
-            guard inside else { continue }
-            // Punctuation that arrives as its own token belongs to the word before it.
-            if !text.contains(where: { $0.isLetter || $0.isNumber }), var last = result.popLast() {
+            if !text.contains(where: { $0.isLetter || $0.isNumber }), var last = all.popLast() {
                 last.text += text
                 last.end = max(last.end, word.end)
-                result.append(last)
+                all.append(last)
             } else {
-                result.append(SpokenWord(text: text, start: word.start, end: word.end))
+                all.append(SpokenWord(text: text, start: word.start, end: word.end, confidence: word.confidence))
             }
         }
-        return result
+        func inside(_ word: SpokenWord) -> Bool {
+            let length = word.end - word.start
+            let heard = min(word.end, end) - max(word.start, start)
+            return length > 0 ? heard >= length / 2 : (word.start >= start && word.start < end)
+        }
+        guard var first = all.firstIndex(where: inside), var last = all.lastIndex(where: inside) else { return [] }
+
+        // A faintly heard word is timed loosely. When one sits right at the cut and continues the same
+        // sentence without a pause, it belongs with its neighbour inside the clip.
+        let reach = 0.4, gap = 0.2
+        while first > 0 {
+            let outside = all[first - 1], edge = all[first]
+            guard min(outside.confidence, edge.confidence) < unsure, !endsSentence(outside.text),
+                  edge.start - outside.end < gap, outside.end >= start - reach else { break }
+            first -= 1
+        }
+        while last + 1 < all.count {
+            let outside = all[last + 1], edge = all[last]
+            guard min(outside.confidence, edge.confidence) < unsure, !endsSentence(edge.text),
+                  outside.start - edge.end < gap, outside.start <= end + reach else { break }
+            last += 1
+        }
+        return Array(all[first...last])
     }
 
     /// Groups words into captions: one per sentence, split evenly when a sentence is long.

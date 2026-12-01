@@ -23,32 +23,97 @@ enum Transcriber {
         }
 
         let windowStart = max(0, start - context)
-        let file = try await extract(media, from: windowStart, to: end + context)
-        defer { try? FileManager.default.removeItem(at: file) }
+        let audio = try await extract(media, from: windowStart, to: end + context)
 
-        let analyzer = SpeechAnalyzer(modules: [transcriber])
-        let reader = Task { () -> [SpokenWord] in
-            var words = [SpokenWord]()
-            for try await result in transcriber.results {
-                for run in result.text.runs {
-                    guard let range = run.audioTimeRange else { continue }
-                    let text = String(result.text[run.range].characters)
-                    words.append(SpokenWord(text: text, start: range.start.seconds + windowStart, end: range.end.seconds + windowStart))
+        func heard(_ words: [SpokenWord]) -> Bool { !CaptionBuilder.words(words, from: start, to: end).isEmpty }
+        func recognize(_ samples: Data, offset: Double) async throws -> [SpokenWord] {
+            let transcriber = SpeechTranscriber(locale: locale, transcriptionOptions: [], reportingOptions: [], attributeOptions: [.audioTimeRange, .transcriptionConfidence])
+            let file = try write(samples)
+            defer { try? FileManager.default.removeItem(at: file) }
+            let analyzer = SpeechAnalyzer(modules: [transcriber])
+            let reader = Task { () -> [SpokenWord] in
+                var words = [SpokenWord]()
+                for try await result in transcriber.results {
+                    for run in result.text.runs {
+                        guard let range = run.audioTimeRange else { continue }
+                        let text = String(result.text[run.range].characters)
+                        words.append(SpokenWord(text: text, start: range.start.seconds + offset, end: range.end.seconds + offset, confidence: run.transcriptionConfidence ?? 1))
+                    }
                 }
+                return words
             }
-            return words
+            do {
+                try await analyzer.start(inputAudioFile: try AVAudioFile(forReading: file), finishAfterFile: true)
+                return try await reader.value.sorted { $0.start < $1.start }
+            } catch {
+                reader.cancel()
+                throw error
+            }
         }
-        do {
-            try await analyzer.start(inputAudioFile: try AVAudioFile(forReading: file), finishAfterFile: true)
-            return try await reader.value.sorted { $0.start < $1.start }
-        } catch {
-            reader.cancel()
-            throw error
-        }
+
+        // First with levels evened out, so a quiet voice next to a loud one is still heard.
+        let level = try await recognize(evened(audio), offset: windowStart)
+        if heard(level) { return level }
+        // Then as recorded.
+        let plain = try await recognize(audio, offset: windowStart)
+        if heard(plain) { return plain }
+        // Last, the clip by itself, the way Final Cut's own subtitle command hears it.
+        let first = max(0, Int((start - windowStart) * rate)) * 2
+        let last = min(audio.count, Int((end - windowStart) * rate) * 2)
+        guard last - first > Int(rate) / 2 else { return plain }
+        return try await recognize(evened(audio.subdata(in: first..<last)), offset: windowStart + Double(first / 2) / rate)
     }
 
-    /// Writes one stretch of a file's audio as 16 kHz mono, which is all the recognizer needs.
-    private static func extract(_ media: URL, from start: Double, to end: Double) async throws -> URL {
+    static let rate = 16_000.0
+
+    /// Evens out loudness over time. Each fifth of a second is raised toward full level, by at most
+    /// thirty times, and the gain changes smoothly so speech is not distorted.
+    static func evened(_ audio: Data) -> Data {
+        let count = audio.count / 2
+        guard count > 0 else { return audio }
+        var samples = [Int16](repeating: 0, count: count)
+        _ = samples.withUnsafeMutableBytes { audio.copyBytes(to: $0, count: count * 2) }
+        let block = Int(rate) / 5
+        let blocks = (count + block - 1) / block
+        var gains = [Float](repeating: 1, count: blocks)
+        for index in 0..<blocks {
+            var peak: Int32 = 1
+            for sample in samples[(index * block)..<min(count, (index + 1) * block)] { peak = max(peak, abs(Int32(sample))) }
+            gains[index] = min(30, 0.95 * 32767 / Float(peak))
+        }
+        // Take the lowest gain among neighbours so nothing clips, then blur it.
+        let lowest = (0..<blocks).map { index in gains[max(0, index - 2)...min(blocks - 1, index + 2)].min() ?? 1 }
+        let weights: [Float] = [0.06, 0.24, 0.4, 0.24, 0.06]
+        let smooth = (0..<blocks).map { index -> Float in
+            var total: Float = 0
+            for (step, weight) in weights.enumerated() { total += weight * lowest[min(blocks - 1, max(0, index + step - 2))] }
+            return total
+        }
+        for index in 0..<count {
+            // Blend between the gains of the two nearest block centres.
+            let position = (Float(index) - Float(block) / 2) / Float(block)
+            let lower = min(blocks - 1, max(0, Int(position.rounded(.down))))
+            let upper = min(blocks - 1, lower + 1)
+            let mix = min(1, max(0, position - Float(lower)))
+            let gain = smooth[lower] * (1 - mix) + smooth[upper] * mix
+            samples[index] = Int16(max(-32767, min(32767, Float(samples[index]) * gain)))
+        }
+        return samples.withUnsafeBytes { Data($0) }
+    }
+
+    /// Saves 16-bit mono samples as a WAV file for the recognizer.
+    private static func write(_ samples: Data) throws -> URL {
+        func little<T: FixedWidthInteger>(_ value: T) -> Data { withUnsafeBytes(of: value.littleEndian) { Data($0) } }
+        var wav = Data("RIFF".utf8) + little(UInt32(36 + samples.count)) + Data("WAVEfmt ".utf8)
+        wav += little(UInt32(16)) + little(UInt16(1)) + little(UInt16(1)) + little(UInt32(rate)) + little(UInt32(rate * 2))
+        wav += little(UInt16(2)) + little(UInt16(16)) + Data("data".utf8) + little(UInt32(samples.count)) + samples
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("sf-outline-\(UUID().uuidString).wav")
+        try wav.write(to: file)
+        return file
+    }
+
+    /// Reads one stretch of a file's audio as 16 kHz mono 16-bit samples, which is all the recognizer needs.
+    private static func extract(_ media: URL, from start: Double, to end: Double) async throws -> Data {
         let asset = AVURLAsset(url: media)
         let tracks: [AVAssetTrack]
         do { tracks = try await asset.loadTracks(withMediaType: .audio) } catch {
@@ -59,7 +124,6 @@ enum Transcriber {
         let stop = min(end, length.isFinite && length > 0 ? length : end)
         guard stop > start else { throw CaptionError("The clip lies outside its media file.") }
 
-        let rate = 16_000.0
         let settings: [String: Any] = [
             AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: rate, AVNumberOfChannelsKey: 1,
             AVLinearPCMBitDepthKey: 16, AVLinearPCMIsFloatKey: false,
@@ -85,13 +149,6 @@ enum Transcriber {
             throw CaptionError("Could not read audio from \(media.lastPathComponent). \(reader.error?.localizedDescription ?? "")")
         }
 
-        // A minimal WAV header for 16-bit mono PCM.
-        func little<T: FixedWidthInteger>(_ value: T) -> Data { withUnsafeBytes(of: value.littleEndian) { Data($0) } }
-        var wav = Data("RIFF".utf8) + little(UInt32(36 + samples.count)) + Data("WAVEfmt ".utf8)
-        wav += little(UInt32(16)) + little(UInt16(1)) + little(UInt16(1)) + little(UInt32(rate)) + little(UInt32(rate * 2))
-        wav += little(UInt16(2)) + little(UInt16(16)) + Data("data".utf8) + little(UInt32(samples.count)) + samples
-        let file = FileManager.default.temporaryDirectory.appendingPathComponent("sf-outline-\(UUID().uuidString).wav")
-        try wav.write(to: file)
-        return file
+        return samples
     }
 }

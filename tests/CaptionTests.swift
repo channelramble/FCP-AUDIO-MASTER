@@ -42,6 +42,14 @@ import Foundation
         let edge = words([(0.0, 0.4, "Hello"), (0.9, 1.3, "there")])
         expect(CaptionBuilder.words(edge, from: 0.3, to: 1.2).map(\.text) == ["there"], "half-heard words")
         expect(CaptionBuilder.titles(words: [], clipStart: 0, clipFrames: 60, frame: frame).isEmpty, "silence makes no captions")
+
+        // A faint word just before the cut joins its sentence. A clearly heard one stays out.
+        var faint = words([(28.56, 28.98, "me."), (28.98, 29.10, "Is"), (29.10, 29.58, "that"), (29.58, 30.30, "a"), (30.30, 30.84, "monster?"), (31.08, 31.50, "Yes,")])
+        faint[1].confidence = 0.09
+        faint[2].confidence = 0.01
+        expect(CaptionBuilder.text(CaptionBuilder.words(faint, from: 29.30, to: 30.87)) == "Is that a monster?", "faint edge word joins: \(CaptionBuilder.text(CaptionBuilder.words(faint, from: 29.30, to: 30.87)))")
+        let clear = words([(0.6, 0.9, "to"), (0.9, 1.2, "ring"), (1.2, 1.5, "this"), (1.5, 1.8, "up.")])
+        expect(CaptionBuilder.text(CaptionBuilder.words(clear, from: 0.9, to: 1.8)) == "ring this up.", "clear edge word stays out")
         expect(CaptionBuilder.quoted("“Already quoted”") == "\"Already quoted\"", "one pair of quotes")
 
         // The property-list writer round-trips keyed-archive references.
