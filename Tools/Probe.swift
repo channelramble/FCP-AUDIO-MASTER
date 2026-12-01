@@ -125,6 +125,67 @@ import AppKit
             }
             return
         }
+        if arguments[1] == "browseritem", arguments.count > 2, let process = FinalCut.running {
+            // Finds a named item in the browser and reports what accessibility offers for it. With "select" or "action:<name>" it acts.
+            let application = AXUIElementCreateApplication(process.processIdentifier)
+            AXUIElementSetMessagingTimeout(application, 3)
+            var group: AXUIElement?
+            for window in application.attribute("AXWindows") as? [AXUIElement] ?? [] where group == nil {
+                group = window.firstDescendant(depth: 20, skipping: ["AXLayoutArea", "AXOutline", "AXTextArea"], matching: { $0.role == "AXGroup" && $0.string("AXDescription") == arguments[2] })
+            }
+            guard let group else { lines.append("not shown in the browser"); return }
+            func describe(_ element: AXUIElement, _ label: String) {
+                var names: CFArray?
+                AXUIElementCopyActionNames(element, &names)
+                var attributes: CFArray?
+                AXUIElementCopyAttributeNames(element, &attributes)
+                lines.append("\(label): role \(element.role) actions \(((names as? [String]) ?? []).map { $0.replacingOccurrences(of: "\n", with: " ") }) attributes \((attributes as? [String]) ?? [])")
+            }
+            describe(group, "group")
+            for child in group.children { describe(child, "child \(child.role) '\(child.string("AXTitle"))'") }
+            if let parent = group.element("AXParent") { describe(parent, "parent") }
+            for argument in arguments.dropFirst(3) {
+                if argument == "select" {
+                    lines.append("AXSelected set: \(group.set("AXSelected", kCFBooleanTrue))")
+                    if let parent = group.element("AXParent") { lines.append("parent AXSelectedChildren set: \(parent.set("AXSelectedChildren", [group] as CFArray))") }
+                    if let parent = group.element("AXParent") { _ = parent.set("AXFocused", kCFBooleanTrue) }
+                } else if argument.hasPrefix("action:") {
+                    let wanted = String(argument.dropFirst(7))
+                    for element in [group] + group.children {
+                        var names: CFArray?
+                        AXUIElementCopyActionNames(element, &names)
+                        if let action = ((names as? [String]) ?? []).first(where: { $0.contains(wanted) }) {
+                            lines.append("performed \(wanted) on \(element.role): \(AXUIElementPerformAction(element, action as CFString).rawValue)")
+                            break
+                        }
+                    }
+                }
+            }
+            try? await Task.sleep(nanoseconds: 1_200_000_000)
+            lines.append("timeline shows: \((try? FinalCut())?.projectName ?? "none")")
+            return
+        }
+        if arguments[1] == "sidebar", arguments.count > 2, let process = FinalCut.running {
+            // Selects the n-th row with the given name in the library sidebar, and reports which row was selected before.
+            let application = AXUIElementCreateApplication(process.processIdentifier)
+            AXUIElementSetMessagingTimeout(application, 3)
+            var outline: AXUIElement?
+            for window in application.attribute("AXWindows") as? [AXUIElement] ?? [] where outline == nil {
+                outline = window.firstDescendant(depth: 16, skipping: ["AXLayoutArea", "AXTextArea", "AXGrid"], matching: { $0.role == "AXOutline" && $0.string("AXDescription") == "Event media sidebar" })
+            }
+            guard let outline else { lines.append("no sidebar"); return }
+            func name(_ row: AXUIElement) -> String { row.firstDescendant(depth: 3, matching: { $0.role == "AXTextField" })?.string("AXValue") ?? "" }
+            let rows = outline.children.filter { $0.role == "AXRow" }
+            let selected = (outline.attribute("AXSelectedRows") as? [AXUIElement]) ?? []
+            lines.append("was selected: \(selected.map(name))")
+            let matches = rows.filter { name($0) == arguments[2] }
+            let index = arguments.count > 3 ? (Int(arguments[3]) ?? 0) : 0
+            guard index < matches.count else { lines.append("no such row (\(matches.count) matches)"); return }
+            lines.append("set: \(outline.set("AXSelectedRows", [matches[index]] as CFArray))")
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            lines.append("now selected: \(((outline.attribute("AXSelectedRows") as? [AXUIElement]) ?? []).map(name))")
+            return
+        }
         if arguments[1] == "timing" {
             var mark = Date()
             func lap(_ name: String) { lines.append(String(format: "%@: %.2fs", name, Date().timeIntervalSince(mark))); mark = Date() }

@@ -157,7 +157,7 @@ struct AudioBalance {
 
             // Quiet clips already at Final Cut's limit: add gain where speech recognition hears real words.
             var gains = [String: Int]()
-            let quiet = decisions.filter { $0.shortfall > 1 && $0.clip.gain == nil }
+            let quiet = decisions.filter { $0.shortfall > 1 }
             for (index, decision) in quiet.enumerated() {
                 status("Balancing audio: listening for words, clip \(index + 1) of \(quiet.count)…")
                 guard let url = decision.clip.media?.url(editor: editor) else { continue }
@@ -171,12 +171,14 @@ struct AudioBalance {
             }
             if !gains.isEmpty {
                 let current = Dictionary(timeline.clips.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-                let list = gains.compactMap { id, amount in current[id].map { target($0, amount) } }.sorted { $0.start < $1.start }
+                // The effect's amount is set as a whole, so add what a clip's Gain effect already holds.
+                let list = gains.compactMap { id, amount in current[id].map { target($0, amount + Int(($0.gain ?? 0).rounded())) } }.sorted { $0.start < $1.start }
+                let alreadyThere = Set(current.values.filter { $0.gain != nil }.map(\.id))
                 for item in list { remember(item.id) }
                 save()
                 try await driver.zoom(toPointsPerFrame: 0.5)
                 try await driver.calibrate(with: list)
-                if let applied = try await driver.applyGain(list, existing: []) {
+                if let applied = try await driver.applyGain(list, existing: alreadyThere) {
                     for id in gains.keys where !applied.contains(id) { gains[id] = nil }
                     if applied.count < list.count { notes.append("Gain could not be added to \(list.count - applied.count) clips.") }
                 } else {

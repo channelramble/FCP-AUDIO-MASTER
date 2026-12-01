@@ -97,13 +97,15 @@ enum MixPlanner {
         return decision
     }
 
-    /// Extra gain for a quiet clip whose volume is already at Final Cut's limit.
+    /// Extra gain, in decibels on top of any Gain effect already there, for a quiet clip whose volume is at Final Cut's limit.
     /// `words` and `confidence` come from speech recognition: gain goes only where real words were heard.
     static func gain(for decision: MixDecision, words: Int, confidence: Double, seconds: Double, targets: MixTargets) -> Int {
-        guard decision.kind == .speech, decision.shortfall > 1, decision.clip.gain == nil, let levels = decision.levels,
+        guard decision.kind == .speech, decision.shortfall > 1, let levels = decision.levels,
               seconds >= 1.5, words >= 3 || (words >= 1 && confidence >= 0.6) else { return 0 }
-        let volume = decision.volumeAfter
-        var amount = min(decision.shortfall, 12,
+        // A Gain effect the clip already has counts toward its level, and toward the +12 dB this adds at most.
+        let existing = decision.clip.gain ?? 0
+        let volume = decision.volumeAfter + existing
+        var amount = min(decision.shortfall, 12 - existing,
                          targets.peak - (levels.trimmedPeak + volume),
                          targets.ceiling - (levels.peak + volume))
         // Voice Isolation already removes the background, so noise is no reason to hold back.

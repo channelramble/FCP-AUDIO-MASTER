@@ -77,6 +77,10 @@ import Foundation
         decision = MixPlanner.decide(keyed, levels: levels(peak: -14, trimmed: -16, loud: -24, floor: -50), seconds: 5, targets: targets)
         expect(decision.change == 0 && !decision.note.isEmpty, "keyframed")
 
+        // A clip that already has a Gain effect can take more, up to +12 dB in all.
+        decision = MixPlanner.decide(clip(volume: 12, gain: 4), levels: levels(peak: -34, trimmed: -36, loud: -42, floor: -70), seconds: 5, targets: targets)
+        expect(MixPlanner.gain(for: decision, words: 6, confidence: 0.7, seconds: 5, targets: targets) == 8, "gain on top of existing: \(MixPlanner.gain(for: decision, words: 6, confidence: 0.7, seconds: 5, targets: targets))")
+
         // An existing Gain effect counts toward the level.
         decision = MixPlanner.decide(clip(volume: 12, gain: 6), levels: levels(peak: -24, trimmed: -26, loud: -33.5, floor: -55), seconds: 5, targets: targets)
         expect(decision.change == 0 && decision.shortfall == 0, "existing gain: \(decision.change) \(decision.shortfall)")

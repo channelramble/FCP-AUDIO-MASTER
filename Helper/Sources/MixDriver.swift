@@ -284,25 +284,31 @@ final class MixDriver {
         root.firstDescendant(depth: depth, skipping: skipping, matching: match)
     }
 
-    /// Shows the Audio inspector and remembers where it lives in the window.
+    /// Shows the Audio inspector for the selected clip and remembers where it lives in the window.
+    /// The inspector only has an Audio tab while a clip is selected, so call this after selecting one.
     private func openAudioInspector() async throws {
+        if !inspectorContainers.isEmpty, control("volume slider") != nil { return }
         let quick = FinalCut.panelsToSkip.union(["AXScrollArea"])
         if let toggle = search(fcp.window, skipping: quick, depth: 16, { $0.role == "AXCheckBox" && $0.string("AXDescription") == "Show or hide the Inspector" }),
            (toggle.attribute("AXValue") as? NSNumber)?.boolValue == false {
             _ = toggle.press()
-            try await pause(600)
+            try await pause(700)
         }
-        if let tab = search(fcp.window, skipping: quick, depth: 18, { $0.role == "AXCheckBox" && $0.string("AXDescription") == "Audio Inspector" }),
-           (tab.attribute("AXValue") as? NSNumber)?.boolValue == false {
-            _ = tab.press()
-            try await pause(600)
+        for _ in 0..<4 {
+            if let tab = search(fcp.window, skipping: quick, depth: 18, { $0.role == "AXCheckBox" && $0.string("AXDescription") == "Audio Inspector" }),
+               (tab.attribute("AXValue") as? NSNumber)?.boolValue == false {
+                _ = tab.press()
+                try await pause(600)
+            }
+            // The inspector is itself a scrolling panel, so it is found before the search would skip into it.
+            if let inspector = search(fcp.window, skipping: quick, depth: 18, { $0.role == "AXScrollArea" && $0.string("AXDescription") == "inspector" }) {
+                inspectorContainers = [inspector]
+                while inspectorContainers.count < 5, let up = inspectorContainers.last?.element("AXParent"), up.role != "AXWindow" { inspectorContainers.append(up) }
+                if control("volume slider") != nil { return }
+            }
+            try await pause(500)
         }
-        // The inspector is itself a scrolling panel, so it is found before the search would skip into it.
-        guard let inspector = search(fcp.window, skipping: quick, depth: 18, { $0.role == "AXScrollArea" && $0.string("AXDescription") == "inspector" }) else {
-            throw CaptionError("Could not find the Audio inspector.")
-        }
-        inspectorContainers = [inspector]
-        while inspectorContainers.count < 5, let up = inspectorContainers.last?.element("AXParent"), up.role != "AXWindow" { inspectorContainers.append(up) }
+        throw CaptionError("Could not find the Audio inspector. Show the inspector (Command-4) and try again.")
     }
 
     /// A control in the inspector. Final Cut rebuilds the inspector for each selection, so this looks outward from where it was.
@@ -316,12 +322,12 @@ final class MixDriver {
     /// Switches the Loudness enhancement on or off on each clip. Returns the ids it changed.
     func switchLoudness(_ targets: [ClipTarget], on: Bool) async throws -> Set<String> {
         guard !targets.isEmpty else { return [] }
-        try await openAudioInspector()
         var done = Set<String>()
         for (index, target) in targets.enumerated() {
             progress("Balancing audio: Loudness \(on ? "on" : "off"), clip \(index + 1) of \(targets.count)…")
             guard try await select(target) else { continue }
             try await pause(250)
+            try await openAudioInspector()
             guard let box = control("loudness check box") else { continue }
             let wanted = on ? 1 : 0
             if (box.attribute("AXValue") as? NSNumber)?.intValue != wanted {
@@ -337,15 +343,26 @@ final class MixDriver {
     /// Sets a clip's volume to an exact value through the inspector. Used when undoing, where whole steps are not enough.
     func setVolume(_ targets: [(ClipTarget, Double)]) async throws -> Set<String> {
         guard !targets.isEmpty else { return [] }
-        try await openAudioInspector()
         var done = Set<String>()
+        func shown() -> Double? {
+            guard let value = control("volume scrubber")?.attribute("AXValue") else { return nil }
+            return (value as? NSNumber)?.doubleValue ?? Double((value as? String ?? "").replacingOccurrences(of: "−", with: "-"))
+        }
         for (target, decibels) in targets {
             guard try await select(target) else { continue }
             try await pause(250)
-            // The slider runs on linear gain: 1 is 0 dB and 4 is +12 dB.
-            guard let slider = control("volume slider"), slider.set("AXValue", pow(10, decibels / 20) as CFNumber) else { continue }
-            try await pause(300)
-            done.insert(target.id)
+            try await openAudioInspector()
+            guard let slider = control("volume slider") else { continue }
+            // The slider's travel is not linear in decibels, so home in on the value the inspector reports.
+            var low = 0.0, high = 4.0
+            for _ in 0..<16 {
+                let middle = (low + high) / 2
+                guard slider.set("AXValue", middle as CFNumber) else { break }
+                try await pause(220)
+                guard let now = shown() else { break }
+                if abs(now - decibels) < 0.06 { done.insert(target.id); break }
+                if now < decibels { low = middle } else { high = middle }
+            }
         }
         _ = fcp.select([])
         return done
@@ -371,7 +388,6 @@ final class MixDriver {
     /// Returns the ids done, or nil when the Gain effect is not listed in the Effects browser.
     func applyGain(_ targets: [ClipTarget], existing: Set<String>) async throws -> Set<String>? {
         guard !targets.isEmpty else { return [] }
-        try await openAudioInspector()
         let needsEffect = targets.contains { !existing.contains($0.id) }
         if needsEffect {
             progress("Balancing audio: finding the Gain effect…")
@@ -385,6 +401,7 @@ final class MixDriver {
             progress("Balancing audio: adding gain, clip \(index + 1) of \(targets.count)…")
             guard try await select(target) else { continue }
             try await pause(250)
+            try await openAudioInspector()
             if control("gain check box") == nil {
                 guard !existing.contains(target.id), let gainThumbnail, let apply,
                       AXUIElementPerformAction(gainThumbnail, apply as CFString) == .success else { continue }
