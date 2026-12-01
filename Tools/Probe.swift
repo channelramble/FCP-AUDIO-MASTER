@@ -108,6 +108,32 @@ import AppKit
                     let ours = windows.filter { ($0[kCGWindowOwnerName as String] as? String ?? "").contains("SF Outline") }
                     if !ours.isEmpty { lines.append("notice window: \(ours.map { "\($0[kCGWindowBounds as String] ?? "") layer \($0[kCGWindowLayer as String] ?? "")" })"); break }
                 }
+            case "front":
+                // Brings Final Cut forward, times how long it stays unresponsive, optionally presses ⇧⌘J, then returns to the previous app.
+                let previous = NSWorkspace.shared.frontmostApplication
+                _ = fcp.process.activate(options: [])
+                let began = Date()
+                var worst = 0.0, busyUntil = 0.0
+                while Date().timeIntervalSince(began) < (Double(rest.first ?? "") ?? 12) {
+                    let asked = Date()
+                    _ = fcp.playhead
+                    let took = Date().timeIntervalSince(asked)
+                    worst = max(worst, took)
+                    if took > 0.5 { busyUntil = Date().timeIntervalSince(began) }
+                    try await Task.sleep(nanoseconds: 100_000_000)
+                }
+                lines.append(String(format: "front: %@ slowest reply %.2fs, last slow reply ended %.1fs after switching", NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "?", worst, busyUntil))
+                if rest.contains("key") {
+                    let source = CGEventSource(stateID: .hidSystemState)
+                    for down in [true, false] {
+                        let event = CGEvent(keyboardEventSource: source, virtualKey: 38, keyDown: down)
+                        event?.flags = [.maskCommand, .maskShift]
+                        event?.post(tap: .cghidEventTap)
+                    }
+                    try await Task.sleep(nanoseconds: 3_500_000_000)
+                    lines.append("helper said: \(UserDefaults.standard.string(forKey: "lastStatus") ?? "?")")
+                }
+                if rest.contains("return") { _ = previous?.activate(options: []) }
             case "nav":
                 // Step through Final Cut's timeline history, like the arrows beside the project name.
                 let suffix = rest.first == "forward" ? "/timelineNavigationForwardButton" : "/timelineNavigationBackButton"
