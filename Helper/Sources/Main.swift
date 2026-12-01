@@ -74,6 +74,12 @@ final class CaptionService: NSObject, NSApplicationDelegate {
             start(rehearsal: nil)
         case "--rehearse" where arguments.count > 1:
             start(rehearsal: URL(fileURLWithPath: arguments[1], isDirectory: true))
+        case "--balance":
+            startBalance(undo: false, rehearsal: nil)
+        case "--balance-plan" where arguments.count > 1:
+            startBalance(undo: false, rehearsal: URL(fileURLWithPath: arguments[1], isDirectory: true))
+        case "--undo-balance":
+            startBalance(undo: true, rehearsal: nil)
         case "--save-clipboard" where arguments.count > 1:
             let data = NSPasteboard.general.data(forType: NSPasteboard.PasteboardType(finalCutClipboardType))
             let saved = (try? data?.write(to: URL(fileURLWithPath: arguments[1]))) != nil
@@ -92,6 +98,36 @@ final class CaptionService: NSObject, NSApplicationDelegate {
     @objc(quoteCaptions:userData:error:)
     func quoteCaptions(_ pasteboard: NSPasteboard, userData: String?, error: AutoreleasingUnsafeMutablePointer<NSString?>) {
         start(rehearsal: nil)
+    }
+
+    @objc(balanceAudio:userData:error:)
+    func balanceAudio(_ pasteboard: NSPasteboard, userData: String?, error: AutoreleasingUnsafeMutablePointer<NSString?>) {
+        // Choosing the command again while it runs stops it.
+        if let job { job.cancel(); return }
+        startBalance(undo: userData == "undo", rehearsal: nil)
+    }
+
+    /// Balances the open project's audio, or undoes the last balance. These runs take minutes, not seconds.
+    private func startBalance(undo: Bool, rehearsal: URL?) {
+        guard job == nil else { return }
+        exit?.invalidate()
+        job = Task { @MainActor [weak self] in
+            guard let self else { return }
+            var failed = false
+            do {
+                var balance = AudioBalance()
+                balance.status = { [weak self] in self?.report($0, final: false) }
+                balance.rehearsal = rehearsal
+                report(undo ? "Undoing audio balance…" : "Balancing audio…", final: false)
+                report(try await (undo ? balance.undo() : balance.run()), final: true)
+            } catch {
+                failed = true
+                report(error is CancellationError ? "Stopped. Changes made so far are kept. Services › Undo Audio Balance puts them back." : error.localizedDescription, final: true)
+            }
+            NSSound(named: failed ? "Basso" : "Glass")?.play()
+            job = nil
+            quit(after: 6)
+        }
     }
 
     private func start(rehearsal: URL?) {

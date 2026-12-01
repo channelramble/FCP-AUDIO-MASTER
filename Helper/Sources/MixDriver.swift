@@ -1,0 +1,405 @@
+import AppKit
+import ApplicationServices
+
+/// One change to make to a clip, addressed the way Final Cut shows the clip in its timeline.
+struct ClipTarget {
+    var id: String
+    var name: String
+    /// Timeline frame where Final Cut draws the clip's left edge.
+    var start: Int
+    var frames: Int
+    var value: Int
+
+    var key: String { "\(name)|\(start)" }
+}
+
+/// Drives Final Cut's timeline, menus and inspector for the audio balancer.
+///
+/// Final Cut only lets another app select a clip, or read its timecode, while that clip is drawn in
+/// the timeline view. So every operation here scrolls the view to the clips it needs.
+@MainActor
+final class MixDriver {
+    let fcp: FinalCut
+    let project: String
+    let rate: Int
+    let totalFrames: Int
+    private let bar: AXUIElement
+    private let scrollArea: AXUIElement
+    private var origin: Int?
+    private var zoomSteps = 0
+    private var inspectorContainers = [AXUIElement]()
+    private var gainThumbnail: AXUIElement?
+    private var openedEffects = false
+    private var startingScroll: CFTypeRef?
+    var progress: (String) -> Void = { _ in }
+
+    init(fcp: FinalCut, rate: Int, totalFrames: Int) throws {
+        self.fcp = fcp
+        self.rate = rate
+        self.totalFrames = max(totalFrames, 1)
+        project = fcp.projectName
+        var parent = fcp.area.element("AXParent")
+        while let current = parent, current.role != "AXScrollArea" { parent = current.element("AXParent") }
+        guard let scroll = parent, let bar = scroll.element("AXHorizontalScrollBar") else {
+            throw CaptionError("Could not find the timeline's scroll bar.")
+        }
+        scrollArea = scroll
+        self.bar = bar
+        startingScroll = bar.attribute("AXValue")
+    }
+
+    // MARK: Basics
+
+    private func pause(_ milliseconds: UInt64) async throws {
+        try Task.checkCancellation()
+        try await Task.sleep(nanoseconds: milliseconds * 1_000_000)
+    }
+
+    /// Stops the run if the editor switched to another project.
+    private func checkProject() throws {
+        try Task.checkCancellation()
+        guard (try? FinalCut())?.projectName == project else {
+            throw CaptionError("The open project changed, so the audio balance stopped. Changes made so far are kept.")
+        }
+    }
+
+    private func width(_ element: AXUIElement) -> Double {
+        var size = CGSize.zero
+        if let value = element.attribute("AXSize") { AXValueGetValue(value as! AXValue, .cgSize, &size) }
+        return Double(size.width)
+    }
+
+    private var viewWidth: Double { width(scrollArea) }
+    private var timelineWidth: Double { width(fcp.area) }
+    private var pointsPerFrame: Double { timelineWidth / Double(totalFrames) }
+
+    /// Converts a timeline timecode to a frame count. Handles drop-frame timecode, which uses semicolons.
+    nonisolated static func frame(of timecode: String, rate: Int) -> Int? {
+        let fields = TimelineItem.fields(timecode)
+        guard fields.count == 4, rate > 0 else { return nil }
+        let minutes = fields[0] * 60 + fields[1]
+        var count = (minutes * 60 + fields[2]) * rate + fields[3]
+        // Drop-frame timecode skips two frame numbers per 30 at the start of each minute, except every tenth.
+        if timecode.contains(";") { count -= (rate / 15) * (minutes - minutes / 10) }
+        return count
+    }
+
+    func frame(of timecode: String) -> Int? { Self.frame(of: timecode, rate: rate) }
+
+    // MARK: Reading the whole timeline
+
+    /// Copies the entire timeline and returns Final Cut's clipboard data for it. The selection is cleared afterwards.
+    static func copyTimeline(_ fcp: FinalCut) async throws -> Data {
+        let pasteboard = NSPasteboard.general
+        let type = NSPasteboard.PasteboardType(finalCutClipboardType)
+        for _ in 0..<4 {
+            try Task.checkCancellation()
+            guard (try? FinalCut())?.projectName == fcp.projectName else {
+                throw CaptionError("The open project changed, so the audio balance stopped. Changes made so far are kept.")
+            }
+            _ = fcp.area.set("AXFocused", kCFBooleanTrue)
+            try await fcp.choose(["Edit", "Select All"])
+            try await Task.sleep(nanoseconds: 700_000_000)
+            let change = pasteboard.changeCount
+            try await fcp.choose(["Edit", "Copy"])
+            for _ in 0..<80 where pasteboard.changeCount == change { try await Task.sleep(nanoseconds: 100_000_000) }
+            let data = pasteboard.changeCount != change ? pasteboard.data(forType: type) : nil
+            _ = fcp.select([])
+            if let data, data.count > 1000 { return data }
+            try await Task.sleep(nanoseconds: 1_500_000_000)
+        }
+        throw CaptionError("Final Cut would not copy the timeline. Click in the timeline and try again.")
+    }
+
+    func snapshot() async throws -> Data { try await Self.copyTimeline(fcp) }
+
+    // MARK: Zoom and scroll
+
+    /// Zooms the timeline until one frame is at least `points` wide, remembering how far it went.
+    func zoom(toPointsPerFrame points: Double) async throws {
+        var guardCount = 0
+        while pointsPerFrame < points, guardCount < 8 {
+            let before = timelineWidth
+            try await fcp.choose(["View", "Zoom In"])
+            try await pause(700)
+            guardCount += 1
+            zoomSteps += 1
+            if timelineWidth <= before * 1.05 { break }
+        }
+    }
+
+    /// Puts the zoom and scroll position back where they were.
+    func restoreView() async {
+        for _ in 0..<max(zoomSteps, 0) {
+            try? await fcp.choose(["View", "Zoom Out"])
+            try? await Task.sleep(nanoseconds: 400_000_000)
+        }
+        zoomSteps = 0
+        if let startingScroll { _ = bar.set("AXValue", startingScroll) }
+        if openedEffects, fcp.isChecked(["Window", "Show in Workspace", "Effects"]) {
+            try? await fcp.choose(["Window", "Show in Workspace", "Effects"])
+            openedEffects = false
+        }
+        _ = fcp.select([])
+    }
+
+    private func scroll(to fraction: Double) async throws {
+        _ = bar.set("AXValue", max(0, min(1, fraction)) as CFNumber)
+        try await pause(650)
+    }
+
+    /// Scrolls so the given timeline frame sits at `position` (0 left edge, 1 right edge) of the view.
+    private func show(frame: Int, at position: Double = 0.4) async throws {
+        let whole = timelineWidth, view = viewWidth
+        let x = Double(frame) / Double(totalFrames) * whole
+        try await scroll(to: (x - view * position) / max(whole - view, 1))
+    }
+
+    /// Clips Final Cut is drawing right now whose names are in `names`, keyed by name and frame.
+    private func drawn(named names: Set<String>) -> [String: AXUIElement] {
+        var raw = [(name: String, frame: Int, element: AXUIElement)]()
+        func collect(_ parent: AXUIElement) {
+            for child in parent.children {
+                let role = child.role
+                if role == "AXLayoutItem" {
+                    let label = child.string("AXDescription")
+                    let name = label.range(of: ": ").map { String(label[$0.upperBound...]) } ?? label
+                    if !label.hasPrefix("Title: "), names.contains(name) {
+                        let item = TimelineItem(child)
+                        if let frame = frame(of: item.start) { raw.append((name, frame, child)) }
+                    }
+                    collect(child)
+                } else if role == "AXGroup" { collect(child) }
+            }
+        }
+        collect(fcp.area)
+        var found = [String: AXUIElement]()
+        for item in raw { found["\(item.name)|\(item.frame - (origin ?? 0))"] = item.element }
+        return found
+    }
+
+    /// Works out the timecode the project starts at, by lining up drawn clips with the clips read from the timeline.
+    func calibrate(with targets: [ClipTarget]) async throws {
+        guard origin == nil, !targets.isEmpty else { return }
+        let ordered = targets.sorted { $0.start < $1.start }
+        var votes = [Int: Int]()
+        for sample in [ordered[ordered.count / 2], ordered[ordered.count / 4], ordered[0]] {
+            try await show(frame: sample.start)
+            let byName = Dictionary(grouping: ordered, by: \.name)
+            origin = 0
+            for (key, _) in drawn(named: Set(byName.keys)) {
+                let parts = key.split(separator: "|", omittingEmptySubsequences: false)
+                guard let frame = parts.last.flatMap({ Int($0) }) else { continue }
+                let name = parts.dropLast().joined(separator: "|")
+                for candidate in byName[name] ?? [] { votes[frame - candidate.start, default: 0] += 1 }
+            }
+            origin = nil
+        }
+        // The true offset is the one many different clips agree on.
+        guard let best = votes.max(by: { $0.value < $1.value }), best.value >= min(3, targets.count) else {
+            throw CaptionError("Could not line the timeline up with its clips. Nothing was changed.")
+        }
+        origin = best.key
+    }
+
+    // MARK: Volume
+
+    private func step(_ change: Int) async throws {
+        let command = change > 0 ? "Up (+1 dB)" : "Down (-1 dB)"
+        for _ in 0..<abs(change) {
+            try await fcp.choose(["Modify", "Adjust Volume", command])
+            try await pause(120)
+        }
+    }
+
+    /// Changes clip volume in whole decibels, walking the timeline view along in sections.
+    /// Returns the ids of the clips it could reach. Clips too narrow to pick out at this zoom are left for `visitVolume`.
+    func sweepVolume(_ targets: [ClipTarget]) async throws -> Set<String> {
+        var pending = [String: ClipTarget]()
+        var duplicates = Set<String>()
+        for target in targets where target.value != 0 {
+            if pending[target.key] != nil { duplicates.insert(target.key) }
+            pending[target.key] = target
+        }
+        for key in duplicates { pending[key] = nil }
+        let names = Set(pending.values.map(\.name))
+        var done = Set<String>()
+        let stride = max(0.02, min(1, viewWidth / max(timelineWidth, 1)) * 0.6)
+        var position = 0.0
+        let sections = Int((1 / stride).rounded(.up)) + 1
+        var section = 0
+        while !pending.isEmpty {
+            try checkProject()
+            section += 1
+            progress("Balancing audio: adjusting section \(min(section, sections)) of \(sections)…")
+            try await scroll(to: position)
+            let visible = drawn(named: names)
+            var groups = [Int: [(String, AXUIElement)]]()
+            for (key, element) in visible { if let target = pending[key] { groups[target.value, default: []].append((key, element)) } }
+            for change in groups.keys.sorted() {
+                let group = groups[change]!
+                guard fcp.select(group.map(\.1)) else { continue }
+                try await pause(280)
+                guard fcp.selected.count == group.count else { continue }
+                try await step(change)
+                for (key, _) in group { if let target = pending.removeValue(forKey: key) { done.insert(target.id) } }
+            }
+            if position >= 1 { break }
+            position += stride
+        }
+        _ = fcp.select([])
+        return done
+    }
+
+    /// Finds one clip by jumping the view straight to it, and selects it.
+    private func select(_ target: ClipTarget) async throws -> Bool {
+        try checkProject()
+        for position in [0.4, 0.15, 0.75] {
+            try await show(frame: target.start, at: position)
+            if let element = drawn(named: [target.name])[target.key], fcp.select([element]) {
+                try await pause(350)
+                if fcp.selected.count == 1 { return true }
+            }
+        }
+        return false
+    }
+
+    /// Changes the volume of clips one at a time. Used for the few clips a sweep could not reach.
+    func visitVolume(_ targets: [ClipTarget]) async throws -> Set<String> {
+        var done = Set<String>()
+        for (index, target) in targets.enumerated() where target.value != 0 {
+            progress("Balancing audio: adjusting clip \(index + 1) of \(targets.count)…")
+            if try await select(target) {
+                try await step(target.value)
+                done.insert(target.id)
+            }
+        }
+        _ = fcp.select([])
+        return done
+    }
+
+    // MARK: Inspector
+
+    private func search(_ root: AXUIElement, skipping: Set<String>, depth: Int, _ match: (AXUIElement) -> Bool) -> AXUIElement? {
+        root.firstDescendant(depth: depth, skipping: skipping, matching: match)
+    }
+
+    /// Shows the Audio inspector and remembers where it lives in the window.
+    private func openAudioInspector() async throws {
+        let quick = FinalCut.panelsToSkip.union(["AXScrollArea"])
+        if let toggle = search(fcp.window, skipping: quick, depth: 16, { $0.role == "AXCheckBox" && $0.string("AXDescription") == "Show or hide the Inspector" }),
+           (toggle.attribute("AXValue") as? NSNumber)?.boolValue == false {
+            _ = toggle.press()
+            try await pause(600)
+        }
+        if let tab = search(fcp.window, skipping: quick, depth: 18, { $0.role == "AXCheckBox" && $0.string("AXDescription") == "Audio Inspector" }),
+           (tab.attribute("AXValue") as? NSNumber)?.boolValue == false {
+            _ = tab.press()
+            try await pause(600)
+        }
+        // The inspector is itself a scrolling panel, so it is found before the search would skip into it.
+        guard let inspector = search(fcp.window, skipping: quick, depth: 18, { $0.role == "AXScrollArea" && $0.string("AXDescription") == "inspector" }) else {
+            throw CaptionError("Could not find the Audio inspector.")
+        }
+        inspectorContainers = [inspector]
+        while inspectorContainers.count < 5, let up = inspectorContainers.last?.element("AXParent"), up.role != "AXWindow" { inspectorContainers.append(up) }
+    }
+
+    /// A control in the inspector. Final Cut rebuilds the inspector for each selection, so this looks outward from where it was.
+    private func control(_ description: String) -> AXUIElement? {
+        for container in inspectorContainers where !container.role.isEmpty {
+            if let found = container.firstDescendant(depth: 12, skipping: FinalCut.panelsToSkip, matching: { $0.string("AXDescription") == description }) { return found }
+        }
+        return nil
+    }
+
+    /// Switches the Loudness enhancement on or off on each clip. Returns the ids it changed.
+    func switchLoudness(_ targets: [ClipTarget], on: Bool) async throws -> Set<String> {
+        guard !targets.isEmpty else { return [] }
+        try await openAudioInspector()
+        var done = Set<String>()
+        for (index, target) in targets.enumerated() {
+            progress("Balancing audio: Loudness \(on ? "on" : "off"), clip \(index + 1) of \(targets.count)…")
+            guard try await select(target) else { continue }
+            try await pause(250)
+            guard let box = control("loudness check box") else { continue }
+            let wanted = on ? 1 : 0
+            if (box.attribute("AXValue") as? NSNumber)?.intValue != wanted {
+                _ = box.press()
+                try await pause(400)
+            }
+            if (control("loudness check box")?.attribute("AXValue") as? NSNumber)?.intValue == wanted { done.insert(target.id) }
+        }
+        _ = fcp.select([])
+        return done
+    }
+
+    /// Sets a clip's volume to an exact value through the inspector. Used when undoing, where whole steps are not enough.
+    func setVolume(_ targets: [(ClipTarget, Double)]) async throws -> Set<String> {
+        guard !targets.isEmpty else { return [] }
+        try await openAudioInspector()
+        var done = Set<String>()
+        for (target, decibels) in targets {
+            guard try await select(target) else { continue }
+            try await pause(250)
+            // The slider runs on linear gain: 1 is 0 dB and 4 is +12 dB.
+            guard let slider = control("volume slider"), slider.set("AXValue", pow(10, decibels / 20) as CFNumber) else { continue }
+            try await pause(300)
+            done.insert(target.id)
+        }
+        _ = fcp.select([])
+        return done
+    }
+
+    // MARK: Gain effect
+
+    /// Makes the Effects browser visible and finds the Gain effect in it.
+    private func findGainEffect() async throws -> Bool {
+        if gainThumbnail != nil { return true }
+        if !fcp.isChecked(["Window", "Show in Workspace", "Effects"]) {
+            try await fcp.choose(["Window", "Show in Workspace", "Effects"])
+            openedEffects = true
+            try await pause(1200)
+        }
+        // The effect thumbnails sit in a grid, which ordinary searches skip because it is large.
+        let skipped: Set<String> = ["AXLayoutArea", "AXOutline", "AXTable", "AXTextArea", "AXBrowser"]
+        gainThumbnail = search(fcp.window, skipping: skipped, depth: 22) { $0.role == "AXImage" && $0.string("AXTitle") == "Gain" }
+        return gainThumbnail != nil
+    }
+
+    /// Adds a Gain effect to each clip and sets its amount, or sets the amount of one the clip already has.
+    /// Returns the ids done, or nil when the Gain effect is not listed in the Effects browser.
+    func applyGain(_ targets: [ClipTarget], existing: Set<String>) async throws -> Set<String>? {
+        guard !targets.isEmpty else { return [] }
+        try await openAudioInspector()
+        let needsEffect = targets.contains { !existing.contains($0.id) }
+        if needsEffect {
+            progress("Balancing audio: finding the Gain effect…")
+            guard try await findGainEffect() else { return nil }
+        }
+        var names: CFArray?
+        if let gainThumbnail { AXUIElementCopyActionNames(gainThumbnail, &names) }
+        let apply = ((names as? [String]) ?? []).first { $0.contains("Apply to Selected") }
+        var done = Set<String>()
+        for (index, target) in targets.enumerated() {
+            progress("Balancing audio: adding gain, clip \(index + 1) of \(targets.count)…")
+            guard try await select(target) else { continue }
+            try await pause(250)
+            if control("gain check box") == nil {
+                guard !existing.contains(target.id), let gainThumbnail, let apply,
+                      AXUIElementPerformAction(gainThumbnail, apply as CFString) == .success else { continue }
+                try await pause(700)
+            }
+            if control("gain [db] slider") == nil {
+                _ = control("toggle parameters")?.press()
+                try await pause(500)
+            }
+            // The slider runs from -96 dB to +24 dB.
+            guard let slider = control("gain [db] slider"), slider.set("AXValue", ((Double(target.value) + 96) / 120) as CFNumber) else { continue }
+            try await pause(350)
+            done.insert(target.id)
+        }
+        _ = fcp.select([])
+        return done
+    }
+}

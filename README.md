@@ -16,6 +16,34 @@ The same command is in the menu at **Final Cut Pro → Services → Generate Quo
 
 A clip that already has SF Outline captions is left alone, so a second keypress cannot stack duplicates. Delete its captions first to caption it again.
 
+## Balance a project's audio
+
+When the edit is finished, open the project and choose **Final Cut Pro → Services → Balance Project Audio**. Leave Final Cut alone while it works. A message at the bottom of the screen shows progress, and a long video takes several minutes. Choosing the command again stops it.
+
+It measures the actual sound of every clip, so footage from different microphones is handled clip by clip:
+
+- **Speech** is brought to one level, with peaks around −6 to −3 dB on Final Cut's meters and no sample above −1 dB.
+- **Music** (sound files of eight seconds or longer) is set about 22 dB under the speech: audible, in the background.
+- **Clips without speech** are never raised. Loud ones are lowered.
+- **Quiet speech already at Final Cut's +12 dB limit** gets a Gain effect, but only where speech recognition hears real words and the background noise would stay low.
+- **Loudness** is switched off on clips that have it, so their measured level is the real one. Voice Isolation is left on.
+
+Muted clips, clips with volume keyframes, clips with a speed change, and sound effects are left as they are. So are stray words: a clip under 1.5 seconds that is very quiet is not raised.
+
+Before changing anything, it takes a **snapshot of the project** in the same event. When it finishes, it re-reads the timeline to confirm each change and opens a report from `~/Movies/Audio Balance Reports`. The report lists every change, what could not be fixed (clips still quiet, recordings that distorted at the source, clips with a quiet part and a loud part), and a review of the edit: flash clips, reused footage, titles on screen at the same time, unfinished auditions.
+
+**Final Cut Pro → Services → Undo Audio Balance** puts back the volume, Gain amount and Loudness setting of every clip the last run changed.
+
+To change the levels it aims for, set any of these and run it again:
+
+```sh
+defaults write com.channelramble.sf-outline-captions.quotes musicLevel -float -35   # louder music (default -37)
+defaults write com.channelramble.sf-outline-captions.quotes speechLevel -float -16  # default -15.5
+defaults write com.channelramble.sf-outline-captions.quotes balanceSnapshot -bool false  # skip the project snapshot
+```
+
+The Gain step needs the **Gain** effect to be listed in the Effects browser, so leave the browser on **All Video & Audio**. The balancer opens and closes the browser itself.
+
 ## Install
 
 1. Download the ZIP from [GitHub Releases](https://github.com/channelramble/sf-outline-captions/releases/latest), extract it, and double-click **Install.command**. It installs the SF Outline title, the helper app **SF Outline Quotes**, and the ⇧⌘J shortcut.
@@ -38,7 +66,7 @@ The release helper is signed with an Apple Development certificate. It has not b
 
 ## How it works
 
-`Helper/Sources` holds the Swift helper. On each keypress it:
+`Helper/Sources` holds the Swift helper. On each caption keypress it:
 
 1. asks Final Cut to copy the selected clip and reads the clip's media file, in and out points, and the timeline's frame rate from the clipboard (`ClipArchive.swift`);
 2. transcribes that stretch of the file, with eight seconds of surrounding audio for context, using the system speech recognizer (`Speech.swift`);
@@ -57,6 +85,8 @@ The installer builds the SF Outline title from the Subtitle template inside your
 
 The installer also makes SF Outline the default subtitle style, so Final Cut's own **Edit → Generate Captions → Subtitles** uses it too. That built-in command adds no quotation marks. To restore Apple's default, right-click **Titles → Subtitles → Subtitle** and choose **Make Default Subtitle**.
 
+The audio balancer reads the whole timeline the same way, by copying it (`MixTimeline.swift`), measures each clip's stretch of its media file (`MixLevels.swift`), decides a change per clip (`MixPlan.swift`), and applies it through Final Cut's own commands: **Modify → Adjust Volume**, the Gain effect, and the Audio inspector (`MixDriver.swift`). Final Cut only lets another app select clips it is currently drawing, so the balancer zooms and scrolls the timeline as it goes and puts the view back afterwards.
+
 ## Checks
 
 Run these from the repository root on a Mac. The style check needs the path to the factory `Subtitle.moti`.
@@ -65,6 +95,8 @@ Run these from the repository root on a Mac. The style check needs the path to t
 python3 tests/test_style.py "/path/to/Subtitle.moti"
 swiftc -parse-as-library Helper/Sources/{BinaryPlist,KeyedArchive,ClipArchive,MediaLocator,TitleArchive,Captions}.swift tests/CaptionTests.swift -o /tmp/caption-tests
 /tmp/caption-tests Helper/Resources/ConnectedTitle.plist
+swiftc -parse-as-library Helper/Sources/{Accessibility,BinaryPlist,KeyedArchive,ClipArchive,MediaLocator,TitleArchive,Captions,FinalCut,MixTimeline,MixLevels,MixPlan,MixDriver,Clipboard}.swift tests/MixTests.swift -o /tmp/mix-tests
+/tmp/mix-tests
 ```
 
-To rehearse on a real timeline without changing it, select a clip and run the helper with `--rehearse <folder>`. It writes the recognized words and the titles it would paste into that folder.
+To rehearse captions on a real timeline without changing it, select a clip and run the helper with `--rehearse <folder>`. It writes the recognized words and the titles it would paste into that folder. To rehearse an audio balance, run it with `--balance-plan <folder>`: it measures and writes the report it would produce, and changes nothing.

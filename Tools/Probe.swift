@@ -84,6 +84,47 @@ import AppKit
             report(fcp.window, "w", 0)
             return
         }
+        if arguments[1] == "windows" {
+            // Read-only: for each named app, report its windows and whether macOS lets their position be changed.
+            for name in arguments.dropFirst(2) {
+                for app in NSWorkspace.shared.runningApplications where (app.localizedName ?? "").contains(name) {
+                    let element = AXUIElementCreateApplication(app.processIdentifier)
+                    AXUIElementSetMessagingTimeout(element, 2)
+                    let windows = element.attribute("AXWindows") as? [AXUIElement] ?? []
+                    for window in windows {
+                        var settable = DarwinBoolean(false)
+                        let code = AXUIElementIsAttributeSettable(window, "AXPosition" as CFString, &settable)
+                        var point = CGPoint.zero
+                        if let position = window.attribute("AXPosition") { AXValueGetValue(position as! AXValue, .cgPoint, &point) }
+                        lines.append("\(app.localizedName ?? "?") pid \(app.processIdentifier): '\(window.string("AXTitle").prefix(40))' role \(window.role)/\(window.string("AXSubrole")) at \(point) movable=\(settable.boolValue) (\(code.rawValue)) fullscreen=\(String(describing: window.attribute("AXFullScreen"))) minimized=\(String(describing: window.attribute("AXMinimized")))")
+                    }
+                    if windows.isEmpty { lines.append("\(app.localizedName ?? "?") pid \(app.processIdentifier): no windows reported") }
+                }
+            }
+            return
+        }
+        if arguments[1] == "nudgewindow" {
+            // Moves the named app's first window 1 point right through accessibility, reads it back, then puts it back.
+            for app in NSWorkspace.shared.runningApplications where (app.localizedName ?? "") == arguments[2] {
+                let element = AXUIElementCreateApplication(app.processIdentifier)
+                guard let window = (element.attribute("AXWindows") as? [AXUIElement])?.first(where: { $0.string("AXTitle").contains(arguments.count > 3 ? arguments[3] : "") }) else { continue }
+                var start = CGPoint.zero
+                if let position = window.attribute("AXPosition") { AXValueGetValue(position as! AXValue, .cgPoint, &start) }
+                var moved = CGPoint(x: start.x + 1, y: start.y)
+                let set = AXUIElementSetAttributeValue(window, "AXPosition" as CFString, AXValueCreate(.cgPoint, &moved)!)
+                Thread.sleep(forTimeInterval: 0.3)
+                var after = CGPoint.zero
+                if let position = window.attribute("AXPosition") { AXValueGetValue(position as! AXValue, .cgPoint, &after) }
+                var back = start
+                _ = AXUIElementSetAttributeValue(window, "AXPosition" as CFString, AXValueCreate(.cgPoint, &back)!)
+                Thread.sleep(forTimeInterval: 0.3)
+                var final = CGPoint.zero
+                if let position = window.attribute("AXPosition") { AXValueGetValue(position as! AXValue, .cgPoint, &final) }
+                lines.append("\(arguments[2]) '\(window.string("AXTitle").prefix(30))': start \(start) set=\(set.rawValue) after \(after) restored \(final)")
+                break
+            }
+            return
+        }
         if arguments[1] == "timing" {
             var mark = Date()
             func lap(_ name: String) { lines.append(String(format: "%@: %.2fs", name, Date().timeIntervalSince(mark))); mark = Date() }
@@ -581,6 +622,26 @@ import AppKit
                     guard let element, fcp.select([element]) else { lines.append("\(parts[1])\t\(parts[2])\tnot found"); continue }
                     try await Task.sleep(nanoseconds: 400_000_000)
                     guard fcp.selected.count == 1 else { lines.append("\(parts[1])\t\(parts[2])\tnot selected"); continue }
+                    if parts[3] == "loudnessoff" {
+                        // Switch off the Loudness enhancement in the Audio inspector for this one clip.
+                        try await Task.sleep(nanoseconds: 300_000_000)
+                        guard let box = control("loudness check box") else { lines.append("\(parts[1])\t\(parts[2])\tno loudness control"); continue }
+                        let was = (box.attribute("AXValue") as? NSNumber)?.intValue ?? -1
+                        if was != 0 { _ = box.press(); try await Task.sleep(nanoseconds: 400_000_000) }
+                        let now = (control("loudness check box")?.attribute("AXValue") as? NSNumber)?.intValue ?? -1
+                        lines.append("\(parts[1])\t\(parts[2])\tloudness \(was) -> \(now)")
+                        continue
+                    }
+                    if parts[3] == "nudge" {
+                        // Step this one clip's volume up or down by whole decibels.
+                        let command = gain > 0 ? "Up (+1 dB)" : "Down (-1 dB)"
+                        for _ in 0..<Int(abs(gain)) {
+                            try await fcp.choose(["Modify", "Adjust Volume", command])
+                            try await Task.sleep(nanoseconds: 150_000_000)
+                        }
+                        lines.append("\(parts[1])\t\(parts[2])\tnudged \(Int(gain))")
+                        continue
+                    }
                     if parts[3] == "apply" {
                         guard control("gain check box") == nil else { lines.append("\(parts[1])\t\(parts[2])\talready has gain, skipped"); continue }
                         guard let effectImage, let applyAction, AXUIElementPerformAction(effectImage, applyAction as CFString) == .success else { lines.append("\(parts[1])\t\(parts[2])\teffect failed"); continue }
@@ -593,6 +654,31 @@ import AppKit
                     lines.append("\(parts[1])\t\(parts[2])\tset \(set) shows \(shown) wanted \(gain) in \(Int(Date().timeIntervalSince(began)))s")
                 }
                 _ = fcp.select([])
+            case "rangevol":
+                // Raises or lowers the volume of the first N frames of the selected clip, by marking a range and stepping volume.
+                // Arguments: project, clip start timecode, frames, delta dB. The clip must already be the only selection.
+                guard rest.count == 4, fcp.projectName == rest[0], let count = Int(rest[2]), let delta = Int(rest[3]) else { lines.append("refused"); break }
+                let chosen = fcp.selected.map(TimelineItem.init)
+                guard chosen.count == 1, chosen[0].start == rest[1], !chosen[0].isTitle else { lines.append("refused: selection is \(chosen.map(\.label)) \(chosen.first?.start ?? "")"); break }
+                try await fcp.choose(["Mark", "Go to", "Range Start"])
+                try await Task.sleep(nanoseconds: 500_000_000)
+                guard fcp.playhead == rest[1] else { lines.append("playhead at \(fcp.playhead ?? "?"), expected \(rest[1])"); break }
+                try await fcp.choose(["Mark", "Set Range Start"])
+                try await Task.sleep(nanoseconds: 300_000_000)
+                for _ in 0..<count { try await fcp.choose(["Mark", "Next", "Frame"]) }
+                try await Task.sleep(nanoseconds: 500_000_000)
+                let landed = fcp.playhead ?? "?"
+                let moved = TimelineItem.frames(from: rest[1], to: landed, rate: 60) ?? -1
+                lines.append("playhead now \(landed), moved \(moved) frames")
+                guard moved == count else { lines.append("stopped: playhead did not land where expected"); break }
+                try await fcp.choose(["Mark", "Set Range End"])
+                try await Task.sleep(nanoseconds: 400_000_000)
+                let command = delta > 0 ? "Up (+1 dB)" : "Down (-1 dB)"
+                for _ in 0..<abs(delta) {
+                    try await fcp.choose(["Modify", "Adjust Volume", command])
+                    try await Task.sleep(nanoseconds: 150_000_000)
+                }
+                lines.append("adjusted range by \(delta) dB; undo title: \(fcp.undoTitle)")
             case "nav":
                 // Step through Final Cut's timeline history, like the arrows beside the project name.
                 let suffix = rest.first == "forward" ? "/timelineNavigationForwardButton" : "/timelineNavigationBackButton"

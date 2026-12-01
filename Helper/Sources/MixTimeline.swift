@@ -1,0 +1,353 @@
+import Foundation
+
+/// Where a clip's audio comes from on disk.
+struct MediaReference {
+    var relativePath: String?
+    var fileSize: Int64?
+    var bookmark: Data?
+    var libraryID: String?
+    /// Seconds from the start of the media file to its first sample of timecode.
+    var origin = 0.0
+
+    /// The media file. `editor` is the running Final Cut process.
+    func url(editor: pid_t) -> URL? {
+        var stale = false
+        if let bookmark, let url = try? URL(resolvingBookmarkData: bookmark, options: [.withoutUI, .withoutMounting], relativeTo: nil, bookmarkDataIsStale: &stale),
+           FileManager.default.fileExists(atPath: url.path) {
+            return url
+        }
+        if let relativePath { return MediaLocator.find(relativePath: relativePath, libraryID: libraryID, fileSize: fileSize, editor: editor) }
+        return nil
+    }
+}
+
+/// One clip in the timeline that carries sound.
+struct MixClip {
+    enum Row: String { case main, connected, storyline }
+
+    /// Final Cut's own identifier. It stays the same between two readings of a timeline.
+    var id: String
+    var name: String
+    var row: Row
+    /// Position in timeline frames, counted from the start of the project.
+    var start: Int
+    var frames: Int
+    /// Final Cut draws a clip that follows a transition as starting this many frames earlier.
+    var startPad = 0
+    var media: MediaReference?
+    /// Seconds into the media file where the clip begins.
+    var sourceStart = 0.0
+    /// Clip volume in decibels. Final Cut allows up to +12.
+    var volume = 0.0
+    var keyframed = false
+    /// Amount of an existing Gain effect, in decibels.
+    var gain: Double?
+    var loudness = false
+    var voiceIsolation = false
+    var retimed = false
+    /// A sound file with no picture: music, or a sound effect.
+    var audioOnly = false
+    var hasAudio = true
+    var role: String?
+    var audition = false
+}
+
+/// A title in the timeline.
+struct MixTitle {
+    var name: String
+    var text: String
+    var effect: String
+    var start: Int
+    var frames: Int
+}
+
+/// Everything the audio balancer reads from one copy of a whole timeline.
+struct MixTimeline {
+    var frame: RationalTime
+    var totalFrames = 0
+    var clips = [MixClip]()
+    var titles = [MixTitle]()
+    var gaps = 0
+
+    var frameSeconds: Double { frame.seconds }
+    var rate: Int { Int((1 / frame.seconds).rounded()) }
+
+    init(clipboard: Data) throws {
+        guard let outer = try BinaryPlist.read(clipboard).dict, let inner = outer["ffpasteboardobject"]?.data else {
+            throw CaptionError("Final Cut did not put the timeline on the clipboard.")
+        }
+        let archive = try KeyedArchive(data: inner)
+        guard let root = archive.top["root"]?.uid,
+              let container = archive.members(archive.entries(root)["objects"]).first,
+              archive.string(container, "displayName") == "__timelineContainerClip" else {
+            throw CaptionError("Could not read the timeline. Click in the timeline and try again.")
+        }
+        let props = archive.entries(archive.reference(container, "videoProps"))
+        let rateEntries = archive.entries(props["FRD"])
+        guard let value = rateEntries["value"].flatMap({ archive.objects[$0].int }),
+              let scale = rateEntries["timescale"].flatMap({ archive.objects[$0].int }), value > 0, scale > 0 else {
+            throw CaptionError("Could not read this timeline's frame rate.")
+        }
+        frame = RationalTime(value, scale)
+        var reader = Reader(archive: archive, frame: frame.seconds)
+        reader.readAssets()
+        reader.readRoles()
+        reader.walkSequence(archive.members(archive.reference(container, "containedItems")), from: 0, row: .main)
+        clips = reader.clips
+        titles = reader.titles
+        gaps = reader.gaps
+        totalFrames = reader.end
+    }
+}
+
+/// Walks the archived object graph of a timeline.
+private struct Reader {
+    let archive: KeyedArchive
+    let frame: Double
+    var clips = [MixClip]()
+    var titles = [MixTitle]()
+    var gaps = 0
+    var end = 0
+    private var assets = [String: MediaReference]()
+    private var assetHasAudio = [String: Bool]()
+    private var roles = [String: String]()
+
+    init(archive: KeyedArchive, frame: Double) {
+        self.archive = archive
+        self.frame = frame
+    }
+
+    private func frames(_ seconds: Double) -> Int { Int((seconds / frame).rounded()) }
+    private func range(_ index: Int) -> (start: Double, duration: Double)? {
+        parseTimeRange(archive.string(index, "clippedRange")).map { ($0.start.seconds, $0.duration.seconds) }
+    }
+
+    // MARK: Media and roles
+
+    mutating func readAssets() {
+        for asset in archive.members(archive.top["media"]?.uid) {
+            guard let identifier = archive.string(asset, "mediaIdentifier") else { continue }
+            var reference = MediaReference()
+            if let rep = archive.reference(asset, "originalMediaRep") {
+                reference.relativePath = archive.string(rep, "projectRelativePath")
+                reference.fileSize = archive.fields(rep)["fileSize"]?.int ?? archive.field(rep, "fileSize")?.int
+            }
+            reference.bookmark = bookmark(from: asset)
+            reference.origin = parseTimeRange(archive.string(asset, "mediaRange"))?.start.seconds ?? 0
+            assets[identifier] = reference
+            assetHasAudio[identifier] = archive.fields(asset)["hasAudio"]?.bool ?? true
+        }
+    }
+
+    private func bookmark(from asset: Int) -> Data? {
+        var seen = Set<Int>()
+        var queue = [asset]
+        while let index = queue.popLast() {
+            guard seen.insert(index).inserted, seen.count < 400 else { continue }
+            if let target = archive.entries(index)["bookmark"], let data = archive.objects[target].data { return data }
+            for (key, value) in archive.fields(index) where key != "$class" && key != "media" {
+                if let target = value.uid, target > 0 { queue.append(target) }
+                for item in value.list ?? [] { if let target = item.uid, target > 0 { queue.append(target) } }
+            }
+        }
+        return nil
+    }
+
+    mutating func readRoles() {
+        guard let data = archive.top["sourceRoleSetData"]?.uid.flatMap({ archive.fields($0)["NS.data"]?.data }),
+              let set = try? KeyedArchive(data: data), let main = set.top["mainRoles"]?.uid else { return }
+        for role in set.members(main) {
+            let name = set.string(role, "name") ?? ""
+            if let id = set.string(role, "uuid") { roles[id] = name }
+            for child in set.members(set.reference(role, "subRoles")) {
+                if let id = set.string(child, "uuid") { roles[id] = name }
+            }
+        }
+    }
+
+    // MARK: Structure
+
+    /// Items laid end to end: the main storyline, or a connected storyline. Transitions overlap their neighbours and take no room.
+    mutating func walkSequence(_ items: [Int], from origin: Double, row: MixClip.Row) {
+        var time = origin
+        var pad = 0
+        for item in items {
+            let kind = archive.className(item)
+            if kind == "FFAnchoredTransition" {
+                pad = frames((range(item)?.duration ?? 0) / 2)
+                continue
+            }
+            var clip = item
+            var audition = false
+            if kind == "FFAnchoredStack", let active = archive.reference(item, "activeVariant") {
+                clip = active
+                audition = true
+            }
+            guard let own = range(clip) else { continue }
+            if archive.classes(clip).contains("FFAnchoredGapGeneratorComponent") {
+                if row == .main { gaps += 1 }
+            } else {
+                emit(clip, at: time, row: row, pad: pad, audition: audition)
+            }
+            walkConnected(clip, at: time, range: own)
+            time += own.duration
+            pad = 0
+            if row == .main { end = max(end, frames(time)) }
+        }
+    }
+
+    /// Items attached to a clip: titles, connected clips and connected storylines.
+    private mutating func walkConnected(_ parent: Int, at parentTime: Double, range parentRange: (start: Double, duration: Double)) {
+        for item in archive.members(archive.reference(parent, "anchoredItems")) {
+            // A connected storyline has no range of its own. Its clock starts at zero.
+            let own = range(item)
+            var time = parentTime
+            if let pair = parseTimeRange(archive.string(item, "anchorPair")) {
+                // The pair holds the item's own time first, then the matching time on the clip it hangs from.
+                time = parentTime + (pair.duration.seconds - parentRange.start) - (pair.start.seconds - (own?.start ?? 0))
+            }
+            let kind = archive.className(item)
+            if kind == "FFAnchoredCollection", isStoryline(item) {
+                walkSequence(archive.members(archive.reference(item, "containedItems")), from: time, row: .storyline)
+            } else if let own {
+                if kind == "FFAnchoredGeneratorComponent" {
+                    title(item, at: time, duration: own.duration)
+                } else if kind == "FFAnchoredCollection" || kind == "FFAnchoredMediaComponent" {
+                    emit(item, at: time, row: .connected, pad: 0, audition: false)
+                    walkConnected(item, at: time, range: own)
+                }
+            }
+        }
+    }
+
+    /// A clip wraps exactly one media item. A storyline holds several items, or items that are clips themselves.
+    private func isStoryline(_ index: Int) -> Bool {
+        let contained = archive.members(archive.reference(index, "containedItems"))
+        return contained.count > 1 || contained.contains { archive.className($0) != "FFAnchoredMediaComponent" }
+    }
+
+    private mutating func title(_ index: Int, at time: Double, duration: Double) {
+        var text = ""
+        var effectID = ""
+        if let stack = archive.reference(index, "effectStack"), let effect = archive.reference(stack, "customEffect") {
+            effectID = archive.string(effect, "effectID") ?? ""
+            for value in archive.members(archive.reference(effect, "effectValues")) {
+                guard let data = archive.field(value, "data")?.data, let xml = String(data: data, encoding: .utf8),
+                      let open = xml.range(of: "<text>"), let close = xml.range(of: "</text>", range: open.upperBound..<xml.endIndex) else { continue }
+                text = String(xml[open.upperBound..<close.lowerBound])
+                    .replacingOccurrences(of: "&quot;", with: "\"").replacingOccurrences(of: "&apos;", with: "'")
+                    .replacingOccurrences(of: "&lt;", with: "<").replacingOccurrences(of: "&gt;", with: ">")
+                    .replacingOccurrences(of: "&amp;", with: "&")
+            }
+        }
+        titles.append(MixTitle(name: archive.string(index, "displayName") ?? "", text: text, effect: effectID, start: frames(time), frames: frames(duration)))
+    }
+
+    // MARK: Clips
+
+    private mutating func emit(_ index: Int, at time: Double, row: MixClip.Row, pad: Int, audition: Bool) {
+        guard let own = range(index), let id = archive.string(index, "persistentID") else { return }
+        var clip = MixClip(id: id, name: archive.string(index, "displayName") ?? "", row: row, start: frames(time), frames: frames(own.duration))
+        clip.startPad = pad
+        clip.audition = audition
+
+        // Find the component that plays the sound, and where the clip starts inside its media file.
+        var component: Int?
+        var componentTime = own.start
+        var hasVideo = false
+        if archive.className(index) == "FFAnchoredMediaComponent" {
+            component = index
+            hasVideo = archive.fields(index)["hasVideo"]?.bool ?? false
+        } else {
+            let start = RationalTime(archive.string(index, "unclippedStart") ?? "")?.seconds
+            for item in archive.members(archive.reference(index, "containedItems")) where archive.className(item) == "FFAnchoredMediaComponent" {
+                var itemTime = own.start
+                if let start, let inner = range(item) { itemTime = inner.start + (own.start - start) }
+                if archive.fields(item)["hasVideo"]?.bool == true { hasVideo = true }
+                if archive.fields(item)["hasAudio"]?.bool == true { component = item; componentTime = itemTime; break }
+                for attached in archive.members(archive.reference(item, "anchoredItems"))
+                where archive.className(attached) == "FFAnchoredMediaComponent" && archive.fields(attached)["hasAudio"]?.bool == true {
+                    var audioTime = itemTime
+                    if let pair = parseTimeRange(archive.string(attached, "anchorPair")) {
+                        audioTime = pair.start.seconds + (itemTime - pair.duration.seconds)
+                    }
+                    component = attached
+                    componentTime = audioTime
+                    break
+                }
+                if component != nil { break }
+            }
+        }
+        clip.audioOnly = !hasVideo
+        guard let component, let reference = archive.reference(component, "media"),
+              let identifier = archive.string(reference, "mediaIdentifier"), var media = assets[identifier] else {
+            clip.hasAudio = false
+            clips.append(clip)
+            return
+        }
+        media.libraryID = archive.string(reference, "library")
+        clip.media = media
+        clip.hasAudio = assetHasAudio[identifier] ?? true
+        clip.sourceStart = componentTime - media.origin
+        clip.role = archive.string(component, "roleUID").flatMap { roles[$0] }
+
+        // Volume, and whether it changes over time.
+        if let stack = archive.reference(index, "audioEffects") {
+            if let levels = archive.entries(archive.reference(stack, "audioChannelsData"))["audioLevelChannelData"],
+               let xml = archive.objects[levels].data.flatMap({ String(data: $0, encoding: .utf8) }),
+               let volume = xml.range(of: "<parameter name=\"Volume\"") {
+                let body = String(xml[volume.lowerBound...])
+                clip.keyframed = body.contains("<keypoint")
+                if let value = Self.attribute("value", after: "<curve", in: body), let linear = Double(value) {
+                    clip.volume = linear > 0 ? 20 * log10(linear) : -96
+                }
+            }
+            for effect in archive.members(archive.reference(stack, "effects")) where archive.string(effect, "displayName") == "Gain" {
+                if let xml = archive.field(effect, "channelData")?.data.flatMap({ String(data: $0, encoding: .utf8) }),
+                   let gain = xml.range(of: "name=\"Gain [dB]\""),
+                   let value = Self.attribute("value", after: "<curve", in: String(xml[gain.upperBound...])), let raw = Double(value) {
+                    clip.gain = raw / 10 - 96
+                }
+            }
+        }
+        for name in enhancements(of: index) {
+            switch name {
+            case "Compressor": clip.loudness = true
+            case "AUSoundIsolation": clip.voiceIsolation = true
+            case "Retiming": clip.retimed = true
+            default: break
+            }
+        }
+        clips.append(clip)
+    }
+
+    /// Names of the audio enhancements switched on for a clip. Final Cut stores Loudness as a compressor.
+    private func enhancements(of clip: Int) -> Set<String> {
+        var names = Set<String>()
+        var seen = Set<Int>()
+        var queue: [(Int, Int)] = [(clip, 0)]
+        let skipped: Set<String> = ["$class", "media", "persistedAnchoredObject", "metadata", "videoEffects", "savedAnalyzingAudioEffects", "effects"]
+        while let (index, depth) = queue.popLast() {
+            guard seen.insert(index).inserted, depth <= 7, seen.count < 600 else { continue }
+            let item = archive.fields(index)
+            for effect in archive.members(item["intrinsicEffects"]?.uid) {
+                if let name = archive.string(effect, "displayName") { names.insert(name) }
+            }
+            for (key, value) in item where !skipped.contains(key) {
+                // Items attached to the clip itself are separate clips and titles.
+                if depth == 0 && key == "anchoredItems" { continue }
+                if let target = value.uid, target > 0 { queue.append((target, depth + 1)) }
+                for member in value.list ?? [] { if let target = member.uid, target > 0 { queue.append((target, depth + 1)) } }
+            }
+        }
+        return names
+    }
+
+    /// Reads `name="…"` from the first tag that starts with `tag`.
+    private static func attribute(_ name: String, after tag: String, in text: String) -> String? {
+        guard let open = text.range(of: tag), let close = text.range(of: ">", range: open.upperBound..<text.endIndex),
+              let key = text.range(of: " \(name)=\"", range: open.upperBound..<close.lowerBound),
+              let end = text.range(of: "\"", range: key.upperBound..<close.lowerBound) else { return nil }
+        return String(text[key.upperBound..<end.lowerBound])
+    }
+}
