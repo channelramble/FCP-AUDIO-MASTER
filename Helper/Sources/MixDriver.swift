@@ -25,7 +25,10 @@ final class MixDriver {
     let totalFrames: Int
     private let bar: AXUIElement
     private let scrollArea: AXUIElement
-    private var origin: Int?
+    /// Frame count of the timecode the project starts at, once `calibrate` or `peekOrigin` has worked it out.
+    private(set) var origin: Int?
+    /// True once a drop-frame timecode has been seen in the timeline.
+    private(set) var dropFrame = false
     private var zoomSteps = 0
     private var inspectorContainers = [AXUIElement]()
     private var gainThumbnail: AXUIElement?
@@ -88,10 +91,12 @@ final class MixDriver {
 
     // MARK: Reading the whole timeline
 
-    /// Copies the entire timeline and returns Final Cut's clipboard data for it. The selection is cleared afterwards.
+    /// Copies the entire timeline and returns Final Cut's clipboard data for it. The selection is put back afterwards.
     static func copyTimeline(_ fcp: FinalCut) async throws -> Data {
         let pasteboard = NSPasteboard.general
         let type = NSPasteboard.PasteboardType(finalCutClipboardType)
+        // Whatever was selected is selected again afterwards.
+        let before = fcp.selected
         for _ in 0..<4 {
             try Task.checkCancellation()
             guard (try? FinalCut())?.projectName == fcp.projectName else {
@@ -104,7 +109,7 @@ final class MixDriver {
             try await fcp.choose(["Edit", "Copy"])
             for _ in 0..<80 where pasteboard.changeCount == change { try await Task.sleep(nanoseconds: 100_000_000) }
             let data = pasteboard.changeCount != change ? pasteboard.data(forType: type) : nil
-            _ = fcp.select([])
+            if before.isEmpty || !fcp.select(before) { _ = fcp.select([]) }
             if let data, data.count > 1000 { return data }
             try await Task.sleep(nanoseconds: 1_500_000_000)
         }
@@ -174,6 +179,7 @@ final class MixDriver {
                     let name = label.range(of: ": ").map { String(label[$0.upperBound...]) } ?? label
                     if !label.hasPrefix("Title: "), names.contains(name) {
                         let item = TimelineItem(child)
+                        if item.start.contains(";") { dropFrame = true }
                         if let start = frame(of: item.start) {
                             let shift = origin ?? 0
                             found.append(Drawn(name: name, start: start - shift, end: (frame(of: item.end) ?? start) - shift, element: child))
@@ -208,19 +214,33 @@ final class MixDriver {
     func calibrate(with targets: [ClipTarget]) async throws {
         guard origin == nil, !targets.isEmpty else { return }
         let ordered = targets.sorted { $0.start < $1.start }
+        let byName = Dictionary(grouping: ordered, by: \.name)
         var votes = [Int: Int]()
         for sample in [ordered[ordered.count / 2], ordered[ordered.count / 4], ordered[0]] {
             try await show(frame: sample.start)
-            let byName = Dictionary(grouping: ordered, by: \.name)
-            for item in drawn(named: Set(byName.keys)) {
-                for candidate in byName[item.name] ?? [] { votes[item.start - candidate.start, default: 0] += 1 }
-            }
+            vote(byName, into: &votes)
         }
         // The true offset is the one many different clips agree on.
         guard let best = votes.max(by: { $0.value < $1.value }), best.value >= min(3, targets.count) else {
             throw CaptionError("Could not line the timeline up with its clips. Nothing was changed.")
         }
         origin = best.key
+    }
+
+    /// Works out the project's starting timecode from the clips drawn right now, without moving the view.
+    /// Used by a rehearsal, which must leave the editor's view alone. The origin stays unknown when too few clips are in view.
+    func peekOrigin(with targets: [ClipTarget]) {
+        guard origin == nil, !targets.isEmpty else { return }
+        var votes = [Int: Int]()
+        vote(Dictionary(grouping: targets, by: \.name), into: &votes)
+        if let best = votes.max(by: { $0.value < $1.value }), best.value >= min(3, targets.count) { origin = best.key }
+    }
+
+    /// Each drawn clip votes for the offsets that would line it up with a clip of the same name.
+    private func vote(_ byName: [String: [ClipTarget]], into votes: inout [Int: Int]) {
+        for item in drawn(named: Set(byName.keys)) {
+            for candidate in byName[item.name] ?? [] { votes[item.start - candidate.start, default: 0] += 1 }
+        }
     }
 
     // MARK: Volume

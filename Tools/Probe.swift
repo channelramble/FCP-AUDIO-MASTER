@@ -30,6 +30,33 @@ import AppKit
             for window in raw as? [AXUIElement] ?? [] { dump(window, 0) }
             return
         }
+        if arguments[1] == "dialog", let process = FinalCut.running {
+            // Lists Final Cut's alerts and sheets with their text and buttons. With a button title, presses that button in the first one.
+            let application = AXUIElementCreateApplication(process.processIdentifier)
+            AXUIElementSetMessagingTimeout(application, 3)
+            var dialogs = [AXUIElement]()
+            for window in application.attribute("AXWindows") as? [AXUIElement] ?? [] {
+                if window.string("AXSubrole") == "AXDialog" || window.string("AXSubrole") == "AXSystemDialog" { dialogs.append(window) }
+                dialogs += window.children.filter { $0.role == "AXSheet" }
+            }
+            if dialogs.isEmpty { lines.append("no dialogs") }
+            for (index, dialog) in dialogs.enumerated() {
+                lines.append("dialog \(index): \(dialog.role) '\(dialog.string("AXTitle"))'")
+                func walk(_ element: AXUIElement, _ depth: Int) {
+                    guard depth < 8 else { return }
+                    let role = element.role
+                    if role == "AXStaticText" || role == "AXTextField" { lines.append("  text: \(element.string("AXValue"))") }
+                    if role == "AXButton" || role == "AXPopUpButton" || role == "AXCheckBox" { lines.append("  \(role): '\(element.string("AXTitle"))' value=\(String(describing: element.attribute("AXValue") ?? "" as CFString))") }
+                    for child in element.children { walk(child, depth + 1) }
+                }
+                walk(dialog, 0)
+            }
+            if arguments.count > 2, let dialog = dialogs.first,
+               let button = dialog.firstDescendant(depth: 8, matching: { $0.role == "AXButton" && $0.string("AXTitle") == arguments[2] }) {
+                lines.append("pressed \(arguments[2]): \(button.press())")
+            }
+            return
+        }
         if arguments[1] == "openproject", arguments.count > 2, let process = FinalCut.running {
             // Opens a project from the browser by double-clicking its thumbnail, then reports what the timeline shows.
             let application = AXUIElementCreateApplication(process.processIdentifier)

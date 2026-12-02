@@ -26,7 +26,7 @@ The release helper is signed with an Apple Development certificate. It has not b
 
 When the edit is finished, open the project and choose **Final Cut Pro → Services → Balance Project Audio**. Leave Final Cut alone while it works. A message at the bottom of the screen shows progress, and a long video takes several minutes. Choosing the command again stops it.
 
-It measures the actual sound of every clip, so footage from different microphones is handled clip by clip.
+It measures the actual sound of every clip, so footage from different microphones is handled clip by clip. A stereo clip is measured one channel at a time, so its peaks are the ones Final Cut's meters show.
 
 ### Voices
 
@@ -50,9 +50,11 @@ Before changing anything, it takes a **snapshot of the project** in the same eve
 
 - every change;
 - what could not be fixed: clips still quiet, recordings that distorted at the source, clips with a quiet part and a loud part;
-- a review of the edit: flash clips, reused footage, titles on screen at the same time, unfinished auditions.
+- a review of the edit: flash clips, reused footage, titles on screen at the same time, unfinished auditions, clips with sound on one side only, and clips whose left and right channels cancel each other on a phone speaker.
 
-**Final Cut Pro → Services → Undo Audio Balance** puts back the volume, Gain amount and Loudness setting of every clip the balancer changed in that project. If you balanced the project more than once, it returns each clip to how it was before the first run.
+Times in the report are the timecodes Final Cut shows, so you can type one into the timecode display to jump to the clip.
+
+**Final Cut Pro → Services → Undo Audio Balance** puts back the volume, Gain amount and Loudness setting of every clip the balancer changed in the open project. If you balanced the project more than once, it returns each clip to how it was before the first run. Each project keeps its own undo, so balancing a second project does not cost you the first one's.
 
 ### Change the levels
 
@@ -63,6 +65,7 @@ defaults write com.channelramble.sf-outline-captions.quotes musicLevel -float -3
 defaults write com.channelramble.sf-outline-captions.quotes speechLevel -float -16  # default -15.5
 defaults write com.channelramble.sf-outline-captions.quotes balanceSnapshot -bool false  # skip the project snapshot
 defaults write com.channelramble.sf-outline-captions.quotes keepLoudness -bool true      # leave clips with Loudness on untouched
+defaults write com.channelramble.sf-outline-captions.quotes openReport -bool false       # do not open the report when a run ends
 ```
 
 The Gain step needs the **Gain** effect to be listed in the Effects browser, so leave the browser on **All Video & Audio**. The balancer opens and closes the browser itself.
@@ -108,7 +111,9 @@ The settings domain keeps its old name, `com.channelramble.sf-outline-captions.q
 
 `Helper/Sources` holds the Swift helper.
 
-**Audio balance.** The balancer reads the whole timeline by copying it (`MixTimeline.swift`), measures each clip's stretch of its media file (`MixLevels.swift`), decides a change per clip (`MixPlan.swift`), and applies it through Final Cut's own commands: **Modify → Adjust Volume**, the Gain effect, and the Audio inspector (`MixDriver.swift`). Final Cut only lets another app select clips it is currently drawing, so the balancer zooms and scrolls the timeline as it goes and puts the view back afterwards. `MixWorkflow.swift` runs and undoes a balance, and `MixReport.swift` writes the report.
+**Audio balance.** The balancer reads the whole timeline by copying it (`MixTimeline.swift`), measures each clip's stretch of its media file (`MixLevels.swift`), decides a change per clip (`MixPlan.swift`), and applies it through Final Cut's own commands: **Modify → Adjust Volume**, the Gain effect, and the Audio inspector (`MixDriver.swift`). Final Cut only lets another app select clips it is currently drawing, so the balancer zooms and scrolls the timeline as it goes and puts the view back afterwards. `MixWorkflow.swift` runs and undoes a balance, `MixUndo.swift` keeps each project's undo record, and `MixReport.swift` writes the report.
+
+Loudness is the level of a clip's louder moments: the 90th percentile of 50 ms measurements, with rumble below 120 Hz removed. The two channels of a stereo file are added as power, and peaks are taken from the louder channel. Mixing the channels together before measuring, as versions before 2.3 did, reads two matching channels 3 dB too high and reads out-of-phase channels as silence.
 
 **Captions.** On each caption keypress the helper:
 
@@ -137,12 +142,14 @@ Run these from the repository root on a Mac. The style check needs the path to t
 python3 tests/test_style.py "/path/to/Subtitle.moti"
 swiftc -parse-as-library Helper/Sources/{BinaryPlist,KeyedArchive,ClipArchive,MediaLocator,TitleArchive,Captions}.swift tests/CaptionTests.swift -o /tmp/caption-tests
 /tmp/caption-tests Helper/Resources/ConnectedTitle.plist
-swiftc -parse-as-library Helper/Sources/{Accessibility,BinaryPlist,KeyedArchive,ClipArchive,MediaLocator,TitleArchive,Captions,FinalCut,MixTimeline,MixLevels,MixPlan,MixDriver,Clipboard}.swift tests/MixTests.swift -o /tmp/mix-tests
+swiftc -parse-as-library Helper/Sources/{Accessibility,BinaryPlist,KeyedArchive,ClipArchive,MediaLocator,TitleArchive,Captions,FinalCut,MixTimeline,MixLevels,MixPlan,MixDriver,MixReport,MixUndo,Clipboard}.swift tests/MixTests.swift -o /tmp/mix-tests
 /tmp/mix-tests
 ```
 
 The helper has flags for trying things without changing a project. Run it as `"/Applications/FCP Audio Master.app/Contents/MacOS/FCPAudioMaster" <flag>`:
 
 - `--check` prints the installed version and whether the Accessibility permission is on.
-- `--balance-plan <folder>` rehearses an audio balance on the open project. It measures and writes the report it would produce into that folder, and changes nothing.
+- `--balance-plan <folder>` rehearses an audio balance on the open project. It measures and writes the report it would produce into that folder, and changes nothing. It also writes `clips.tsv`, every clip's measurements and planned change, and `timeline.archive`, the copy of the timeline it read.
 - `--rehearse <folder>` rehearses captions for the selected clip. It writes the recognized words and the titles it would paste into that folder.
+
+`Tools/Plan.swift` plans a balance from a saved `timeline.archive` without contacting Final Cut at all, which is the quickest way to try a change to the meter or the planner against a real project. Build and usage are at the top of the file.

@@ -12,7 +12,7 @@ struct MixTargets {
     var music = -39.0
     /// How much of a typical track sits in the range of a voice, relative to its overall level.
     /// A track with more than this crowds speech and is set lower. One with less is set a little higher.
-    var musicPresence = -4.8
+    var musicPresence = -4.5
     /// Clips without speech are never raised, and are lowered to this if louder.
     var ambience = -21.0
     /// Extra gain stops before a clip's background noise reaches this level.
@@ -94,7 +94,9 @@ enum MixPlanner {
         }
 
         let reachable = min(12, max(-96, clip.volume + wanted))
-        var change = abs(reachable - clip.volume) < smallest ? 0 : Int((reachable - clip.volume).rounded())
+        // A change too small to hear is not made. One that Final Cut's +12 dB limit cuts short still is:
+        // the clip needs it, and only a clip at the limit can go on to get a Gain effect.
+        var change = abs(wanted) < smallest ? 0 : Int((reachable - clip.volume).rounded())
         // Never let the loudest sample pass the ceiling, whatever the rounding did.
         if decision.kind != .music {
             while levels.peak + clip.volume + existing + Double(change) > targets.ceiling && clip.volume + Double(change) > -96 { change -= 1 }

@@ -72,6 +72,9 @@ struct MixTimeline {
     var frameSeconds: Double { frame.seconds }
     var rate: Int { Int((1 / frame.seconds).rounded()) }
 
+    /// An empty timeline with the given frame duration.
+    init(frame: RationalTime) { self.frame = frame }
+
     init(clipboard: Data) throws {
         guard let outer = try BinaryPlist.read(clipboard).dict, let inner = outer["ffpasteboardobject"]?.data else {
             throw CaptionError("Final Cut did not put the timeline on the clipboard.")
@@ -97,6 +100,15 @@ struct MixTimeline {
         titles = reader.titles
         gaps = reader.gaps
         totalFrames = reader.end
+    }
+}
+
+extension MixTimeline {
+    /// Clips sorted by where they start, for reports.
+    static func keepingOrder(_ timeline: MixTimeline) -> MixTimeline {
+        var copy = timeline
+        copy.clips.sort { $0.start < $1.start }
+        return copy
     }
 }
 

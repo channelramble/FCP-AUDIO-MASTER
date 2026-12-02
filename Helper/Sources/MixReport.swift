@@ -2,12 +2,44 @@ import Foundation
 
 /// Writes the plain-text report of an audio balance, including a review of the timeline for likely mistakes.
 enum MixReport {
-    static func text(project: String, timeline: MixTimeline, decisions: [MixDecision], gains: [String: Int], offline: [String], notes: [String], targets: MixTargets) -> String {
-        let rate = max(timeline.rate, 1)
-        func time(_ frame: Int) -> String {
-            let seconds = frame / rate
-            return String(format: "%02d:%02d:%02d", seconds / 60, seconds % 60, frame % rate)
+    /// Timeline timecode for a frame counted from the start of the project, as Final Cut shows it.
+    /// `origin` is the frame count of the timecode the project starts at. Drop-frame timecode is written with a semicolon.
+    static func timecode(frame: Int, rate: Int, origin: Int = 0, dropFrame: Bool = false) -> String {
+        let rate = max(rate, 1)
+        var count = max(0, frame + origin)
+        if dropFrame {
+            // Drop-frame timecode skips two frame numbers per 30 at the start of each minute, except every tenth.
+            let dropped = rate / 15
+            let tenMinutes = rate * 600 - dropped * 9, minute = rate * 60 - dropped
+            let tens = count / tenMinutes, within = count % tenMinutes
+            count += dropped * 9 * tens + (within > dropped ? dropped * ((within - dropped) / minute) : 0)
         }
+        let seconds = count / rate
+        return String(format: dropFrame ? "%02d:%02d:%02d;%02d" : "%02d:%02d:%02d:%02d", seconds / 3600, seconds / 60 % 60, seconds % 60, count % rate)
+    }
+
+    /// One line per clip with what was measured and what was decided, tab-separated. For checking the balancer's work.
+    static func table(_ decisions: [MixDecision]) -> String {
+        func number(_ value: Double?) -> String { value.map { String(format: "%.1f", $0) } ?? "" }
+        var lines = ["id\tstart\tframes\tname\trow\tkind\tvolume\tgain\tloud\tfloor\tpeak\ttrimmed\tspread\tpresence\tstereo\tchange\tshortfall\tnote"]
+        for decision in decisions.sorted(by: { $0.clip.start < $1.clip.start }) {
+            let clip = decision.clip, measured = decision.levels
+            let stereo = measured?.side.map { "\($0.rawValue) only" } ?? (measured?.outOfPhase == true ? "out of phase" : "")
+            lines.append([
+                clip.id, String(clip.start), String(clip.frames), clip.name, clip.row.rawValue, decision.kind.rawValue,
+                number(clip.volume), number(clip.gain), number(measured?.loud), number(measured?.floor), number(measured?.peak),
+                number(measured?.trimmedPeak), number(measured?.spread), number(measured?.presence), stereo,
+                String(decision.change), number(decision.shortfall), decision.note,
+            ].joined(separator: "\t"))
+        }
+        return lines.joined(separator: "\n") + "\n"
+    }
+
+    /// `origin` and `dropFrame` describe the project's timecode, when known, so the times match Final Cut's display.
+    static func text(project: String, timeline: MixTimeline, decisions: [MixDecision], gains: [String: Int], offline: [String], notes: [String], targets: MixTargets,
+                     origin: Int = 0, dropFrame: Bool = false) -> String {
+        let rate = max(timeline.rate, 1)
+        func time(_ frame: Int) -> String { timecode(frame: frame, rate: rate, origin: origin, dropFrame: dropFrame) }
         func seconds(_ frames: Int) -> Double { Double(frames) * timeline.frameSeconds }
         var lines = ["AUDIO BALANCE: \(project)", DateFormatter.localizedString(from: Date(), dateStyle: .medium, timeStyle: .short), ""]
         lines += notes.map { "• " + $0 }
@@ -95,8 +127,20 @@ enum MixReport {
         if !collisions.isEmpty { review.append("\(collisions.count) pairs of titles are on screen at the same time:"); review += collisions.prefix(12) }
         let past = timeline.titles.filter { $0.start + $0.frames > timeline.totalFrames + 1 }
         if !past.isEmpty { review.append("\(past.count) titles run past the end of the project.") }
+        // Stereo trouble a level change cannot fix.
+        let heard = decisions.filter { $0.kind == .speech || $0.kind == .ambience || $0.kind == .music }
+        let oneSided = heard.filter { $0.levels?.side != nil }.sorted { $0.clip.start < $1.clip.start }
+        if !oneSided.isEmpty {
+            review.append("\(oneSided.count) clips have sound on one side only. Set their channels to Dual Mono in the Audio inspector to hear them on both sides:")
+            review += oneSided.prefix(12).map { "    \(time($0.clip.start))  \($0.clip.name)  \($0.levels?.side?.rawValue ?? "") only" }
+        }
+        let cancelling = heard.filter { $0.levels?.outOfPhase == true }.sorted { $0.clip.start < $1.clip.start }
+        if !cancelling.isEmpty {
+            review.append("\(cancelling.count) clips have left and right out of phase. They nearly vanish on a phone speaker:")
+            review += cancelling.prefix(12).map { "    \(time($0.clip.start))  \($0.clip.name)" }
+        }
         lines.append("REVIEW OF THE EDIT")
-        lines += review.isEmpty ? ["Nothing found: no gaps, flash clips, reused footage, or overlapping titles."] : review
+        lines += review.isEmpty ? ["Nothing found: no gaps, flash clips, reused footage, overlapping titles, or one-sided sound."] : review
         lines.append("")
 
         // Every change, for reference.

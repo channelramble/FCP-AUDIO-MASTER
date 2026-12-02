@@ -1,33 +1,5 @@
 import AppKit
 
-/// What the balancer changed on one clip, kept so the run can be undone.
-struct MixUndoEntry: Codable {
-    var id: String
-    var name: String
-    var volume: Double
-    var gain: Double?
-    var loudness: Bool
-}
-
-struct MixUndoRecord: Codable {
-    var project: String
-    var date: Date
-    var entries: [MixUndoEntry]
-
-    static var file: URL {
-        let files = FileManager.default
-        let support = files.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        let folder = support.appendingPathComponent("FCP Audio Master", isDirectory: true)
-        // Versions before 2.2 kept this folder under the helper's old name. Carry it over once, record and all.
-        let earlier = support.appendingPathComponent("SF Outline Captions", isDirectory: true)
-        if !files.fileExists(atPath: folder.path), files.fileExists(atPath: earlier.path) {
-            try? files.moveItem(at: earlier, to: folder)
-        }
-        try? files.createDirectory(at: folder, withIntermediateDirectories: true)
-        return folder.appendingPathComponent("last-audio-balance.json")
-    }
-}
-
 /// Balances the audio of the open project: speech to one level, music under it, quiet clips lifted where there are real words.
 @MainActor
 struct AudioBalance {
@@ -71,8 +43,8 @@ struct AudioBalance {
                 next += 1
                 group.addTask {
                     try Task.checkCancellation()
-                    guard let samples = await LevelMeter.samples(of: job.url, from: job.start, duration: job.duration) else { return (job.id, nil) }
-                    return (job.id, LevelMeter.measure(samples))
+                    guard let channels = await LevelMeter.channels(of: job.url, from: job.start, duration: job.duration) else { return (job.id, nil) }
+                    return (job.id, LevelMeter.measure(channels))
                 }
             }
             for _ in 0..<min(8, jobs.count) { add() }
@@ -103,16 +75,27 @@ struct AudioBalance {
         let editor = fcp.process.processIdentifier
 
         status("Balancing audio: reading “\(fcp.projectName)”…")
-        var timeline = try MixTimeline(clipboard: try await MixDriver.copyTimeline(fcp))
+        // A rehearsal hands the keyboard back to whatever had it, since reading the timeline takes it.
+        let focused = rehearsal == nil ? nil : fcp.application.element("AXFocusedUIElement")
+        let copied = try await MixDriver.copyTimeline(fcp)
+        if let focused { _ = focused.set("AXFocused", kCFBooleanTrue) }
+        var timeline = try MixTimeline(clipboard: copied)
         guard !timeline.clips.isEmpty else { throw CaptionError("This timeline has no clips with sound.") }
         let measured = try await measure(timeline, editor: editor)
         var decisions = decide(timeline, measured.levels)
         let original = Dictionary(timeline.clips.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
 
         if let rehearsal {
-            let text = MixReport.text(project: fcp.projectName, timeline: timeline, decisions: decisions, gains: [:], offline: measured.offline, notes: ["Rehearsal only. Nothing in the project was changed."], targets: targets)
+            // Timecodes in the report match Final Cut's when enough clips are in view to tell where the project starts.
+            let viewer = try? MixDriver(fcp: fcp, rate: timeline.rate, totalFrames: timeline.totalFrames)
+            viewer?.peekOrigin(with: timeline.clips.map { target($0, 0) })
+            let text = MixReport.text(project: fcp.projectName, timeline: MixTimeline.keepingOrder(timeline), decisions: decisions, gains: [:], offline: measured.offline,
+                                      notes: ["Rehearsal only. Nothing in the project was changed."], targets: targets, origin: viewer?.origin ?? 0, dropFrame: viewer?.dropFrame ?? false)
             try FileManager.default.createDirectory(at: rehearsal, withIntermediateDirectories: true)
             try text.write(to: rehearsal.appendingPathComponent("audio-balance-plan.txt"), atomically: true, encoding: .utf8)
+            // For checking the balancer's work: every clip's measurements, and the timeline itself for Tools/Plan.swift.
+            try MixReport.table(decisions).write(to: rehearsal.appendingPathComponent("clips.tsv"), atomically: true, encoding: .utf8)
+            try copied.write(to: rehearsal.appendingPathComponent("timeline.archive"))
             let changes = decisions.filter { $0.change != 0 }.count
             return "Rehearsed: \(changes) of \(decisions.count) clips would change"
         }
@@ -123,14 +106,12 @@ struct AudioBalance {
         driver.progress = status
         var undo = MixUndoRecord(project: fcp.projectName, date: Date(), entries: [])
         // Balancing the same project again keeps the first run's record, so Undo still returns to how the project started.
-        if let data = try? Data(contentsOf: MixUndoRecord.file), let earlier = try? JSONDecoder().decode(MixUndoRecord.self, from: data), earlier.project == fcp.projectName {
-            undo.entries = earlier.entries
-        }
+        if let earlier = MixUndoRecord.load(project: fcp.projectName) { undo.entries = earlier.entries }
         func remember(_ id: String) {
             guard let clip = original[id], !undo.entries.contains(where: { $0.id == id }) else { return }
             undo.entries.append(MixUndoEntry(id: id, name: clip.name, volume: clip.volume, gain: clip.gain, loudness: clip.loudness))
         }
-        func save() { if let data = try? JSONEncoder().encode(undo) { try? data.write(to: MixUndoRecord.file) } }
+        func save() { undo.save() }
 
         var result = ""
         do {
@@ -225,16 +206,20 @@ struct AudioBalance {
             save()
 
             let changed = undo.entries.count
-            let text = MixReport.text(project: fcp.projectName, timeline: MixTimeline.keepingOrder(timeline), decisions: decisions, gains: gains, offline: measured.offline, notes: notes, targets: targets)
+            let text = MixReport.text(project: fcp.projectName, timeline: MixTimeline.keepingOrder(timeline), decisions: decisions, gains: gains, offline: measured.offline, notes: notes, targets: targets,
+                                      origin: driver.origin ?? 0, dropFrame: driver.dropFrame)
             let folder = FileManager.default.urls(for: .moviesDirectory, in: .userDomainMask)[0].appendingPathComponent("Audio Balance Reports", isDirectory: true)
             try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             let stamp = DateFormatter()
             stamp.dateFormat = "yyyy-MM-dd HHmm"
             let report = folder.appendingPathComponent("\(fcp.projectName.replacingOccurrences(of: "/", with: "-")) \(stamp.string(from: Date())).txt")
             try? text.write(to: report, atomically: true, encoding: .utf8)
-            let open = NSWorkspace.OpenConfiguration()
-            open.activates = false
-            NSWorkspace.shared.open(report, configuration: open, completionHandler: nil)
+            // The report opens when the run ends, unless the `openReport` setting is switched off.
+            if UserDefaults.standard.object(forKey: "openReport") == nil || UserDefaults.standard.bool(forKey: "openReport") {
+                let open = NSWorkspace.OpenConfiguration()
+                open.activates = false
+                NSWorkspace.shared.open(report, configuration: open, completionHandler: nil)
+            }
             result = changed == 0 ? "Audio already balanced. Nothing changed." : "Balanced \(changed) clips. Report is in Movies › Audio Balance Reports"
         } catch {
             save()
@@ -249,12 +234,11 @@ struct AudioBalance {
 
     /// Puts back the volume, Gain amount and Loudness setting of every clip the last run changed.
     func undo() async throws -> String {
-        guard let data = try? Data(contentsOf: MixUndoRecord.file), let record = try? JSONDecoder().decode(MixUndoRecord.self, from: data), !record.entries.isEmpty else {
-            throw CaptionError("There is no audio balance to undo.")
-        }
         let fcp = try openProject()
-        guard fcp.projectName == record.project else {
-            throw CaptionError("The last audio balance was on “\(record.project)”. Open that project to undo it.")
+        guard let record = MixUndoRecord.load(project: fcp.projectName), !record.entries.isEmpty else {
+            let others = MixUndoRecord.projects()
+            throw CaptionError(others.isEmpty ? "There is no audio balance to undo."
+                                              : "“\(fcp.projectName)” has no audio balance to undo. Open the balanced project first: \(others.joined(separator: ", ")).")
         }
         let saved = ClipboardSnapshot()
         defer { saved.restore() }
@@ -298,16 +282,7 @@ struct AudioBalance {
             throw error
         }
         await driver.restoreView()
-        try? FileManager.default.removeItem(at: MixUndoRecord.file)
+        MixUndoRecord.remove(project: record.project)
         return "Put back \(restored) clips"
-    }
-}
-
-extension MixTimeline {
-    /// Clips sorted by where they start, for reports.
-    static func keepingOrder(_ timeline: MixTimeline) -> MixTimeline {
-        var copy = timeline
-        copy.clips.sort { $0.start < $1.start }
-        return copy
     }
 }

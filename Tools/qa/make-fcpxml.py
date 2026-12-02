@@ -1,0 +1,49 @@
+#!/usr/bin/env python3
+"""Writes an FCPXML with two small test projects for the audio balancer, in a scratch library of its own.
+
+Usage: make-fcpxml.py <folder> <library name> > qa.fcpxml
+<folder> is on the Mac that runs Final Cut and holds `media/` from make-media.sh. The library is created there.
+Import with: open -g -a "Final Cut Pro" qa.fcpxml   (no dialog appears when the XML is valid)
+
+The projects: "QA 2997DF" (29.97 drop-frame) and "QA 2398" (23.976), both starting at 01:00:00:00. Each has a mono
+voice, the same voice in two matching channels, on the left only, and out of phase, a quiet, a loud and a soft voice,
+room noise, a clip with a quiet half and a loud half, and stereo music underneath.
+"""
+import sys
+from urllib.parse import quote
+root = sys.argv[1]            # folder on the Mac that runs Final Cut, holding media/ and the scratch library
+library = sys.argv[2]         # scratch library name, without extension
+def url(path): return "file://" + quote(path)
+clips = [("mono", 1, 180, ""), ("dual", 2, 180, ""), ("left", 2, 180, ""), ("anti", 2, 180, ""), ("quiet", 2, 180, ""),
+         ("loud", 2, 180, ""), ("noise", 2, 180, ""), ("soft", 2, 180, ""), ("uneven", 2, 216, "")]
+projects = [  # name, tag, timebase, media frames, sequence format, timecode format, start frame count
+    ("QA 2997DF", "2997", 30000, 240, "FFVideoFormat1080p2997", "DF", 107892),
+    ("QA 2398", "2398", 24000, 192, "FFVideoFormat1080p2398", "NDF", 86400),
+]
+out = ['<?xml version="1.0" encoding="UTF-8"?>', '<!DOCTYPE fcpxml>', '<fcpxml version="1.10">',
+       '  <import-options>', f'    <option key="library location" value="{url(root + "/" + library + ".fcpbundle")}" />', '  </import-options>', '  <resources>']
+body = []
+for index, (name, tag, base, media_frames, fmt, tc, start_frames) in enumerate(projects):
+    t = lambda frames: f"{frames * 1001}/{base}s"
+    seq, med = f"r{index * 2 + 1}", f"r{index * 2 + 2}"
+    out.append(f'    <format id="{seq}" name="{fmt}" frameDuration="1001/{base}s" width="1920" height="1080" colorSpace="1-1-1 (Rec. 709)" />')
+    out.append(f'    <format id="{med}" frameDuration="1001/{base}s" width="640" height="360" colorSpace="1-1-1 (Rec. 709)" />')
+    for clip, channels, _, _ in clips:
+        out.append(f'    <asset id="a{tag}{clip}" name="QA {clip} {tag}" start="0s" duration="{t(media_frames)}" hasAudio="1" hasVideo="1" format="{med}" audioSources="1" audioChannels="{channels}" audioRate="48000"><media-rep kind="original-media" src="{url(f"{root}/media/qa{tag}-{clip}.mov")}" /></asset>')
+    scale = base / 30000
+    total = sum(round(frames * scale) for _, _, frames, _ in clips)
+    out.append(f'    <asset id="a{tag}music" name="QA music {tag}" start="0s" duration="70s" hasAudio="1" audioSources="1" audioChannels="2" audioRate="48000"><media-rep kind="original-media" src="{url(f"{root}/media/qa-music.wav")}" /></asset>')
+    body.append(f'    <project name="{name}">')
+    body.append(f'      <sequence format="{seq}" duration="{t(total)}" tcStart="{t(start_frames)}" tcFormat="{tc}">')
+    body.append('        <spine>')
+    position = start_frames
+    for number, (clip, channels, frames, extra) in enumerate(clips):
+        frames = round(frames * scale)
+        inner = extra
+        if number == 0:
+            inner += f'<asset-clip ref="a{tag}music" lane="-1" offset="0s" start="0s" duration="{t(total - 4)}" name="QA music {tag}"/>'
+        body.append(f'          <asset-clip ref="a{tag}{clip}" offset="{t(position)}" start="0s" duration="{t(frames)}" name="QA {clip} {tag}">{inner}</asset-clip>')
+        position += frames
+    body += ['        </spine>', '      </sequence>', '    </project>']
+out += ['  </resources>', '  <event name="FCPAM QA">'] + body + ['  </event>', '</fcpxml>']
+print("\n".join(out))
