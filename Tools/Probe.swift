@@ -209,6 +209,8 @@ import AppKit
             let index = arguments.count > 3 ? (Int(arguments[3]) ?? 0) : 0
             guard index < matches.count else { lines.append("no such row (\(matches.count) matches)"); return }
             lines.append("set: \(outline.set("AXSelectedRows", [matches[index]] as CFArray))")
+            // With "focus", the sidebar also takes the keyboard, so File › Close Library names the selected library.
+            if arguments.contains("focus") { lines.append("focused: \(outline.set("AXFocused", kCFBooleanTrue))") }
             try? await Task.sleep(nanoseconds: 1_000_000_000)
             lines.append("now selected: \(((outline.attribute("AXSelectedRows") as? [AXUIElement]) ?? []).map(name))")
             return
@@ -248,6 +250,11 @@ import AppKit
             }
             switch mode {
             case "info":
+                info()
+            case "focus":
+                // Hands the keyboard to the timeline, as a click in it would, without selecting anything.
+                lines.append("focused: \(fcp.area.set("AXFocused", kCFBooleanTrue))")
+                try await Task.sleep(nanoseconds: 700_000_000)
                 info()
             case "items":
                 // Every clip and title in the timeline, optionally filtered by a substring.
