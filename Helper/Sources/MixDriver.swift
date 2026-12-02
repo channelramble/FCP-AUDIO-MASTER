@@ -34,7 +34,7 @@ final class MixDriver {
     private var gainThumbnail: AXUIElement?
     private var openedEffects = false
     private var openedInspector = false
-    private var earlierTab: AXUIElement?
+    private var earlierTab: String?
     private var startingScroll: CFTypeRef?
     var progress: (String) -> Void = { _ in }
     /// Every clip of the timeline, as read from it. Lining the view up with the timeline, and telling one clip
@@ -64,7 +64,7 @@ final class MixDriver {
     }
 
     /// Stops the run if the editor switched to another project.
-    private func checkProject() throws {
+    func checkProject() throws {
         try Task.checkCancellation()
         guard (try? FinalCut())?.projectName == project else {
             throw CaptionError("The open project changed, so the audio balance stopped. Changes made so far are kept.")
@@ -133,6 +133,7 @@ final class MixDriver {
     func zoom(toPointsPerFrame points: Double) async throws {
         var guardCount = 0
         while pointsPerFrame < points, guardCount < 8 {
+            try checkProject()
             let before = timelineWidth
             try await fcp.choose(["View", "Zoom In"])
             try await pause(700)
@@ -151,29 +152,37 @@ final class MixDriver {
 
     private func putBack(_ selection: [AXUIElement]) async {
         // If the editor moved to another project, this view is not ours to change.
-        guard (try? FinalCut())?.projectName == project else { return }
-        // The inspector's tabs only exist while a clip is selected, so put the tab back before the selection goes.
-        if let earlierTab, (earlierTab.attribute("AXValue") as? NSNumber)?.boolValue == false {
-            _ = earlierTab.press()
-            try? await Task.sleep(nanoseconds: 300_000_000)
-        }
-        earlierTab = nil
-        for _ in 0..<max(zoomSteps, 0) {
+        func stillOurs() -> Bool { (try? FinalCut())?.projectName == project }
+        guard stillOurs() else { return }
+        for _ in 0..<max(zoomSteps, 0) where stillOurs() {
             try? await fcp.choose(["View", "Zoom Out"])
             try? await Task.sleep(nanoseconds: 400_000_000)
         }
         zoomSteps = 0
+        guard stillOurs() else { return }
         if let startingScroll { _ = bar.set("AXValue", startingScroll) }
         if openedEffects, fcp.isChecked(["Window", "Show in Workspace", "Effects"]) {
             try? await fcp.choose(["Window", "Show in Workspace", "Effects"])
             openedEffects = false
         }
+        try? await Task.sleep(nanoseconds: 300_000_000)
+        let reselected = !selection.isEmpty && fcp.select(selection)
+        if !reselected { _ = fcp.select([]) }
+        // The inspector's tabs only exist while a clip is selected, and Final Cut builds them anew for each selection.
+        // So the tab that was showing is found again by its name, once the selection is back.
+        if reselected, let earlierTab {
+            try? await Task.sleep(nanoseconds: 400_000_000)
+            let quick = FinalCut.panelsToSkip.union(["AXScrollArea"])
+            if let tab = search(fcp.window, skipping: quick, depth: 18, { $0.role == "AXCheckBox" && $0.string("AXDescription") == earlierTab }),
+               (tab.attribute("AXValue") as? NSNumber)?.boolValue == false {
+                _ = tab.press()
+            }
+        }
+        earlierTab = nil
         if openedInspector, let toggle = inspectorToggle(), (toggle.attribute("AXValue") as? NSNumber)?.boolValue == true {
             _ = toggle.press()
             openedInspector = false
         }
-        try? await Task.sleep(nanoseconds: 300_000_000)
-        if selection.isEmpty || !fcp.select(selection) { _ = fcp.select([]) }
     }
 
     private func scroll(to fraction: Double) async throws {
@@ -225,24 +234,40 @@ final class MixDriver {
     /// frame from where its timing says, and a clip under another can be drawn from where it becomes visible.
     /// A pairing that is not one-to-one is dropped, so the wrong clip is never changed.
     private func pair(_ targets: [ClipTarget], with drawn: [Drawn]) -> [(target: ClipTarget, element: AXUIElement)] {
+        let wanted = Dictionary(targets.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        // Every clip of the timeline that shares a name with a target takes part, not only the targets. A drawn clip
+        // that a neighbour has just as good a claim to is then seen to be contested, and nobody gets it.
+        let names = Set(targets.map(\.name))
+        var contenders = known.filter { names.contains($0.name) }
+        let listed = Set(contenders.map(\.id))
+        contenders += targets.filter { !listed.contains($0.id) }
+        let chosen = Self.pairing(contenders.map { ($0.id, $0.name, $0.start, $0.frames) }, drawn: drawn.map { ($0.name, $0.start, $0.end) })
+        return chosen.compactMap { id, index in wanted[id].map { ($0, drawn[index].element) } }
+    }
+
+    /// Which drawn clip each timeline clip is. A clip drawn exactly on its start is that clip, and no other clip may
+    /// take it. A clip not found that way is looked for one frame off its start, then by its end, among the drawn
+    /// clips nobody owns. A drawn clip that more than one timeline clip could be goes to none of them.
+    nonisolated static func pairing(_ clips: [(id: String, name: String, start: Int, frames: Int)], drawn: [(name: String, start: Int, end: Int)]) -> [String: Int] {
         let byName = Dictionary(grouping: drawn.indices, by: { drawn[$0].name })
-        // Where every other clip of the timeline starts. A drawn clip that sits exactly on one of those is that clip.
-        var others = [String: [Int: String]]()
-        for clip in known { others[clip.name, default: [:]][clip.start] = clip.id }
-        func mayStandIn(_ index: Int, for target: ClipTarget) -> Bool {
-            guard let owner = others[target.name]?[drawn[index].start] else { return true }
-            return owner == target.id
+        var owners = [Int: [String]]()
+        var unplaced = [(id: String, name: String, start: Int, frames: Int)]()
+        for clip in clips {
+            let exact = (byName[clip.name] ?? []).filter { drawn[$0].start == clip.start }
+            if exact.count == 1 { owners[exact[0], default: []].append(clip.id) } else { unplaced.append(clip) }
         }
-        var claims = [Int: [ClipTarget]]()
-        for target in targets {
-            let candidates = byName[target.name] ?? []
-            let exact = candidates.filter { drawn[$0].start == target.start }
-            let near = candidates.filter { abs(drawn[$0].start - target.start) <= 1 && mayStandIn($0, for: target) }
-            let byEnd = candidates.filter { abs(drawn[$0].end - (target.start + target.frames)) <= 1 && mayStandIn($0, for: target) }
-            let chosen = exact.count == 1 ? exact : near.count == 1 ? near : byEnd.count == 1 ? byEnd : []
-            if let index = chosen.first { claims[index, default: []].append(target) }
+        var claims = [Int: [String]]()
+        for clip in unplaced {
+            let free = (byName[clip.name] ?? []).filter { owners[$0] == nil }
+            let near = free.filter { abs(drawn[$0].start - clip.start) <= 1 }
+            let byEnd = free.filter { abs(drawn[$0].end - (clip.start + clip.frames)) <= 1 }
+            let chosen = near.count == 1 ? near : byEnd.count == 1 ? byEnd : []
+            if let index = chosen.first { claims[index, default: []].append(clip.id) }
         }
-        return claims.compactMap { index, owners in owners.count == 1 ? (owners[0], drawn[index].element) : nil }
+        var result = [String: Int]()
+        for (index, ids) in owners where ids.count == 1 { result[ids[0]] = index }
+        for (index, ids) in claims where ids.count == 1 { result[ids[0]] = index }
+        return result
     }
 
     /// Works out the timecode the project starts at, by lining up drawn clips with the clips read from the timeline.
@@ -251,6 +276,7 @@ final class MixDriver {
         let ordered = targets.sorted { $0.start < $1.start }
         var views = [[Drawn]]()
         for sample in [ordered[ordered.count / 2], ordered[ordered.count / 4], ordered[0]] {
+            try checkProject()
             try await show(frame: sample.start)
             views.append(drawn(named: Set(reference(targets).map(\.name))))
         }
@@ -391,7 +417,7 @@ final class MixDriver {
                 if earlierTab == nil {
                     earlierTab = tab.element("AXParent")?.children.first {
                         $0.role == "AXCheckBox" && $0.string("AXDescription").hasSuffix("Inspector") && ($0.attribute("AXValue") as? NSNumber)?.boolValue == true
-                    }
+                    }?.string("AXDescription")
                 }
                 _ = tab.press()
                 try await pause(600)

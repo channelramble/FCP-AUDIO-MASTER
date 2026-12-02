@@ -9,9 +9,14 @@ struct CaptionWorkflow {
     /// Caption a clip even when it already has captions. Used when testing.
     var again = false
     var language = UserDefaults.standard.string(forKey: "language") ?? "en-US"
+    /// When set, the helper refuses to caption in any project but this one. Used when testing.
+    var onlyProject: String?
 
     func run() async throws -> String {
         let fcp = try FinalCut()
+        if let onlyProject, fcp.projectName != onlyProject {
+            throw CaptionError("Final Cut is showing “\(fcp.projectName)”, not “\(onlyProject)”. Nothing was changed.")
+        }
         let selection = fcp.selected
         guard selection.count == 1, let element = selection.first else {
             throw CaptionError(selection.isEmpty ? "Click a speaking clip in the timeline, then press ⇧⌘J."
@@ -91,21 +96,26 @@ struct CaptionWorkflow {
         }
         guard try await goToClipStart() else { throw CaptionError("Could not move the playhead to the start of “\(item.name)”.") }
 
+        // Final Cut only lists the captions it is drawing, and moving the playhead may have scrolled others into view.
+        // So the captions already there are listed now, at the last moment, or an older one would be taken for a new one.
+        let existing = fcp.captions()
         pasteboard.clearContents()
         pasteboard.setData(data, forType: type)
         try await fcp.choose(["Edit", "Paste"])
 
-        // Find the titles Final Cut added by comparing the timeline with what was there before.
+        // Find the titles Final Cut added: ones that were not there a moment ago and carry the words just pasted.
+        // Only those may ever be removed again.
         func key(_ title: TimelineItem) -> String { "\(title.label)|\(title.start)|\(title.end)" }
         var known = [String: Int]()
         for title in existing { known[key(title), default: 0] += 1 }
+        let pasted = Set(titles.map { "\($0.text) - SF Outline" })
         var added = [TimelineItem]()
         for _ in 0..<12 {
             try await Task.sleep(nanoseconds: 150_000_000)
             var remaining = known
             added = fcp.captions().filter { title in
                 if let count = remaining[key(title)], count > 0 { remaining[key(title)] = count - 1; return false }
-                return true
+                return pasted.contains(title.name)
             }
             if added.count >= titles.count { break }
         }

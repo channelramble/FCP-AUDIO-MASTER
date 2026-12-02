@@ -116,6 +116,21 @@ import Foundation
         decision = MixPlanner.decide(voiceOver, levels: talking, seconds: 12, targets: targets)
         expect(decision.kind == .speech && decision.change == 7, "narration is raised to the speech level: \(decision.kind) \(decision.change)")
 
+        // A piece of a voice-over with no talking in it, a breath or room tone, is never raised.
+        var breath = clip(audioOnly: true)
+        breath.narration = true
+        decision = MixPlanner.decide(breath, levels: levels(peak: -40, trimmed: -44, loud: -52, floor: -56), seconds: 3, targets: targets)
+        expect(decision.kind == .speech && decision.change == 0 && decision.shortfall == 0, "a silent piece of narration is not raised: \(decision.change) short \(decision.shortfall)")
+
+        // Pieces of one track are matched on volume and Gain effect together.
+        var withGain = clip(volume: -10, audioOnly: true, gain: 6), plain = clip(volume: -10, audioOnly: true)
+        withGain.media = MediaReference(relativePath: "Original Media/gained.mp3", fileSize: 7000)
+        plain.media = withGain.media
+        withGain.frames = 3000
+        plain.frames = 300
+        let gained = MixPlanner.decideAll([withGain, plain], levels: [withGain.id: musicLevels, plain.id: musicLevels], frameSeconds: 1.0 / 30, targets: targets)
+        expect(gained[0].levelAfter == gained[1].levelAfter, "a piece without the Gain effect ends at the same level: \(String(describing: gained[0].levelAfter)) \(String(describing: gained[1].levelAfter))")
+
         // Muted, keyframed and speed-changed clips are not touched.
         decision = MixPlanner.decide(clip(volume: -96), levels: levels(peak: -6, trimmed: -8, loud: -20, floor: -45), seconds: 5, targets: targets)
         expect(decision.kind == .muted && decision.change == 0, "muted")
@@ -200,6 +215,8 @@ import Foundation
         let written = MixReport.text(project: "Test", timeline: timeline, decisions: [lopsided], gains: [:], offline: [], notes: [], targets: targets)
         expect(written.contains("sound on one side only") && written.contains("left only"), "report lists one-sided clips")
         expect(MixReport.table([lopsided]).contains("left only"), "table lists one-sided clips")
+        expect(written.contains("1 clip has sound on one side only") && written.contains("Speech: 1 clip. "), "one clip is written in the singular")
+        expect(MixReport.count(1, "clip") == "1 clip" && MixReport.count(0, "clip") == "0 clips" && MixReport.count(2, "clip") == "2 clips", "counting nouns")
 
         // Lining the view up with the timeline. Three pieces of one clip in view, and only the middle one to change:
         // against the whole timeline the true offset wins, where voting against the one target was a three-way tie.
@@ -212,6 +229,24 @@ import Foundation
         expect(MixDriver.offset(drawn: [("Loop", 5100), ("Loop", 5200)], clips: even) == nil, "ambiguous spacing is refused")
         expect(MixDriver.offset(drawn: [("Solo", 86_400)], clips: [("Solo", 0)]) == 86_400, "a single clip is enough when it is all there is")
         expect(MixDriver.offset(drawn: [], clips: whole) == nil, "nothing in view gives no offset")
+
+        // Telling a clip from its look-alike neighbours. Every clip of the name takes part, so a contested drawn clip goes to nobody.
+        let timelineClips: [(id: String, name: String, start: Int, frames: Int)] = [("a", "Talk", 300, 89), ("b", "Talk", 389, 1), ("c", "Talk", 390, 120)]
+        // The one-frame clip is not drawn. Its neighbour is, exactly on its own start, one frame from the missing clip.
+        var found = MixDriver.pairing(timelineClips, drawn: [("Talk", 300, 389), ("Talk", 390, 510)])
+        expect(found["a"] == 0 && found["c"] == 1 && found["b"] == nil, "an undrawn clip does not take its neighbour: \(found)")
+        // A drawn clip one frame from two timeline clips could be either, so nobody gets it.
+        found = MixDriver.pairing([("b", "Talk", 100, 50), ("c", "Talk", 102, 50)], drawn: [("Talk", 101, 300)])
+        expect(found.isEmpty, "a drawn clip two clips could be goes to neither: \(found)")
+        // Only the clip to change is listed, with its neighbour unknown: this is how the wrong clip used to be picked.
+        found = MixDriver.pairing([("b", "Talk", 389, 1)], drawn: [("Talk", 300, 389), ("Talk", 390, 510)])
+        expect(found["b"] != nil, "without the whole timeline, the neighbour would be taken")
+        // A sound file drawn one frame late is still found, when nothing else could be it.
+        found = MixDriver.pairing([("m", "Song", 100, 900)], drawn: [("Song", 101, 1001)])
+        expect(found["m"] == 0, "a clip drawn one frame off is found: \(found)")
+        // Two clips of one name at one start: neither is taken for the other.
+        found = MixDriver.pairing([("x", "Dup", 0, 50), ("y", "Dup", 0, 80)], drawn: [("Dup", 0, 50), ("Dup", 0, 80)])
+        expect(found["x"] == 0 && found["y"] == 1, "same start, different ends: \(found)")
 
         // Undo records: one per project, and the single record of earlier versions is still honoured.
         let records = FileManager.default.temporaryDirectory.appendingPathComponent("fcp-audio-master-undo-\(UUID().uuidString)", isDirectory: true)

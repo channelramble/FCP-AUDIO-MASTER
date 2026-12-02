@@ -29,7 +29,7 @@ Ideas for improving the balancing, in rough order of value:
 - Find out how Final Cut plays a one-channel file in a stereo project: at full level on both sides, or 3 dB down. The meter assumes 3 dB down (a mono file reads at its own level, two matching channels read 3 dB above one). Exporting the scratch project and measuring "QA mono" against "QA dual" would settle it. If Final Cut plays mono at full level, mono files should read 3 dB higher.
 - Let music come up in stretches with no speech. The user has twice said music was too loud, so ask before doing this.
 - Languages other than English have not been tested (the Gain step uses speech recognition).
-- Open points from the review: captions are refused on a connected clip that sits above an already captioned one (the check goes by time span alone), and the caption check cannot see titles outside the view at all.
+- Open points from the two reviews: captions are refused on a connected clip that sits above an already captioned one (the check goes by time span alone); a read of a clip's audio cannot be cancelled, so a stopped run waits for the reads in flight; and a file with one track of more than two channels is mixed down by the system with unknown weights.
 
 ## How it works
 
@@ -38,9 +38,12 @@ Ideas for improving the balancing, in rough order of value:
 - `ClipArchive`, `Speech`, `Captions`, `TitleArchive`, `Workflow`: captions. Final Cut's clipboard format (`com.apple.flexo.proFFPasteboardUTI`) is a keyed archive. The helper reads the selected clip from it and writes titles back in the same format.
 - `MixTimeline` reads the whole timeline from one Select All + Copy. `MixLevels` measures each clip's stretch of its media file. `MixPlan` decides a change per clip. `MixDriver` applies it through Final Cut's menus and inspector. `MixWorkflow` runs and undoes. `MixReport` writes the report.
 - `MixUndo` keeps one undo record per project. Before 2.3.0 there was a single record, and balancing a second project destroyed the first project's undo.
-- The driver knows every clip of the timeline (`MixDriver.known`), not just the ones to change. Two things depend on it. Lining the view up with the timeline (`offset`) lets every drawn clip vote and refuses a tie: voting against one or two targets could tie between look-alike clips and pick a neighbour, which then got the change. And the one-frame and by-end fallbacks in `pair` may not claim a drawn clip that sits exactly where another known clip starts.
+- The driver knows every clip of the timeline (`MixDriver.known`), not just the ones to change. Two things depend on it. Lining the view up with the timeline (`offset`) lets every drawn clip vote and refuses a tie: voting against one or two targets could tie between look-alike clips and pick a neighbour, which then got the change. And `pairing` matches every clip that shares a name with a target: a clip drawn exactly on its start is that clip and no other may take it, and a drawn clip that two clips could be goes to neither.
+- A clip found off its goal in a later round goes into the undo record before it is touched, even if the plan never meant to change it.
+- The project is checked again before the snapshot, in every zoom step and in clean-up, because measuring and listening can take minutes.
 - Clean-up after a run (`restoreView`) runs in a task of its own. A stopped run is a cancelled task, and in a cancelled task every menu command fails at once, so the timeline stayed zoomed in. It also checks the project is still the open one, closes the inspector if the run opened it, and selects what was selected before.
 - A clip whose Loudness could not be switched off is left alone. Its level was measured without Loudness, so raising it would overshoot.
+- Undo works in the same three stages as a run: a sweep, then clip by clip at 2 points per frame, then at 4, re-reading the timeline after each.
 - Undo re-reads the timeline when it has finished. Clips that are not back stay in the record, and the message names them, so a second Undo retries them. Before 2.4.0 it deleted the record and reported success without checking.
 - The message at the end of a run counts the clips that run changed. Before 2.4.0 it counted the whole undo record, so a second run that changed 16 clips said "Balanced 649 clips".
 - `BinaryPlist`, `KeyedArchive`: read and write keyed archives without the archived classes.
@@ -63,7 +66,9 @@ What counts as music (`MixPlanner`):
 
 - A sound file with no picture is music when it is 8 seconds or longer, has the Music role, or is cut from a file that plays as music elsewhere in the timeline. Otherwise it is a sound effect and is left alone.
 - Pieces of one music file all get the volume worked out for the longest piece (`decideAll`). Measured one by one, a quiet ending was raised and the body lowered, with a jump at the cut. In the user's project the four pieces of one track sat at −26, −28, −31 and −32.
-- When any piece of a sound file is narration, every piece of that file is.
+- When any piece of a sound file is narration, every piece of that file is. A piece with no talking in it (a breath, room tone) is still never raised.
+- Pieces of one track are matched on volume plus Gain effect, not on volume alone.
+- A file with several audio tracks is mixed with each track turned down by the number of tracks. Two tracks with the same voice read 6 dB high otherwise.
 - The role cannot tell a voice-over from music: Final Cut gave the Dialogue role to 19 of the 31 music clips in the user's project.
 - So a sound file whose level rises and falls like talking (louder moments 18 dB or more above the quiet ones) is checked with speech recognition. At 1.2 words a second or more, with mean confidence 0.6 or more, it is narration and is balanced as speech. Measured: a synthetic voice-over gives 2.7 words a second at 0.96. All 29 music files in the user's library give 0 words, and none of their clips reaches 18 dB (the most is 15).
 
@@ -80,10 +85,13 @@ What counts as music (`MixPlanner`):
 - Final Cut's window must be on the active desktop. Behind other windows is fine. On another Space, accessibility reports no windows.
 - An undo record is found by project name alone. Two projects with the same name in different libraries share one. Nothing in the copied timeline was found to tell them apart.
 - A sub-half-second clip of steady noise is treated as speech and may be raised (`count < 10` in `soundsLikeSpeech`). Left that way on purpose: the user's edit is full of very short speech clips that should match their neighbours.
+- `LevelMeter.levels` must not run more than a few dozen at once: the system hands out 64 dispatch threads, and with all of them waiting on the decoder nothing moves again. The balancer runs eight.
 - A project opens without the mouse: File → Open Library, select the event row in the sidebar outline, set the browser's selected children to the project, then Clip → Open Clip. In the probe: `sidebar <event>`, `browseritem <project> select`, `menu Clip "Open Clip"`. `nav back` returns to the timeline that was open before.
 - The copied timeline does not say what timecode the project starts at. That only comes from the timecodes of drawn clips (`MixDriver.calibrate`, or `peekOrigin` without scrolling).
 - An FCPXML with `<import-options><option key="library location" value="file:///…/Name.fcpbundle"/>` imports into that library, creating it, with no dialog: `open -g -a "Final Cut Pro" file.fcpxml`. A project's `tcStart` and the `offset` of its spine clips are both in timeline time, so a project starting at one hour has its first clip at one hour.
 - File → Close Library names the library of the open timeline, not the row selected in the sidebar, at least while Final Cut is in the background. Only ever choose it by its full title, such as `Close Library “Scratch”`, so it cannot close the user's library. The probe's `menu` mode matches the exact title. When it does not match, leave the scratch library open and tell the user.
+- File → Share is disabled while Final Cut is in the background, so a project cannot be exported without bringing Final Cut to the front.
+- Titles attached to a clip that is partly in view give their timecodes even when they lie past the edge of the view. Tried with a six-second clip 8,500 points wide in a 5,040-point view: all four new captions could be read.
 - The timecode display under the viewer is not redrawn while Final Cut is in the background. It can show another project's time and format. Do not judge the playhead by it then.
 - If the XML is invalid, Final Cut shows a modal "Import XML" alert that blocks the app until dismissed. The probe's `dialog` mode lists alerts and `dialog OK` presses a button. `adjust-loudness` is not allowed directly inside `asset-clip`.
 
@@ -91,6 +99,8 @@ What counts as music (`MixPlanner`):
 
 - **Never run a command that changes a timeline without checking the open project in the same step.** The user shares Final Cut and switches projects without warning. Use `--only-project "<name>"` on the helper and the `guardmenu` mode of `Tools/Probe.swift`. A test once started a balance on the user's original project because the check happened in an earlier step.
 - Never chain a modifying step and an Undo in one unattended script.
+- When the user is at the Mac but has said to go ahead, `~/fcpam-probe/notfront.sh <command>` refuses while Final Cut is the front app, so nothing typed can land in its timeline.
+- `--only-project` guards captions too (`--caption`, `--rehearse`), and refuses to run when no name follows it.
 - Use a scratch library for anything that modifies. Rehearse on real projects with `--balance-plan <dir>` or `--rehearse <dir>`, which change nothing.
 - `Tools/qa/make-media.sh` and `Tools/qa/make-fcpxml.py` build the scratch library: two projects (29.97 drop-frame and 23.976, both starting at 01:00:00:00) with a voice in every channel layout, a quiet, loud and uneven clip, noise and music. A full run on one takes about 30 seconds.
 - To work on the meter or the planner, do not touch Final Cut at all. Save a timeline once (`--balance-plan <dir>` writes `timeline.archive`, or the probe's `copyall`), then run `Tools/Plan.swift` on it as often as needed. It writes the report and a table of every clip's measurements.
@@ -123,15 +133,9 @@ swiftc -parse-as-library Helper/Sources/{Accessibility,BinaryPlist,KeyedArchive,
 
 ## Where things stand
 
-- **Installed on the user's MacBook and released: 2.3.0.**
-- **In the repository: 2.4.0, not yet run against Final Cut and not released.** It was written while the user was at the MacBook, so nothing could be tried live. Before releasing it: build, run a full balance, a stopped run and an Undo on the scratch projects, and caption the out-of-phase clip. `Tools/qa/make-fcpxml.py … QB` writes the projects with the new voice-over and music-piece clips. The media and `qb.fcpxml` are already in `/private/tmp/fcpam-qa` on the MacBook but not imported.
-- What 2.4.0 changes, all with unit tests and checked offline against the saved 934-clip timeline with `Tools/Plan.swift`:
-  - measuring: native sample rate, measured while reading, off Swift's task threads (see "How levels are measured");
-  - safety: the driver knows the whole timeline, clean-up survives a stopped run, Undo checks its own work, a failed undo-record save stops the run;
-  - planning: narration, pieces of one music track, clips whose Loudness stayed on;
-  - captions: out-of-phase stereo is heard, titles out of view no longer make a good paste look misplaced, `--rehearse` makes its folder;
-  - `--only-project` with no name refuses to run.
-- An independent review on 2026-12-01 found most of these. Its remaining open points are listed under "Next".
-- The user's real project has not been re-balanced since 2.1.0. Planned offline with 2.4.0, a new run would raise 71 speech clips by 2 to 3 dB (false peaks held them back), lower 17 by 1 to 2 dB (real peaks above −1 that the old meter could not see), bring the pieces of two music tracks to one volume, and lower one track by 2 dB. That is the user's call: tell them, do not run it for them.
+- **2.4.0 is released and installed on the user's MacBook.** It is a reliability release: see the release notes on GitHub for the list. Two independent reviews fed it, and every finding they made is either fixed or listed under "Next".
+- Tested live with 2.4.0 on the scratch projects (29.97 drop-frame and 23.976, starting at 01:00:00:00, with a voice-over sound file and a cut music track): a full run, a second pass that wants nothing, a second run with a single clip to change beside a clip of the same name, Undo, a run stopped from the Services menu and undone, captions on an out-of-phase clip and on a clip wider than the view, and the `--only-project` guards.
+- Not tested live: the path where Loudness cannot be switched off (no clip with Loudness on could be set up from the probe), and anything on a Mac with eight cores (the freeze was reproduced and fixed with a test program on a 10-core Mac).
+- The user's real project has not been re-balanced since 2.1.0. Planned offline with 2.4.0 from a copy of its timeline saved on 2026-12-01, a new run would raise 71 speech clips by 2 to 3 dB (false peaks held them back), lower 17 by 1 to 2 dB (real peaks above −1 that the old meter could not see), bring the pieces of two music tracks to one volume, and lower one track by 2 dB. That is the user's call: tell them, do not run it for them.
 - The scratch library "FCPAM QA" is still open in Final Cut's sidebar, because Close Library could not be chosen safely.
 - Both test suites pass.

@@ -18,6 +18,9 @@ enum MixReport {
         return String(format: dropFrame ? "%02d:%02d:%02d;%02d" : "%02d:%02d:%02d:%02d", seconds / 3600, seconds / 60 % 60, seconds % 60, count % rate)
     }
 
+    /// A number with its noun: "1 clip", "3 clips".
+    static func count(_ number: Int, _ noun: String) -> String { "\(number) \(noun)\(number == 1 ? "" : "s")" }
+
     /// One line per clip with what was measured and what was decided, tab-separated. For checking the balancer's work.
     static func table(_ decisions: [MixDecision]) -> String {
         func number(_ value: Double?) -> String { value.map { String(format: "%.1f", $0) } ?? "" }
@@ -52,18 +55,19 @@ enum MixReport {
         let level = speech.compactMap(\.levelAfter)
         let onTarget = level.filter { abs($0 - targets.speech) <= 3 }.count
         lines.append("WHAT CHANGED")
-        lines.append("Speech: \(speech.count) clips. \(raised) raised, \(lowered) lowered. \(onTarget) are within 3 dB of the same level.")
-        let leaned = music.filter { !$0.note.isEmpty }.count
-        lines.append("Music: \(music.count) clips, \(music.filter { $0.change != 0 }.count) changed, set about \(Int((targets.speech - targets.music).rounded())) dB under the speech\(leaned > 0 ? ", with \(leaned) adjusted for how much they sit in the voice range" : "").")
+        lines.append("Speech: \(count(speech.count, "clip")). \(raised) raised, \(lowered) lowered. \(onTarget) \(onTarget == 1 ? "is" : "are") within 3 dB of the same level.")
+        let leaned = music.filter { $0.note.contains("voice range") }.count
+        let matched = music.filter { $0.note.contains("match the rest") }.count
+        lines.append("Music: \(count(music.count, "clip")), \(music.filter { $0.change != 0 }.count) changed, set about \(Int((targets.speech - targets.music).rounded())) dB under the speech\(leaned > 0 ? ", with \(leaned) adjusted for how much \(leaned == 1 ? "it sits" : "they sit") in the voice range" : "")\(matched > 0 ? ", and \(count(matched, "piece")) set to match the rest of \(matched == 1 ? "its track" : "their tracks")" : "").")
         let narration = speech.filter(\.clip.narration)
         if !narration.isEmpty {
-            lines.append("Narration: \(narration.count) sound files are someone talking, so they were balanced as speech, not as music: " + narration.prefix(6).map { "\($0.clip.name) at \(time($0.clip.start))" }.joined(separator: ", ") + ".")
+            lines.append("Narration: \(count(narration.count, "sound file")) \(narration.count == 1 ? "is" : "are") someone talking, balanced as speech, not as music: " + narration.prefix(6).map { "\($0.clip.name) at \(time($0.clip.start))" }.joined(separator: ", ") + ".")
         }
         let ambience = decisions.filter { $0.kind == .ambience }
         lines.append("Clips without speech: \(ambience.count), \(ambience.filter { $0.change != 0 }.count) lowered, none raised.")
-        if !gains.isEmpty { lines.append("Extra gain: \(gains.count) quiet clips that were already at +12 dB got a Gain effect, because speech was recognized in them.") }
+        if !gains.isEmpty { lines.append("Extra gain: \(count(gains.count, "quiet clip")) already at +12 dB got a Gain effect, because speech was recognized there.") }
         let loud = decisions.filter(\.loudnessOff).count
-        if loud > 0 { lines.append("Loudness: switched off on \(loud) clips so they could be measured and matched to the rest.") }
+        if loud > 0 { lines.append("Loudness: switched off on \(count(loud, "clip")), to measure and match \(loud == 1 ? "it" : "them") to the rest.") }
         lines.append("")
 
         // What the balancer could not fix.
@@ -73,7 +77,7 @@ enum MixReport {
             return targets.speech - after > 3
         }
         if !short.isEmpty {
-            limits.append("\(short.count) speech clips are still more than 3 dB quiet (peaks, noise, or no clear words held them back):")
+            limits.append("\(count(short.count, "speech clip")) \(short.count == 1 ? "is" : "are") still more than 3 dB quiet (peaks, noise, or no clear words held \(short.count == 1 ? "it" : "them") back):")
             limits += short.sorted { ($0.levelAfter ?? 0) < ($1.levelAfter ?? 0) }.prefix(15).map {
                 "    \(time($0.clip.start))  \($0.clip.name)  \(String(format: "%.0f", targets.speech - ($0.levelAfter ?? 0))) dB under\($0.note.isEmpty ? "" : " (\($0.note))")"
             }
@@ -81,11 +85,11 @@ enum MixReport {
         let distorted = decisions.filter { ($0.kind == .speech || $0.kind == .ambience) && ($0.levels?.peak ?? -99) >= -0.2 }
         if !distorted.isEmpty {
             let total = distorted.reduce(0.0) { $0 + seconds($1.clip.frames) }
-            limits.append("\(distorted.count) clips (\(Int(total / 60)) min \(Int(total) % 60) s) hit full level in the recording itself. Lowering them does not remove that distortion.")
+            limits.append("\(count(distorted.count, "clip")) (\(Int(total / 60)) min \(Int(total) % 60) s) hit full level in the recording itself. Lowering \(distorted.count == 1 ? "it" : "them") does not remove that distortion.")
         }
         let uneven = speech.filter { ($0.levels?.spread ?? 0) >= 8 && seconds($0.clip.frames) >= 3 }
         if !uneven.isEmpty {
-            limits.append("\(uneven.count) clips have a quiet part and a loud part inside one clip. A range adjustment or a cut would even them out:")
+            limits.append("\(count(uneven.count, "clip")) \(uneven.count == 1 ? "has" : "have") a quiet part and a loud part. A range adjustment or a cut would even \(uneven.count == 1 ? "it" : "them") out:")
             limits += uneven.prefix(10).map { "    \(time($0.clip.start))  \($0.clip.name)  \(String(format: "%.0f", $0.levels?.spread ?? 0)) dB apart" }
         }
         let untouched = decisions.filter { !$0.note.isEmpty && $0.kind == .skipped }
@@ -96,11 +100,11 @@ enum MixReport {
         // Review of the edit.
         var review = [String]()
         let main = timeline.clips.filter { $0.row == .main }
-        if timeline.gaps > 0 { review.append("\(timeline.gaps) gap clips in the main storyline.") }
+        if timeline.gaps > 0 { review.append("\(count(timeline.gaps, "gap clip")) in the main storyline.") }
         let flashes = main.filter { $0.frames <= 10 }
-        if !flashes.isEmpty { review.append("\(flashes.count) clips of 10 frames or fewer: " + flashes.prefix(14).map { "\(time($0.start)) (\($0.frames)f)" }.joined(separator: ", ")) }
+        if !flashes.isEmpty { review.append("\(count(flashes.count, "clip")) of 10 frames or fewer: " + flashes.prefix(14).map { "\(time($0.start)) (\($0.frames)f)" }.joined(separator: ", ")) }
         let auditions = main.filter(\.audition)
-        if !auditions.isEmpty { review.append("\(auditions.count) auditions not finalized: " + auditions.map { time($0.start) }.joined(separator: ", ")) }
+        if !auditions.isEmpty { review.append("\(count(auditions.count, "audition")) not finalized: " + auditions.map { time($0.start) }.joined(separator: ", ")) }
         // The same stretch of a file used twice.
         var byFile = [String: [MixClip]]()
         let stills: Set<String> = ["png", "jpg", "jpeg", "webp", "heic", "tif", "tiff", "gif", "psd", "bmp"]
@@ -119,7 +123,7 @@ enum MixReport {
                 }
             }
         }
-        if !repeats.isEmpty { review.append("\(repeats.count) places reuse the same footage:"); review += repeats.sorted().prefix(15) }
+        if !repeats.isEmpty { review.append("\(count(repeats.count, "place")) \(repeats.count == 1 ? "reuses" : "reuse") the same footage:"); review += repeats.sorted().prefix(15) }
         let titles = timeline.titles.sorted { $0.start < $1.start }
         var collisions = [String]()
         for (index, first) in titles.enumerated() {
@@ -128,19 +132,19 @@ enum MixReport {
                 collisions.append("    \(time(second.start))  \(first.text.prefix(36)) / \(second.text.prefix(36))")
             }
         }
-        if !collisions.isEmpty { review.append("\(collisions.count) pairs of titles are on screen at the same time:"); review += collisions.prefix(12) }
+        if !collisions.isEmpty { review.append("\(collisions.count) \(collisions.count == 1 ? "pair of titles is" : "pairs of titles are") on screen at the same time:"); review += collisions.prefix(12) }
         let past = timeline.titles.filter { $0.start + $0.frames > timeline.totalFrames + 1 }
-        if !past.isEmpty { review.append("\(past.count) titles run past the end of the project.") }
+        if !past.isEmpty { review.append("\(count(past.count, "title")) \(past.count == 1 ? "runs" : "run") past the end of the project.") }
         // Stereo trouble a level change cannot fix.
         let heard = decisions.filter { $0.kind == .speech || $0.kind == .ambience || $0.kind == .music }
         let oneSided = heard.filter { $0.levels?.side != nil }.sorted { $0.clip.start < $1.clip.start }
         if !oneSided.isEmpty {
-            review.append("\(oneSided.count) clips have sound on one side only. Set their channels to Dual Mono in the Audio inspector to hear them on both sides:")
+            review.append("\(count(oneSided.count, "clip")) \(oneSided.count == 1 ? "has" : "have") sound on one side only. Set the channels to Dual Mono in the Audio inspector to hear \(oneSided.count == 1 ? "it" : "them") on both sides:")
             review += oneSided.prefix(12).map { "    \(time($0.clip.start))  \($0.clip.name)  \($0.levels?.side?.rawValue ?? "") only" }
         }
         let cancelling = heard.filter { $0.levels?.outOfPhase == true }.sorted { $0.clip.start < $1.clip.start }
         if !cancelling.isEmpty {
-            review.append("\(cancelling.count) clips have left and right out of phase. They nearly vanish on a phone speaker:")
+            review.append("\(count(cancelling.count, "clip")) \(cancelling.count == 1 ? "has" : "have") left and right out of phase, and nearly \(cancelling.count == 1 ? "vanishes" : "vanish") on a phone speaker:")
             review += cancelling.prefix(12).map { "    \(time($0.clip.start))  \($0.clip.name)" }
         }
         lines.append("REVIEW OF THE EDIT")

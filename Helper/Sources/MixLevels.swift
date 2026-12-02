@@ -219,12 +219,30 @@ enum LevelMeter {
             AVLinearPCMBitDepthKey: 16, AVLinearPCMIsFloatKey: false,
             AVLinearPCMIsBigEndianKey: false, AVLinearPCMIsNonInterleaved: false,
         ]
-        let output: AVAssetReaderOutput = stereo ? AVAssetReaderTrackOutput(track: tracks[0], outputSettings: settings)
-                                                 : AVAssetReaderAudioMixOutput(audioTracks: tracks, audioSettings: settings)
+        let output: AVAssetReaderOutput
+        if stereo {
+            output = AVAssetReaderTrackOutput(track: tracks[0], outputSettings: settings)
+        } else {
+            let mixed = AVAssetReaderAudioMixOutput(audioTracks: tracks, audioSettings: settings)
+            if tracks.count > 1 {
+                // Several tracks are added together. Two tracks carrying the same voice would read 6 dB high and clip,
+                // so each is turned down by the number of tracks first.
+                let mix = AVMutableAudioMix()
+                mix.inputParameters = tracks.map { track in
+                    let parameters = AVMutableAudioMixInputParameters(track: track)
+                    parameters.setVolume(1 / Float(tracks.count), at: .zero)
+                    return parameters
+                }
+                mixed.audioMix = mix
+            }
+            output = mixed
+        }
         guard reader.canAdd(output) else { return nil }
         reader.add(output)
         reader.timeRange = CMTimeRange(start: CMTime(seconds: max(0, start), preferredTimescale: 48_000),
                                        duration: CMTime(seconds: max(duration, 0.01), preferredTimescale: 48_000))
+        // Keep the number of reads going at once small: the caller runs eight. The system gives out 64 of these
+        // threads, and with all 64 waiting here nothing moves again.
         // Reading waits on the system's decoder. Swift runs tasks on one thread per processor core, and when every
         // one of those threads waits here the decoder never answers: the whole run stops. So wait on another thread.
         nonisolated(unsafe) let source = reader, samples = output

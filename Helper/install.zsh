@@ -79,7 +79,8 @@ done
 
 # A copy of this helper in the other Applications folder would also list every command twice.
 for other in "/Applications/$name" "$HOME/Applications/$name"; do
-  [[ "$other" != "$target" ]] && is_ours "$other" || continue
+  # The two folders can be one and the same, when one is a link to the other.
+  [[ "$other" != "$target" && ! "$other" -ef "$target" ]] && is_ours "$other" || continue
   stop_helper "$other" "$executable"
   "$lsregister" -u "$other" >/dev/null 2>&1 || true
   if /bin/rm -rf -- "$other" 2>/dev/null; then

@@ -160,6 +160,7 @@ final class CaptionService: NSObject, NSApplicationDelegate {
                 workflow.status = { [weak self] in self?.report($0, final: false) }
                 workflow.rehearsal = rehearsal
                 workflow.again = again
+                workflow.onlyProject = onlyProject
                 report(try await workflow.run(), final: true)
             } catch {
                 failed = true

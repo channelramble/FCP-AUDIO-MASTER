@@ -82,6 +82,8 @@ enum MixPlanner {
             if clip.narration { decision.note = "narration" }
             decision.loudnessOff = clip.loudness
             wanted = targets.speech - level
+            // A piece of a voice-over that holds no talking, such as a breath or room tone between sentences, is never raised.
+            if clip.narration && !levels.soundsLikeSpeech { wanted = min(0, wanted) }
             // A very short, very quiet clip is usually a stray word. Raising it mostly raises noise.
             if seconds < 1.5 && levels.loud < -28 && wanted > 0 {
                 decision.note = "short and very quiet, not raised"
@@ -127,9 +129,12 @@ enum MixPlanner {
         let pieces = Dictionary(grouping: decisions.indices.filter { decisions[$0].kind == .music && decisions[$0].clip.mediaKey != nil }, by: { decisions[$0].clip.mediaKey! })
         for (_, indices) in pieces where indices.count > 1 {
             guard let longest = indices.max(by: { decisions[$0].clip.frames < decisions[$1].clip.frames }) else { continue }
-            let volume = decisions[longest].volumeAfter
+            // What counts is volume and Gain effect together: a piece with a Gain effect of its own needs less volume.
+            let total = decisions[longest].volumeAfter + (decisions[longest].clip.gain ?? 0)
             for index in indices where index != longest {
-                let change = Int((volume - decisions[index].clip.volume).rounded())
+                let piece = decisions[index].clip
+                let reachable = min(12, max(-96, total - (piece.gain ?? 0)))
+                let change = Int((reachable - piece.volume).rounded())
                 if change != decisions[index].change || decisions[index].note != decisions[longest].note {
                     decisions[index].change = change
                     decisions[index].note = "set to match the rest of this track"
