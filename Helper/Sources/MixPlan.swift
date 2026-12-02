@@ -70,15 +70,16 @@ enum MixPlanner {
         let level = levels.loud + clip.volume + existing
         var wanted = 0.0
 
-        if clip.audioOnly || clip.role == "music" {
-            guard seconds >= shortestMusic || clip.role == "music" else { decision.kind = .effect; return decision }
+        if (clip.audioOnly && !clip.narration) || clip.role == "music" {
+            guard seconds >= shortestMusic || clip.role == "music" || clip.partOfMusic else { decision.kind = .effect; return decision }
             decision.kind = .music
             // The same overall level does not sound equally loud under talking: a track busy in the voice range gets in the way more.
             let lean = levels.presence.map { max(-3, min(1.5, targets.musicPresence - $0)) } ?? 0
             wanted = targets.music + lean - level
             if abs(lean) >= 1 { decision.note = lean < 0 ? "busy in the voice range, set \(Int((-lean).rounded())) dB lower" : "little in the voice range, set \(Int(lean.rounded())) dB higher" }
-        } else if levels.soundsLikeSpeech {
+        } else if levels.soundsLikeSpeech || clip.narration {
             decision.kind = .speech
+            if clip.narration { decision.note = "narration" }
             decision.loudnessOff = clip.loudness
             wanted = targets.speech - level
             // A very short, very quiet clip is usually a stray word. Raising it mostly raises noise.
@@ -107,6 +108,46 @@ enum MixPlanner {
             if clip.volume + Double(change) >= 11.5 && short > 1 { decision.shortfall = short }
         }
         return decision
+    }
+
+    /// Decides every clip of a timeline. A short piece cut from a sound file that plays as music elsewhere
+    /// in the timeline is music too, not a sound effect.
+    static func decideAll(_ clips: [MixClip], levels: [String: ClipLevels], frameSeconds: Double, targets: MixTargets) -> [MixDecision] {
+        func decide(_ clip: MixClip) -> MixDecision { self.decide(clip, levels: levels[clip.id], seconds: Double(clip.frames) * frameSeconds, targets: targets) }
+        var decisions = clips.map(decide)
+        let music = Set(decisions.filter { $0.kind == .music }.compactMap(\.clip.mediaKey))
+        for index in decisions.indices where decisions[index].kind == .effect {
+            guard let key = decisions[index].clip.mediaKey, music.contains(key) else { continue }
+            var clip = decisions[index].clip
+            clip.partOfMusic = true
+            decisions[index] = decide(clip)
+        }
+        // One track cut into pieces is still one track. Each piece measured alone would get its own volume: a quiet
+        // ending raised, a loud chorus lowered, and a jump at every cut. So the longest piece sets the volume for all.
+        let pieces = Dictionary(grouping: decisions.indices.filter { decisions[$0].kind == .music && decisions[$0].clip.mediaKey != nil }, by: { decisions[$0].clip.mediaKey! })
+        for (_, indices) in pieces where indices.count > 1 {
+            guard let longest = indices.max(by: { decisions[$0].clip.frames < decisions[$1].clip.frames }) else { continue }
+            let volume = decisions[longest].volumeAfter
+            for index in indices where index != longest {
+                let change = Int((volume - decisions[index].clip.volume).rounded())
+                if change != decisions[index].change || decisions[index].note != decisions[longest].note {
+                    decisions[index].change = change
+                    decisions[index].note = "set to match the rest of this track"
+                }
+            }
+        }
+        return decisions
+    }
+
+    /// A sound file with no picture is taken for music. One that rises and falls the way talking does is worth
+    /// checking with speech recognition first, because it may be a voice-over. A clip given the Music role is never checked.
+    static func mightBeNarration(_ clip: MixClip, levels: ClipLevels, seconds: Double) -> Bool {
+        clip.audioOnly && clip.role != "music" && seconds >= 3 && levels.loud > -48 && levels.loud - levels.floor >= 18
+    }
+
+    /// Whether speech recognition heard steady, confident talking: at least 1.2 words a second.
+    static func isNarration(words: Int, confidence: Double, seconds: Double) -> Bool {
+        seconds > 0 && Double(words) / seconds >= 1.2 && confidence >= 0.6
     }
 
     /// Extra gain, in decibels on top of any Gain effect already there, for a quiet clip whose volume is at Final Cut's limit.

@@ -77,6 +77,18 @@ for old in "/Applications/$old_name" "$HOME/Applications/$old_name"; do
   fi
 done
 
+# A copy of this helper in the other Applications folder would also list every command twice.
+for other in "/Applications/$name" "$HOME/Applications/$name"; do
+  [[ "$other" != "$target" ]] && is_ours "$other" || continue
+  stop_helper "$other" "$executable"
+  "$lsregister" -u "$other" >/dev/null 2>&1 || true
+  if /bin/rm -rf -- "$other" 2>/dev/null; then
+    print "Removed the second copy at $other."
+  else
+    print -u2 "Another copy is at $other and could not be removed. Move it to the Trash, or Services will list each command twice."
+  fi
+done
+
 "$lsregister" -f "$target"
 /System/Library/CoreServices/pbs -update
 /usr/bin/open -gj "$target"

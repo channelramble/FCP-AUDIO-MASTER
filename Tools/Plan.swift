@@ -22,7 +22,7 @@ import Foundation
             var offline = Set<String>()
             for clip in timeline.clips where clip.hasAudio {
                 guard let media = clip.media else { continue }
-                let key = (media.relativePath ?? "") + "|" + String(media.fileSize ?? 0)
+                let key = clip.mediaKey ?? clip.id
                 if urls[key] == nil { urls[key] = .some(media.url(editor: editor)) }
                 guard let url = urls[key] ?? nil else { offline.insert(clip.name); continue }
                 jobs.append((clip.id, url, clip.sourceStart, Double(clip.frames) * timeline.frameSeconds))
@@ -34,8 +34,7 @@ import Foundation
                     let job = jobs[next]
                     next += 1
                     group.addTask {
-                        guard let channels = await LevelMeter.channels(of: job.url, from: job.start, duration: job.duration) else { return (job.id, nil) }
-                        return (job.id, LevelMeter.measure(channels))
+                        return (job.id, await LevelMeter.levels(of: job.url, from: job.start, duration: job.duration))
                     }
                 }
                 for _ in 0..<min(8, jobs.count) { add() }
@@ -44,7 +43,8 @@ import Foundation
                     if next < jobs.count { add() }
                 }
             }
-            let decisions = timeline.clips.map { MixPlanner.decide($0, levels: levels[$0.id], seconds: Double($0.frames) * timeline.frameSeconds, targets: targets) }
+            // Narration is not detected here: that takes speech recognition, which only the helper has.
+            let decisions = MixPlanner.decideAll(timeline.clips, levels: levels, frameSeconds: timeline.frameSeconds, targets: targets)
             let folder = URL(fileURLWithPath: arguments[1], isDirectory: true)
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             let report = MixReport.text(project: URL(fileURLWithPath: arguments[0]).deletingPathExtension().lastPathComponent, timeline: MixTimeline.keepingOrder(timeline),

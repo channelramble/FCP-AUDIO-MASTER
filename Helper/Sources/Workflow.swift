@@ -39,7 +39,10 @@ struct CaptionWorkflow {
         guard let copied = pasteboard.data(forType: type) else {
             throw CaptionError("Final Cut did not copy the clip. Click it in the timeline and try again.")
         }
-        try rehearsal.map { try copied.write(to: $0.appendingPathComponent("clip.archive")) }
+        if let rehearsal {
+            try FileManager.default.createDirectory(at: rehearsal, withIntermediateDirectories: true)
+            try copied.write(to: rehearsal.appendingPathComponent("clip.archive"))
+        }
         let clip = try SourceClip(clipboard: copied)
 
         let words = try await Transcriber.words(in: try clip.media(editor: fcp.process.processIdentifier), from: clip.mediaStart, to: clip.mediaStart + clip.duration, language: language)
@@ -107,9 +110,13 @@ struct CaptionWorkflow {
             if added.count >= titles.count { break }
         }
         let rate = Int((1 / clip.format.frameDuration.seconds).rounded())
-        let sorted = added.sorted { TimelineItem.fields($0.start).lexicographicallyPrecedes(TimelineItem.fields($1.start)) }
-        var placed = added.count == titles.count && TimelineItem(item.element).start == item.start && sorted.allSatisfy { item.contains($0) }
-        if placed, let first = sorted.first, let offset = TimelineItem.frames(from: item.start, to: first.start, rate: rate) {
+        // Final Cut only gives timecodes for titles it is drawing. On a clip wider than the view, the titles out of
+        // sight cannot be checked, and that is not a reason to take the captions back. Only a title seen in the wrong place is.
+        let readable = added.filter { !$0.start.isEmpty && !$0.end.isEmpty }
+        let sorted = readable.sorted { TimelineItem.fields($0.start).lexicographicallyPrecedes(TimelineItem.fields($1.start)) }
+        var placed = !added.isEmpty && added.count <= titles.count && TimelineItem(item.element).start == item.start && sorted.allSatisfy { item.contains($0) }
+        if placed, added.count == titles.count, readable.count == added.count, let first = sorted.first,
+           let offset = TimelineItem.frames(from: item.start, to: first.start, rate: rate) {
             placed = offset == titles[0].startFrame
         }
         guard placed else {

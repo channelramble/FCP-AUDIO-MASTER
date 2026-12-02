@@ -33,7 +33,18 @@ struct MixUndoRecord: Codable {
     /// Versions before 2.3 kept one record, for whichever project was balanced last.
     private static func single(in folder: URL) -> URL { folder.appendingPathComponent("last-audio-balance.json") }
 
+    /// A file name for a project's record. Two different project names never share one: characters a file name cannot
+    /// hold are written as codes, and a short fingerprint of the whole name follows, which also keeps long names apart.
     static func file(for project: String, in folder: URL) -> URL {
+        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: " -_.()"))
+        let readable = String((project.addingPercentEncoding(withAllowedCharacters: allowed) ?? "project").prefix(80))
+        var fingerprint: UInt64 = 0xcbf29ce484222325
+        for byte in project.utf8 { fingerprint = (fingerprint ^ UInt64(byte)) &* 0x100000001b3 }
+        return folder.appendingPathComponent("undo \(readable) \(String(fingerprint, radix: 16)).json")
+    }
+
+    /// The file name version 2.3.0 used, which let two names differing only in a slash or colon share a record.
+    private static func earlierFile(for project: String, in folder: URL) -> URL {
         let name = String(project.map { "/:\\".contains($0) ? "-" : $0 })
         return folder.appendingPathComponent("undo \(name).json")
     }
@@ -46,19 +57,30 @@ struct MixUndoRecord: Codable {
 
     /// The record for a project, or nil when it has not been balanced.
     static func load(project: String, in folder: URL = MixUndoRecord.folder) -> MixUndoRecord? {
-        read(file(for: project, in: folder), project: project) ?? read(single(in: folder), project: project)
+        read(file(for: project, in: folder), project: project) ?? read(earlierFile(for: project, in: folder), project: project)
+            ?? read(single(in: folder), project: project)
     }
 
-    func save(in folder: URL = MixUndoRecord.folder) {
-        guard !entries.isEmpty, let data = try? JSONEncoder().encode(self) else { return }
-        guard (try? data.write(to: Self.file(for: project, in: folder), options: .atomic)) != nil else { return }
-        // The old single record is spent once this project has a record of its own.
-        if Self.read(Self.single(in: folder), project: project) != nil { try? FileManager.default.removeItem(at: Self.single(in: folder)) }
+    /// Writes the record. False when it could not be written. A record with nothing in it needs no file.
+    @discardableResult
+    func save(in folder: URL = MixUndoRecord.folder) -> Bool {
+        guard !entries.isEmpty else { return true }
+        guard let data = try? JSONEncoder().encode(self),
+              (try? data.write(to: Self.file(for: project, in: folder), options: .atomic)) != nil else { return false }
+        // Records from earlier versions are spent once this project has a record of its own.
+        Self.removeEarlier(project: project, in: folder)
+        return true
     }
 
     static func remove(project: String, in folder: URL = MixUndoRecord.folder) {
         try? FileManager.default.removeItem(at: file(for: project, in: folder))
-        if read(single(in: folder), project: project) != nil { try? FileManager.default.removeItem(at: single(in: folder)) }
+        removeEarlier(project: project, in: folder)
+    }
+
+    private static func removeEarlier(project: String, in folder: URL) {
+        for earlier in [earlierFile(for: project, in: folder), single(in: folder)] where read(earlier, project: project) != nil {
+            try? FileManager.default.removeItem(at: earlier)
+        }
     }
 
     /// Names of the projects that have a balance to undo.

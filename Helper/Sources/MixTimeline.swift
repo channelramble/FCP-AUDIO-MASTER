@@ -50,6 +50,15 @@ struct MixClip {
     var hasAudio = true
     var role: String?
     var audition = false
+    /// A short piece of a sound file that plays as music elsewhere in the timeline. It is music too.
+    var partOfMusic = false
+    /// A sound file that turned out to be someone talking: a voice-over. It is balanced as speech.
+    var narration = false
+    /// Identifies the media file, to find other clips cut from it.
+    var mediaKey: String? {
+        guard let media, media.relativePath != nil || media.fileSize != nil else { return nil }
+        return (media.relativePath ?? "") + "|" + String(media.fileSize ?? 0)
+    }
 }
 
 /// A title in the timeline.

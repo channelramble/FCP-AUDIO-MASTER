@@ -1,7 +1,7 @@
 import Foundation
 
 /// Checks for the audio balancer's parts that do not need Final Cut Pro.
-/// Run: swiftc -parse-as-library Helper/Sources/{Accessibility,BinaryPlist,KeyedArchive,ClipArchive,MediaLocator,TitleArchive,Captions,FinalCut,MixTimeline,MixLevels,MixPlan,MixDriver,MixReport,MixUndo,Clipboard}.swift tests/MixTests.swift -o /tmp/mix-tests && /tmp/mix-tests
+/// Run: swiftc -parse-as-library Helper/Sources/{Accessibility,BinaryPlist,KeyedArchive,ClipArchive,MediaLocator,TitleArchive,Captions,FinalCut,MixTimeline,MixLevels,MixPlan,MixDriver,MixReport,MixUndo,Speech,Clipboard}.swift tests/MixTests.swift -o /tmp/mix-tests && /tmp/mix-tests
 @main struct MixTests {
     static var failures = 0
 
@@ -77,6 +77,45 @@ import Foundation
         decision = MixPlanner.decide(clip(audioOnly: true), levels: levels(peak: -1, trimmed: -2, loud: -10, floor: -14), seconds: 0.4, targets: targets)
         expect(decision.kind == .effect && decision.change == 0, "sound effect: \(decision.kind)")
 
+        // A short piece cut from a sound file that plays as music elsewhere is music too. A short sound of its own stays an effect.
+        var song = clip(volume: -10, audioOnly: true), piece = clip(volume: -10, audioOnly: true), beep = clip(audioOnly: true)
+        song.media = MediaReference(relativePath: "Original Media/song.mp3", fileSize: 1000)
+        piece.media = song.media
+        beep.media = MediaReference(relativePath: "Original Media/beep.mp3", fileSize: 20)
+        piece.frames = 60
+        beep.frames = 12
+        let musicLevels = levels(peak: -1, trimmed: -2, loud: -10, floor: -14)
+        let all = MixPlanner.decideAll([song, piece, beep], levels: [song.id: musicLevels, piece.id: musicLevels, beep.id: musicLevels], frameSeconds: 1.0 / 30, targets: targets)
+        expect(all[0].kind == .music && all[1].kind == .music && all[1].change == all[0].change, "a short piece of a music track is music: \(all[1].kind) \(all[1].change)")
+        expect(all[2].kind == .effect && all[2].change == 0, "a short sound of its own is an effect: \(all[2].kind)")
+
+        // One track cut in pieces gets one volume: a quiet ending is not raised while the body is lowered.
+        var body = clip(volume: -10, audioOnly: true), ending = clip(volume: -10, audioOnly: true)
+        body.media = MediaReference(relativePath: "Original Media/track.mp3", fileSize: 5000)
+        ending.media = body.media
+        body.frames = 3000
+        ending.frames = 300
+        let track = MixPlanner.decideAll([ending, body], levels: [body.id: musicLevels, ending.id: levels(peak: -30, trimmed: -32, loud: -45, floor: -50)], frameSeconds: 1.0 / 30, targets: targets)
+        expect(track[1].change == -19 && track[0].change == -19, "pieces of one track share its volume: body \(track[1].change), ending \(track[0].change)")
+        expect(!track[0].note.isEmpty, "the matched piece says so")
+
+        // A sound file that is someone talking is balanced as speech, not pushed down to the music level.
+        var voiceOver = clip(audioOnly: true)
+        let talking = levels(peak: -10, trimmed: -12, loud: -22, floor: -55)
+        expect(MixPlanner.mightBeNarration(voiceOver, levels: talking, seconds: 12), "a sound file with pauses is checked for narration")
+        expect(!MixPlanner.mightBeNarration(voiceOver, levels: musicLevels, seconds: 60), "steady music is not checked")
+        var tagged = voiceOver
+        tagged.role = "music"
+        expect(!MixPlanner.mightBeNarration(tagged, levels: talking, seconds: 12), "a clip with the Music role is never checked")
+        expect(MixPlanner.isNarration(words: 30, confidence: 0.8, seconds: 12), "steady confident words are narration")
+        expect(!MixPlanner.isNarration(words: 5, confidence: 0.8, seconds: 12), "a few words in a song are not narration")
+        expect(!MixPlanner.isNarration(words: 30, confidence: 0.4, seconds: 12), "doubtful words are not narration")
+        decision = MixPlanner.decide(voiceOver, levels: talking, seconds: 12, targets: targets)
+        expect(decision.kind == .music && decision.change < -10, "unchecked, a sound file is music: \(decision.kind) \(decision.change)")
+        voiceOver.narration = true
+        decision = MixPlanner.decide(voiceOver, levels: talking, seconds: 12, targets: targets)
+        expect(decision.kind == .speech && decision.change == 7, "narration is raised to the speech level: \(decision.kind) \(decision.change)")
+
         // Muted, keyframed and speed-changed clips are not touched.
         decision = MixPlanner.decide(clip(volume: -96), levels: levels(peak: -6, trimmed: -8, loud: -20, floor: -45), seconds: 5, targets: targets)
         expect(decision.kind == .muted && decision.change == 0, "muted")
@@ -127,6 +166,19 @@ import Foundation
         } else { expect(false, "out-of-phase tone not measured") }
         expect(LevelMeter.measure([silence, silence])?.side == nil, "silence is not one-sided")
 
+        // Speech recognition hears one channel. Joining out-of-phase channels must not cancel the voice.
+        func interleaved(_ left: [Int16], _ right: [Int16]) -> Data {
+            var both = [Int16]()
+            for index in left.indices { both += [left[index], right[index]] }
+            return both.withUnsafeBytes { Data($0) }
+        }
+        func values(_ data: Data) -> [Int16] { data.withUnsafeBytes { Array($0.bindMemory(to: Int16.self)) } }
+        let wave: [Int16] = [1000, -2000, 3000, -4000, 500]
+        expect(values(Transcriber.joined(interleaved(wave, wave))) == wave, "matching channels join to the same sound")
+        expect(values(Transcriber.joined(interleaved(wave, wave.map { -$0 }))) == wave, "out-of-phase channels join without cancelling")
+        expect(values(Transcriber.joined(interleaved(wave, [0, 0, 0, 0, 0]))) == wave.map { $0 / 2 }, "one-sided sound survives joining")
+        expect(Transcriber.joined(Data()).isEmpty, "joining nothing gives nothing")
+
         // Frames to timecode, as Final Cut shows it, including hours, a project that starts at one hour, and drop-frame.
         expect(MixReport.timecode(frame: 98016, rate: 60) == "00:27:13:36", "60 fps timecode: \(MixReport.timecode(frame: 98016, rate: 60))")
         expect(MixReport.timecode(frame: 24 * 3725 + 5, rate: 24) == "01:02:05:05", "24 fps with hours: \(MixReport.timecode(frame: 24 * 3725 + 5, rate: 24))")
@@ -149,6 +201,18 @@ import Foundation
         expect(written.contains("sound on one side only") && written.contains("left only"), "report lists one-sided clips")
         expect(MixReport.table([lopsided]).contains("left only"), "table lists one-sided clips")
 
+        // Lining the view up with the timeline. Three pieces of one clip in view, and only the middle one to change:
+        // against the whole timeline the true offset wins, where voting against the one target was a three-way tie.
+        let whole: [(name: String, start: Int)] = [("Intro", 0), ("Talk", 300), ("Talk", 390), ("Talk", 510), ("Outro", 900)]
+        let inView: [(name: String, start: Int)] = [("Talk", 108_300), ("Talk", 108_390), ("Talk", 108_510)]
+        expect(MixDriver.offset(drawn: inView, clips: whole) == 108_000, "the whole timeline settles the offset: \(String(describing: MixDriver.offset(drawn: inView, clips: whole)))")
+        expect(MixDriver.offset(drawn: inView, clips: [("Talk", 390)]) == nil, "one target among look-alikes is a tie, and a tie is refused")
+        // Evenly spaced look-alikes with only some in view cannot be told apart: refuse, never guess.
+        let even: [(name: String, start: Int)] = [("Loop", 0), ("Loop", 100), ("Loop", 200), ("Loop", 300)]
+        expect(MixDriver.offset(drawn: [("Loop", 5100), ("Loop", 5200)], clips: even) == nil, "ambiguous spacing is refused")
+        expect(MixDriver.offset(drawn: [("Solo", 86_400)], clips: [("Solo", 0)]) == 86_400, "a single clip is enough when it is all there is")
+        expect(MixDriver.offset(drawn: [], clips: whole) == nil, "nothing in view gives no offset")
+
         // Undo records: one per project, and the single record of earlier versions is still honoured.
         let records = FileManager.default.temporaryDirectory.appendingPathComponent("fcp-audio-master-undo-\(UUID().uuidString)", isDirectory: true)
         try? FileManager.default.createDirectory(at: records, withIntermediateDirectories: true)
@@ -166,6 +230,17 @@ import Foundation
         expect(!FileManager.default.fileExists(atPath: records.appendingPathComponent("last-audio-balance.json").path), "the old single record is removed once replaced")
         MixUndoRecord(project: "Event/Cut: 2", date: Date(), entries: [entry]).save(in: records)
         expect(MixUndoRecord.load(project: "Event/Cut: 2", in: records) != nil, "a project name with a slash or colon is stored")
+        MixUndoRecord(project: "Event-Cut- 2", date: Date(), entries: [entry, entry]).save(in: records)
+        expect(MixUndoRecord.load(project: "Event/Cut: 2", in: records)?.entries.count == 1, "names that differ only in punctuation keep separate records")
+        let long = String(repeating: "A very long project name ", count: 12)
+        expect(MixUndoRecord(project: long, date: Date(), entries: [entry]).save(in: records), "a very long project name is saved")
+        expect(MixUndoRecord.load(project: long, in: records) != nil && MixUndoRecord.load(project: long + "2", in: records) == nil, "long names are told apart")
+        // A record written by version 2.3.0 under its plainer file name still loads, and goes once replaced.
+        try? JSONEncoder().encode(MixUndoRecord(project: "Older", date: Date(), entries: [entry])).write(to: records.appendingPathComponent("undo Older.json"))
+        expect(MixUndoRecord.load(project: "Older", in: records)?.entries.count == 1, "a 2.3.0 record loads")
+        MixUndoRecord.remove(project: "Older", in: records)
+        expect(MixUndoRecord.load(project: "Older", in: records) == nil, "a 2.3.0 record is removed by Undo")
+        expect(!MixUndoRecord(project: "Nowhere", date: Date(), entries: [entry]).save(in: records.appendingPathComponent("missing/folder")), "a record that cannot be written says so")
         MixUndoRecord.remove(project: "First", in: records)
         expect(MixUndoRecord.load(project: "First", in: records) == nil && MixUndoRecord.load(project: "Second", in: records) != nil, "undoing one project leaves the other's record")
         MixUndoRecord(project: "Empty", date: Date(), entries: []).save(in: records)

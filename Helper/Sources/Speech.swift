@@ -124,13 +124,21 @@ enum Transcriber {
         let stop = min(end, length.isFinite && length > 0 ? length : end)
         guard stop > start else { throw CaptionError("The clip lies outside its media file.") }
 
+        // A stereo file is read as two channels and joined here. Left to the system, channels that are
+        // out of phase cancel, and the recognizer is handed silence.
+        var stereo = false
+        if tracks.count == 1, let formats = try? await tracks[0].load(.formatDescriptions), formats.count == 1,
+           let description = CMAudioFormatDescriptionGetStreamBasicDescription(formats[0]) {
+            stereo = description.pointee.mChannelsPerFrame == 2
+        }
         let settings: [String: Any] = [
-            AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: rate, AVNumberOfChannelsKey: 1,
+            AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: rate, AVNumberOfChannelsKey: stereo ? 2 : 1,
             AVLinearPCMBitDepthKey: 16, AVLinearPCMIsFloatKey: false,
             AVLinearPCMIsBigEndianKey: false, AVLinearPCMIsNonInterleaved: false,
         ]
         let reader = try AVAssetReader(asset: asset)
-        let output = AVAssetReaderAudioMixOutput(audioTracks: tracks, audioSettings: settings)
+        let output: AVAssetReaderOutput = stereo ? AVAssetReaderTrackOutput(track: tracks[0], outputSettings: settings)
+                                                 : AVAssetReaderAudioMixOutput(audioTracks: tracks, audioSettings: settings)
         reader.add(output)
         reader.timeRange = CMTimeRange(start: CMTime(seconds: start, preferredTimescale: 48_000),
                                        duration: CMTime(seconds: stop - start, preferredTimescale: 48_000))
@@ -148,7 +156,21 @@ enum Transcriber {
         guard reader.status == .completed, !samples.isEmpty else {
             throw CaptionError("Could not read audio from \(media.lastPathComponent). \(reader.error?.localizedDescription ?? "")")
         }
+        return stereo ? joined(samples) : samples
+    }
 
-        return samples
+    /// Joins interleaved left and right 16-bit samples into one channel. When the two are out of phase,
+    /// one is turned over first, so the voice adds up and does not cancel.
+    static func joined(_ stereo: Data) -> Data {
+        let frames = stereo.count / 4
+        guard frames > 0 else { return Data() }
+        var samples = [Int16](repeating: 0, count: frames * 2)
+        _ = samples.withUnsafeMutableBytes { stereo.copyBytes(to: $0, count: frames * 4) }
+        var product = 0.0
+        for frame in 0..<frames { product += Double(samples[frame * 2]) * Double(samples[frame * 2 + 1]) }
+        let sign: Int32 = product < 0 ? -1 : 1
+        var mono = [Int16](repeating: 0, count: frames)
+        for frame in 0..<frames { mono[frame] = Int16((Int32(samples[frame * 2]) + sign * Int32(samples[frame * 2 + 1])) / 2) }
+        return mono.withUnsafeBytes { Data($0) }
     }
 }

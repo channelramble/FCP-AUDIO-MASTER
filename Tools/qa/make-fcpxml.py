@@ -1,24 +1,27 @@
 #!/usr/bin/env python3
 """Writes an FCPXML with two small test projects for the audio balancer, in a scratch library of its own.
 
-Usage: make-fcpxml.py <folder> <library name> > qa.fcpxml
+Usage: make-fcpxml.py <folder> <library name> [project prefix] > qa.fcpxml
 <folder> is on the Mac that runs Final Cut and holds `media/` from make-media.sh. The library is created there.
 Import with: open -g -a "Final Cut Pro" qa.fcpxml   (no dialog appears when the XML is valid)
+Importing again adds a second event and projects, so give a new prefix each time.
 
-The projects: "QA 2997DF" (29.97 drop-frame) and "QA 2398" (23.976), both starting at 01:00:00:00. Each has a mono
-voice, the same voice in two matching channels, on the left only, and out of phase, a quiet, a loud and a soft voice,
-room noise, a clip with a quiet half and a loud half, and stereo music underneath.
+The projects: "<prefix> 2997DF" (29.97 drop-frame) and "<prefix> 2398" (23.976), both starting at 01:00:00:00.
+The prefix is "QA" unless given. Each has a mono voice, the same voice in two matching channels, on the left only,
+and out of phase, a quiet, a loud and a soft voice, room noise, a clip with a quiet half and a loud half, stereo
+music underneath, a one-second piece of that music, and a voice-over that is a sound file with no picture.
 """
 import sys
 from urllib.parse import quote
 root = sys.argv[1]            # folder on the Mac that runs Final Cut, holding media/ and the scratch library
 library = sys.argv[2]         # scratch library name, without extension
+prefix = sys.argv[3] if len(sys.argv) > 3 else "QA"
 def url(path): return "file://" + quote(path)
 clips = [("mono", 1, 180, ""), ("dual", 2, 180, ""), ("left", 2, 180, ""), ("anti", 2, 180, ""), ("quiet", 2, 180, ""),
          ("loud", 2, 180, ""), ("noise", 2, 180, ""), ("soft", 2, 180, ""), ("uneven", 2, 216, "")]
 projects = [  # name, tag, timebase, media frames, sequence format, timecode format, start frame count
-    ("QA 2997DF", "2997", 30000, 240, "FFVideoFormat1080p2997", "DF", 107892),
-    ("QA 2398", "2398", 24000, 192, "FFVideoFormat1080p2398", "NDF", 86400),
+    (f"{prefix} 2997DF", "2997", 30000, 240, "FFVideoFormat1080p2997", "DF", 107892),
+    (f"{prefix} 2398", "2398", 24000, 192, "FFVideoFormat1080p2398", "NDF", 86400),
 ]
 out = ['<?xml version="1.0" encoding="UTF-8"?>', '<!DOCTYPE fcpxml>', '<fcpxml version="1.10">',
        '  <import-options>', f'    <option key="library location" value="{url(root + "/" + library + ".fcpbundle")}" />', '  </import-options>', '  <resources>']
@@ -33,6 +36,7 @@ for index, (name, tag, base, media_frames, fmt, tc, start_frames) in enumerate(p
     scale = base / 30000
     total = sum(round(frames * scale) for _, _, frames, _ in clips)
     out.append(f'    <asset id="a{tag}music" name="QA music {tag}" start="0s" duration="70s" hasAudio="1" audioSources="1" audioChannels="2" audioRate="48000"><media-rep kind="original-media" src="{url(f"{root}/media/qa-music.wav")}" /></asset>')
+    out.append(f'    <asset id="a{tag}narration" name="QA narration {tag}" start="0s" duration="20s" hasAudio="1" audioSources="1" audioChannels="1" audioRate="48000"><media-rep kind="original-media" src="{url(f"{root}/media/qa-narration.wav")}" /></asset>')
     body.append(f'    <project name="{name}">')
     body.append(f'      <sequence format="{seq}" duration="{t(total)}" tcStart="{t(start_frames)}" tcFormat="{tc}">')
     body.append('        <spine>')
@@ -41,9 +45,16 @@ for index, (name, tag, base, media_frames, fmt, tc, start_frames) in enumerate(p
         frames = round(frames * scale)
         inner = extra
         if number == 0:
-            inner += f'<asset-clip ref="a{tag}music" lane="-1" offset="0s" start="0s" duration="{t(total - 4)}" name="QA music {tag}"/>'
+            # Music under most of the project, stopping before the last two clips.
+            inner += f'<asset-clip ref="a{tag}music" lane="-1" offset="0s" start="0s" duration="{t(round(1200 * scale))}" name="QA music {tag}"/>'
+        if number == 2:
+            # A voice-over as a sound file: about eighteen seconds of talking with pauses.
+            inner += f'<asset-clip ref="a{tag}narration" lane="-2" offset="0s" start="0s" duration="{t(round(510 * scale))}" name="QA narration {tag}"/>'
+        if number == 7:
+            # One second cut from later in the same music file.
+            inner += f'<asset-clip ref="a{tag}music" lane="-1" offset="{t(round(60 * scale))}" start="{t(round(1500 * scale))}" duration="{t(round(30 * scale))}" name="QA music {tag}"/>'
         body.append(f'          <asset-clip ref="a{tag}{clip}" offset="{t(position)}" start="0s" duration="{t(frames)}" name="QA {clip} {tag}">{inner}</asset-clip>')
         position += frames
     body += ['        </spine>', '      </sequence>', '    </project>']
-out += ['  </resources>', '  <event name="FCPAM QA">'] + body + ['  </event>', '</fcpxml>']
+out += ['  </resources>', f'  <event name="FCPAM {prefix}">'] + body + ['  </event>', '</fcpxml>']
 print("\n".join(out))

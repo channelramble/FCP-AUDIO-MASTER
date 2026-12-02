@@ -21,12 +21,12 @@ enum MixReport {
     /// One line per clip with what was measured and what was decided, tab-separated. For checking the balancer's work.
     static func table(_ decisions: [MixDecision]) -> String {
         func number(_ value: Double?) -> String { value.map { String(format: "%.1f", $0) } ?? "" }
-        var lines = ["id\tstart\tframes\tname\trow\tkind\tvolume\tgain\tloud\tfloor\tpeak\ttrimmed\tspread\tpresence\tstereo\tchange\tshortfall\tnote"]
+        var lines = ["id\tstart\tframes\tname\trow\trole\tkind\tvolume\tgain\tloud\tfloor\tpeak\ttrimmed\tspread\tpresence\tstereo\tchange\tshortfall\tnote"]
         for decision in decisions.sorted(by: { $0.clip.start < $1.clip.start }) {
             let clip = decision.clip, measured = decision.levels
             let stereo = measured?.side.map { "\($0.rawValue) only" } ?? (measured?.outOfPhase == true ? "out of phase" : "")
             lines.append([
-                clip.id, String(clip.start), String(clip.frames), clip.name, clip.row.rawValue, decision.kind.rawValue,
+                clip.id, String(clip.start), String(clip.frames), clip.name, clip.row.rawValue, clip.role ?? "", decision.kind.rawValue,
                 number(clip.volume), number(clip.gain), number(measured?.loud), number(measured?.floor), number(measured?.peak),
                 number(measured?.trimmedPeak), number(measured?.spread), number(measured?.presence), stereo,
                 String(decision.change), number(decision.shortfall), decision.note,
@@ -55,6 +55,10 @@ enum MixReport {
         lines.append("Speech: \(speech.count) clips. \(raised) raised, \(lowered) lowered. \(onTarget) are within 3 dB of the same level.")
         let leaned = music.filter { !$0.note.isEmpty }.count
         lines.append("Music: \(music.count) clips, \(music.filter { $0.change != 0 }.count) changed, set about \(Int((targets.speech - targets.music).rounded())) dB under the speech\(leaned > 0 ? ", with \(leaned) adjusted for how much they sit in the voice range" : "").")
+        let narration = speech.filter(\.clip.narration)
+        if !narration.isEmpty {
+            lines.append("Narration: \(narration.count) sound files are someone talking, so they were balanced as speech, not as music: " + narration.prefix(6).map { "\($0.clip.name) at \(time($0.clip.start))" }.joined(separator: ", ") + ".")
+        }
         let ambience = decisions.filter { $0.kind == .ambience }
         lines.append("Clips without speech: \(ambience.count), \(ambience.filter { $0.change != 0 }.count) lowered, none raised.")
         if !gains.isEmpty { lines.append("Extra gain: \(gains.count) quiet clips that were already at +12 dB got a Gain effect, because speech was recognized in them.") }

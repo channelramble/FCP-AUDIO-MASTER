@@ -24,7 +24,7 @@ The release helper is signed with an Apple Development certificate. It has not b
 
 ## Mix a project's audio
 
-When the edit is finished, open the project and choose **Final Cut Pro → Services → Balance Project Audio**. Leave Final Cut alone while it works. A message at the bottom of the screen shows progress, and a long video takes several minutes. Choosing the command again stops it.
+When the edit is finished, open the project and choose **Final Cut Pro → Services → Balance Project Audio**. Leave Final Cut alone while it works. A message at the bottom of the screen shows progress, and a long video takes several minutes. Choosing the command again stops it and puts the timeline's zoom, scroll position and panels back.
 
 It measures the actual sound of every clip, so footage from different microphones is handled clip by clip. A stereo clip is measured one channel at a time, so its peaks are the ones Final Cut's meters show.
 
@@ -37,7 +37,9 @@ It measures the actual sound of every clip, so footage from different microphone
 
 ### Music
 
-- **Music** (sound files of eight seconds or longer) is set about 24 dB under the speech: audible, in the background.
+- **Music** (sound files of eight seconds or longer, and shorter pieces cut from the same files) is set about 24 dB under the speech: audible, in the background.
+- **A track cut into pieces** gets one volume for all its pieces, taken from the longest one. A quiet ending is not raised while the rest is lowered, so there is no jump at a cut.
+- **A voice-over** recorded as a sound file is not music. A sound file with the pauses of talking is checked with speech recognition, and when it hears steady, clear words the clip is balanced as speech. Give a clip the Music role to make sure it is always treated as music.
 - Each track is also measured in the range where voices sit, 300 to 3400 Hz. A track that is busy there is set up to 3 dB lower, so it does not compete with the words. A track with little there is set slightly higher.
 
 ### What it leaves alone
@@ -54,7 +56,7 @@ Before changing anything, it takes a **snapshot of the project** in the same eve
 
 Times in the report are the timecodes Final Cut shows, so you can type one into the timecode display to jump to the clip.
 
-**Final Cut Pro → Services → Undo Audio Balance** puts back the volume, Gain amount and Loudness setting of every clip the balancer changed in the open project. If you balanced the project more than once, it returns each clip to how it was before the first run. Each project keeps its own undo, so balancing a second project does not cost you the first one's.
+**Final Cut Pro → Services → Undo Audio Balance** puts back the volume, Gain amount and Loudness setting of every clip the balancer changed in the open project. If you balanced the project more than once, it returns each clip to how it was before the first run. Each project keeps its own undo, so balancing a second project does not cost you the first one's. Undo re-reads the timeline when it is done. If a clip could not be put back, it says which, and choosing the command again tries those clips once more.
 
 ### Change the levels
 
@@ -113,7 +115,9 @@ The settings domain keeps its old name, `com.channelramble.sf-outline-captions.q
 
 **Audio balance.** The balancer reads the whole timeline by copying it (`MixTimeline.swift`), measures each clip's stretch of its media file (`MixLevels.swift`), decides a change per clip (`MixPlan.swift`), and applies it through Final Cut's own commands: **Modify → Adjust Volume**, the Gain effect, and the Audio inspector (`MixDriver.swift`). Final Cut only lets another app select clips it is currently drawing, so the balancer zooms and scrolls the timeline as it goes and puts the view back afterwards. `MixWorkflow.swift` runs and undoes a balance, `MixUndo.swift` keeps each project's undo record, and `MixReport.swift` writes the report.
 
-Loudness is the level of a clip's louder moments: the 90th percentile of 50 ms measurements, with rumble below 120 Hz removed. The two channels of a stereo file are added as power, and peaks are taken from the louder channel. Mixing the channels together before measuring, as versions before 2.3 did, reads two matching channels 3 dB too high and reads out-of-phase channels as silence.
+Loudness is the level of a clip's louder moments: the 90th percentile of 50 ms measurements of the sound between 120 Hz and about 8 kHz. The two channels of a stereo file are added as power, and peaks are taken from the louder channel. Mixing the channels together before measuring, as versions before 2.3 did, reads two matching channels 3 dB too high and reads out-of-phase channels as silence.
+
+Audio is read at the file's own sample rate and measured as it is read, so peaks are the real ones, two readings of a clip agree, and a long clip takes no more memory than a short one.
 
 **Captions.** On each caption keypress the helper:
 
@@ -142,7 +146,7 @@ Run these from the repository root on a Mac. The style check needs the path to t
 python3 tests/test_style.py "/path/to/Subtitle.moti"
 swiftc -parse-as-library Helper/Sources/{BinaryPlist,KeyedArchive,ClipArchive,MediaLocator,TitleArchive,Captions}.swift tests/CaptionTests.swift -o /tmp/caption-tests
 /tmp/caption-tests Helper/Resources/ConnectedTitle.plist
-swiftc -parse-as-library Helper/Sources/{Accessibility,BinaryPlist,KeyedArchive,ClipArchive,MediaLocator,TitleArchive,Captions,FinalCut,MixTimeline,MixLevels,MixPlan,MixDriver,MixReport,MixUndo,Clipboard}.swift tests/MixTests.swift -o /tmp/mix-tests
+swiftc -parse-as-library Helper/Sources/{Accessibility,BinaryPlist,KeyedArchive,ClipArchive,MediaLocator,TitleArchive,Captions,FinalCut,MixTimeline,MixLevels,MixPlan,MixDriver,MixReport,MixUndo,Speech,Clipboard}.swift tests/MixTests.swift -o /tmp/mix-tests
 /tmp/mix-tests
 ```
 

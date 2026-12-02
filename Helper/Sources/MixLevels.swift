@@ -32,128 +32,134 @@ struct ClipLevels {
     var soundsLikeSpeech: Bool { (loud - floor >= 9 || count < 10) && loud > -48 }
 }
 
-enum LevelMeter {
-    static let rate = 16_000.0
+/// Measures sound as it arrives, one frame at a time, so a long clip never has to be held in memory.
+struct LevelAccumulator {
+    /// The filters and running totals of one channel.
+    private struct Channel {
+        var previousIn = 0.0, previousOut = 0.0
+        var hx1 = 0.0, hx2 = 0.0, hy1 = 0.0, hy2 = 0.0, lx1 = 0.0, lx2 = 0.0, ly1 = 0.0, ly2 = 0.0
+        var tx1 = 0.0, tx2 = 0.0, ty1 = 0.0, ty2 = 0.0, ux1 = 0.0, ux2 = 0.0, uy1 = 0.0, uy2 = 0.0
+        var highest = 0
+        var power = 0.0
+    }
+    private typealias Section = (b0: Double, b1: Double, b2: Double, a1: Double, a2: Double)
 
-    /// Reads a stretch of a file's audio as 16 kHz samples between -1 and 1, one array per channel.
-    /// A stereo file keeps its two channels apart. Anything else is mixed to one channel. Nil when the file has no sound.
-    static func channels(of url: URL, from start: Double, duration: Double) async -> [[Float]]? {
-        let asset = AVURLAsset(url: url)
-        guard let tracks = try? await asset.loadTracks(withMediaType: .audio), !tracks.isEmpty,
-              let reader = try? AVAssetReader(asset: asset) else { return nil }
-        // Mixing two channels into one adds them. Two matching channels then read 3 dB high and clip, one-sided sound
-        // reads 3 dB low, and channels that are out of phase read as silence. So a stereo file is measured per channel.
-        var stereo = false
-        if tracks.count == 1, let formats = try? await tracks[0].load(.formatDescriptions), formats.count == 1,
-           let description = CMAudioFormatDescriptionGetStreamBasicDescription(formats[0]) {
-            stereo = description.pointee.mChannelsPerFrame == 2
-        }
-        let count = stereo ? 2 : 1
-        let settings: [String: Any] = [
-            AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: rate, AVNumberOfChannelsKey: count,
-            AVLinearPCMBitDepthKey: 16, AVLinearPCMIsFloatKey: false,
-            AVLinearPCMIsBigEndianKey: false, AVLinearPCMIsNonInterleaved: false,
-        ]
-        let output: AVAssetReaderOutput = stereo ? AVAssetReaderTrackOutput(track: tracks[0], outputSettings: settings)
-                                                 : AVAssetReaderAudioMixOutput(audioTracks: tracks, audioSettings: settings)
-        guard reader.canAdd(output) else { return nil }
-        reader.add(output)
-        reader.timeRange = CMTimeRange(start: CMTime(seconds: max(0, start), preferredTimescale: 48_000),
-                                       duration: CMTime(seconds: max(duration, 0.01), preferredTimescale: 48_000))
-        guard reader.startReading() else { return nil }
-        var channels = [[Float]](repeating: [], count: count)
-        while let buffer = output.copyNextSampleBuffer() {
-            guard let block = CMSampleBufferGetDataBuffer(buffer) else { continue }
-            let length = CMBlockBufferGetDataLength(block)
-            var chunk = [Int16](repeating: 0, count: length / 2)
-            let copied = chunk.withUnsafeMutableBytes { CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: length, destination: $0.baseAddress!) }
-            guard copied == kCMBlockBufferNoErr else { continue }
-            if count == 1 {
-                channels[0] += chunk.map { Float($0) / 32768 }
-            } else {
-                let frames = chunk.count / 2
-                channels[0].reserveCapacity(channels[0].count + frames)
-                channels[1].reserveCapacity(channels[1].count + frames)
-                for frame in 0..<frames {
-                    channels[0].append(Float(chunk[frame * 2]) / 32768)
-                    channels[1].append(Float(chunk[frame * 2 + 1]) / 32768)
-                }
-            }
-        }
-        return reader.status == .completed ? channels : nil
+    /// Samples per second.
+    let rate: Double
+    private let window: Int
+    private let rumble: Double
+    private let high: Section, low: Section
+    /// Loudness counts sound up to about 8 kHz, which is where the levels the balancer aims for were set.
+    /// Peaks are taken from the whole signal. Nil when the audio holds nothing above that anyway.
+    private let top: Section?
+    private var channels: [Channel]
+    /// How many samples of each size each channel has had, to find peaks without keeping the samples.
+    private var counts: [Int]
+    private var frames = 0
+    private var sum = 0.0, bandSum = 0.0, filled = 0
+    private var powers = [Double](), bandPowers = [Double]()
+    private var product = 0.0, held = 0.0
+    private static let sizes = 32770
+
+    init(rate: Double, channels count: Int) {
+        self.rate = rate
+        window = max(1, Int((rate / 20).rounded()))
+        // A one-pole high-pass at 120 Hz keeps handling noise and rumble out of the loudness figure.
+        rumble = 1 / (1 + 2 * Double.pi * 120 / rate)
+        high = Self.section(highPass: true, cutoff: 300, rate: rate)
+        low = Self.section(highPass: false, cutoff: min(3400, rate * 0.45), rate: rate)
+        top = rate > 17_000 ? Self.section(highPass: false, cutoff: 7600, rate: rate) : nil
+        channels = [Channel](repeating: Channel(), count: max(1, count))
+        counts = [Int](repeating: 0, count: Self.sizes * max(1, count))
     }
 
-    static func decibels(_ value: Double) -> Double { value > 0 ? max(-120, 20 * log10(value)) : -120 }
-
-    /// One second-order Butterworth filter section at 16 kHz.
-    static func filter(_ input: [Float], highPass: Bool, cutoff: Double) -> [Float] {
+    /// One second-order Butterworth filter section, as its five coefficients.
+    private static func section(highPass: Bool, cutoff: Double, rate: Double) -> Section {
         let w = 2 * Double.pi * cutoff / rate, c = cos(w), alpha = sin(w) / (2 * 0.70710678)
         let a0 = 1 + alpha
         let b: [Double] = highPass ? [(1 + c) / 2, -(1 + c), (1 + c) / 2] : [(1 - c) / 2, 1 - c, (1 - c) / 2]
-        let a1 = -2 * c / a0, a2 = (1 - alpha) / a0
-        var output = [Float](repeating: 0, count: input.count)
-        var x1 = 0.0, x2 = 0.0, y1 = 0.0, y2 = 0.0
-        for index in input.indices {
-            let x = Double(input[index])
-            let y = (b[0] * x + b[1] * x1 + b[2] * x2) / a0 - a1 * y1 - a2 * y2
-            x2 = x1; x1 = x; y2 = y1; y1 = y
-            output[index] = Float(y)
-        }
-        return output
+        return (b[0] / a0, b[1] / a0, b[2] / a0, -2 * c / a0, (1 - alpha) / a0)
     }
 
-    /// Mean power of each 50 ms stretch of one channel. With `rumbleFilter`, sound below 120 Hz is removed first.
-    private static func windowPowers(_ samples: [Float], rumbleFilter: Bool) -> (whole: [Double], rest: Double, restCount: Int) {
-        var previousIn = 0.0, previousOut = 0.0, sum = 0.0
-        var filled = 0
-        var powers = [Double]()
-        powers.reserveCapacity(samples.count / 800 + 1)
-        for sample in samples {
-            var y = Double(sample)
-            if rumbleFilter {
-                let x = y
-                y = 0.955 * (previousOut + x - previousIn)
-                previousIn = x
-                previousOut = y
-            }
-            sum += y * y
-            filled += 1
-            if filled == 800 {
-                powers.append(sum / 800)
-                sum = 0
-                filled = 0
-            }
+    /// Takes one sample, between -1 and 1, of one channel.
+    @inline(__always) private mutating func take(_ x: Double, channel index: Int) {
+        let size = min(Self.sizes - 1, Int(abs(x) * 32768))
+        counts[index * Self.sizes + size] += 1
+        var channel = channels[index]
+        if size > channel.highest { channel.highest = size }
+        channel.power += x * x
+        // Everything from 120 Hz to about 8 kHz. The top is cut by two filter sections in a row, for a steep edge.
+        var y = rumble * (channel.previousOut + x - channel.previousIn)
+        channel.previousIn = x
+        channel.previousOut = y
+        if let top {
+            let t = top.b0 * y + top.b1 * channel.tx1 + top.b2 * channel.tx2 - top.a1 * channel.ty1 - top.a2 * channel.ty2
+            channel.tx2 = channel.tx1; channel.tx1 = y; channel.ty2 = channel.ty1; channel.ty1 = t
+            let u = top.b0 * t + top.b1 * channel.ux1 + top.b2 * channel.ux2 - top.a1 * channel.uy1 - top.a2 * channel.uy2
+            channel.ux2 = channel.ux1; channel.ux1 = t; channel.uy2 = channel.uy1; channel.uy1 = u
+            y = u
         }
-        return (powers, sum, filled)
+        sum += y * y
+        // The 300 to 3400 Hz band a voice lives in.
+        let h = high.b0 * x + high.b1 * channel.hx1 + high.b2 * channel.hx2 - high.a1 * channel.hy1 - high.a2 * channel.hy2
+        channel.hx2 = channel.hx1; channel.hx1 = x; channel.hy2 = channel.hy1; channel.hy1 = h
+        let l = low.b0 * h + low.b1 * channel.lx1 + low.b2 * channel.lx2 - low.a1 * channel.ly1 - low.a2 * channel.ly2
+        channel.lx2 = channel.lx1; channel.lx1 = h; channel.ly2 = channel.ly1; channel.ly1 = l
+        bandSum += l * l
+        channels[index] = channel
+        if index == 0 { held = x } else if index == 1 { product += held * x }
     }
 
-    static func measure(_ samples: [Float]) -> ClipLevels? { measure([samples]) }
+    /// Closes a frame: one sample from every channel has been taken.
+    @inline(__always) private mutating func endFrame() {
+        frames += 1
+        filled += 1
+        if filled == window {
+            // Loudness adds the channels' power.
+            powers.append(sum / Double(window))
+            bandPowers.append(bandSum / Double(window))
+            sum = 0
+            bandSum = 0
+            filled = 0
+        }
+    }
 
-    /// Measures one stretch of sound. Pass one array per channel, all the same length.
-    static func measure(_ channels: [[Float]]) -> ClipLevels? {
-        guard let length = channels.map(\.count).min(), length >= 400 else { return nil }
-        let channels = channels.map { $0.count == length ? $0 : Array($0[..<length]) }
+    /// Takes 16-bit samples with the channels interleaved, as the system hands them over.
+    mutating func add(interleaved samples: UnsafeBufferPointer<Int16>) {
+        let count = channels.count
+        var index = 0
+        while index + count <= samples.count {
+            for channel in 0..<count { take(Double(samples[index + channel]) / 32768, channel: channel) }
+            endFrame()
+            index += count
+        }
+    }
 
+    /// Takes samples between -1 and 1, one array per channel.
+    mutating func add(_ sound: [[Float]]) {
+        guard sound.count == channels.count, let length = sound.map(\.count).min() else { return }
+        for frame in 0..<length {
+            for channel in sound.indices { take(Double(sound[channel][frame]), channel: channel) }
+            endFrame()
+        }
+    }
+
+    /// The levels of everything taken so far. Nil when that is less than a fortieth of a second.
+    func finish() -> ClipLevels? {
+        guard rate >= 4000, frames >= Int(rate * 0.025) else { return nil }
         // Peaks are per channel, as a meter shows them: the highest channel decides.
+        // The trimmed peak ignores the loudest thousandth of a channel's samples.
         var peak = 0.0, trimmed = 0.0
-        for channel in channels {
-            var magnitudes = channel.map { abs($0) }
-            magnitudes.sort()
-            peak = max(peak, Double(magnitudes[magnitudes.count - 1]))
-            trimmed = max(trimmed, Double(magnitudes[min(magnitudes.count - 1, Int(Double(magnitudes.count) * 0.999))]))
+        let rank = min(frames - 1, Int(Double(frames) * 0.999))
+        for (index, channel) in channels.enumerated() {
+            peak = max(peak, Double(channel.highest) / 32768)
+            var seen = 0, size = 0
+            while size < channel.highest, seen + counts[index * Self.sizes + size] <= rank { seen += counts[index * Self.sizes + size]; size += 1 }
+            trimmed = max(trimmed, Double(size) / 32768)
         }
 
-        // Loudness adds the channels' power. A 120 Hz high-pass keeps handling noise and rumble out of the figure.
-        var powers = [Double]()
-        var rest = 0.0, restCount = 0
-        for channel in channels {
-            let measured = windowPowers(channel, rumbleFilter: true)
-            if powers.isEmpty { powers = measured.whole } else { for index in powers.indices { powers[index] += measured.whole[index] } }
-            rest += measured.rest
-            restCount = measured.restCount
-        }
-        var levels = powers.map { decibels($0.squareRoot()) }
-        if levels.isEmpty { levels.append(decibels((rest / Double(max(restCount, 1))).squareRoot())) }
+        var levels = powers.map { LevelMeter.decibels($0.squareRoot()) }
+        if levels.isEmpty { levels.append(LevelMeter.decibels((sum / Double(max(filled, 1))).squareRoot())) }
         let sorted = levels.sorted()
         func percentile(_ p: Double) -> Double { sorted[min(sorted.count - 1, Int(Double(sorted.count) * p))] }
         let floor = percentile(0.10), loud = percentile(0.90)
@@ -172,33 +178,89 @@ enum LevelMeter {
         }
         let spread = runs.count >= 2 ? (runs.max()! - runs.min()!) : 0
 
-        // The same measurement through a 300 to 3400 Hz band-pass.
-        var bandPowers = [Double]()
-        for channel in channels {
-            let band = filter(filter(channel, highPass: true, cutoff: 300), highPass: false, cutoff: 3400)
-            let measured = windowPowers(band, rumbleFilter: false).whole
-            if bandPowers.isEmpty { bandPowers = measured } else { for index in bandPowers.indices { bandPowers[index] += measured[index] } }
-        }
-        var bandLevels = bandPowers.map { decibels($0.squareRoot()) }
+        var bandLevels = bandPowers.map { LevelMeter.decibels($0.squareRoot()) }
         bandLevels.sort()
         let voice = bandLevels.isEmpty ? nil : bandLevels[min(bandLevels.count - 1, Int(Double(bandLevels.count) * 0.9))]
 
-        var result = ClipLevels(peak: decibels(peak), trimmedPeak: decibels(trimmed), loud: loud, floor: floor, count: levels.count, spread: spread, voice: voice)
+        var result = ClipLevels(peak: LevelMeter.decibels(peak), trimmedPeak: LevelMeter.decibels(trimmed), loud: loud, floor: floor, count: levels.count, spread: spread, voice: voice)
         if channels.count == 2 {
             // How the two channels relate over the whole stretch.
-            var left = 0.0, right = 0.0, both = 0.0
-            for index in 0..<length {
-                let l = Double(channels[0][index]), r = Double(channels[1][index])
-                left += l * l
-                right += r * r
-                both += l * r
-            }
-            let audible = 1e-7 * Double(length)
+            let left = channels[0].power, right = channels[1].power
+            let audible = 1e-7 * Double(frames)
             if left > audible || right > audible {
                 if right < left / 100 { result.side = .left } else if left < right / 100 { result.side = .right }
-                else if both / (left * right).squareRoot() < -0.6 { result.outOfPhase = true }
+                else if product / (left * right).squareRoot() < -0.6 { result.outOfPhase = true }
             }
         }
         return result
+    }
+}
+
+enum LevelMeter {
+    /// Measures a stretch of a file's audio. Nil when the file has no sound there.
+    ///
+    /// The audio is read at the file's own sample rate. Asking the system to change the rate gives slightly
+    /// different samples on every read, and a different peak with them.
+    /// A stereo file keeps its two channels apart. Anything else is mixed to one channel.
+    static func levels(of url: URL, from start: Double, duration: Double) async -> ClipLevels? {
+        let asset = AVURLAsset(url: url)
+        guard let tracks = try? await asset.loadTracks(withMediaType: .audio), !tracks.isEmpty,
+              let reader = try? AVAssetReader(asset: asset) else { return nil }
+        // Mixing two channels into one adds them. Two matching channels then read 3 dB high and clip, one-sided sound
+        // reads 3 dB low, and channels that are out of phase read as silence. So a stereo file is measured per channel.
+        var stereo = false
+        if tracks.count == 1, let formats = try? await tracks[0].load(.formatDescriptions), formats.count == 1,
+           let description = CMAudioFormatDescriptionGetStreamBasicDescription(formats[0]) {
+            stereo = description.pointee.mChannelsPerFrame == 2
+        }
+        let count = stereo ? 2 : 1
+        let settings: [String: Any] = [
+            AVFormatIDKey: kAudioFormatLinearPCM, AVNumberOfChannelsKey: count,
+            AVLinearPCMBitDepthKey: 16, AVLinearPCMIsFloatKey: false,
+            AVLinearPCMIsBigEndianKey: false, AVLinearPCMIsNonInterleaved: false,
+        ]
+        let output: AVAssetReaderOutput = stereo ? AVAssetReaderTrackOutput(track: tracks[0], outputSettings: settings)
+                                                 : AVAssetReaderAudioMixOutput(audioTracks: tracks, audioSettings: settings)
+        guard reader.canAdd(output) else { return nil }
+        reader.add(output)
+        reader.timeRange = CMTimeRange(start: CMTime(seconds: max(0, start), preferredTimescale: 48_000),
+                                       duration: CMTime(seconds: max(duration, 0.01), preferredTimescale: 48_000))
+        // Reading waits on the system's decoder. Swift runs tasks on one thread per processor core, and when every
+        // one of those threads waits here the decoder never answers: the whole run stops. So wait on another thread.
+        nonisolated(unsafe) let source = reader, samples = output
+        return await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async { continuation.resume(returning: drain(source, samples, channels: count)) }
+        }
+    }
+
+    private static func drain(_ reader: AVAssetReader, _ output: AVAssetReaderOutput, channels count: Int) -> ClipLevels? {
+        guard reader.startReading() else { return nil }
+        var meter: LevelAccumulator?
+        var chunk = [Int16]()
+        while let buffer = output.copyNextSampleBuffer() {
+            if meter == nil, let format = CMSampleBufferGetFormatDescription(buffer), let description = CMAudioFormatDescriptionGetStreamBasicDescription(format),
+               description.pointee.mSampleRate > 0 {
+                meter = LevelAccumulator(rate: description.pointee.mSampleRate, channels: count)
+            }
+            guard let block = CMSampleBufferGetDataBuffer(buffer) else { continue }
+            let length = CMBlockBufferGetDataLength(block)
+            if chunk.count < length / 2 { chunk = [Int16](repeating: 0, count: length / 2) }
+            let copied = chunk.withUnsafeMutableBytes { CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: length, destination: $0.baseAddress!) }
+            guard copied == kCMBlockBufferNoErr else { continue }
+            chunk.withUnsafeBufferPointer { meter?.add(interleaved: UnsafeBufferPointer(rebasing: $0[0..<(length / 2)])) }
+        }
+        return reader.status == .completed ? meter?.finish() : nil
+    }
+
+    static func decibels(_ value: Double) -> Double { value > 0 ? max(-120, 20 * log10(value)) : -120 }
+
+    /// Measures one channel of sound sampled 16,000 times a second.
+    static func measure(_ samples: [Float]) -> ClipLevels? { measure([samples]) }
+
+    /// Measures sound held in memory. Pass one array per channel, with samples between -1 and 1.
+    static func measure(_ channels: [[Float]], rate: Double = 16_000) -> ClipLevels? {
+        var meter = LevelAccumulator(rate: rate, channels: channels.count)
+        meter.add(channels)
+        return meter.finish()
     }
 }

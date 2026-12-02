@@ -33,8 +33,13 @@ final class MixDriver {
     private var inspectorContainers = [AXUIElement]()
     private var gainThumbnail: AXUIElement?
     private var openedEffects = false
+    private var openedInspector = false
+    private var earlierTab: AXUIElement?
     private var startingScroll: CFTypeRef?
     var progress: (String) -> Void = { _ in }
+    /// Every clip of the timeline, as read from it. Lining the view up with the timeline, and telling one clip
+    /// from a neighbour of the same name, both need the clips that are not being changed too.
+    var known = [ClipTarget]()
 
     init(fcp: FinalCut, rate: Int, totalFrames: Int) throws {
         self.fcp = fcp
@@ -103,13 +108,17 @@ final class MixDriver {
                 throw CaptionError("The open project changed, so the audio balance stopped. Changes made so far are kept.")
             }
             _ = fcp.area.set("AXFocused", kCFBooleanTrue)
-            try await fcp.choose(["Edit", "Select All"])
-            try await Task.sleep(nanoseconds: 700_000_000)
-            let change = pasteboard.changeCount
-            try await fcp.choose(["Edit", "Copy"])
-            for _ in 0..<80 where pasteboard.changeCount == change { try await Task.sleep(nanoseconds: 100_000_000) }
-            let data = pasteboard.changeCount != change ? pasteboard.data(forType: type) : nil
-            if before.isEmpty || !fcp.select(before) { _ = fcp.select([]) }
+            var data: Data?
+            do {
+                // However this ends, even stopped halfway, the whole timeline must not stay selected.
+                defer { if before.isEmpty || !fcp.select(before) { _ = fcp.select([]) } }
+                try await fcp.choose(["Edit", "Select All"])
+                try await Task.sleep(nanoseconds: 700_000_000)
+                let change = pasteboard.changeCount
+                try await fcp.choose(["Edit", "Copy"])
+                for _ in 0..<80 where pasteboard.changeCount == change { try await Task.sleep(nanoseconds: 100_000_000) }
+                data = pasteboard.changeCount != change ? pasteboard.data(forType: type) : nil
+            }
             if let data, data.count > 1000 { return data }
             try await Task.sleep(nanoseconds: 1_500_000_000)
         }
@@ -133,8 +142,22 @@ final class MixDriver {
         }
     }
 
-    /// Puts the zoom and scroll position back where they were.
-    func restoreView() async {
+    /// Puts the zoom, the scroll position, the panels and the selection back where they were.
+    /// A stopped run is a cancelled task, and a cancelled task cannot choose menu commands. So the work is
+    /// done in a task of its own, or stopping would leave the timeline zoomed in.
+    func restoreView(selecting selection: [AXUIElement] = []) async {
+        await Task { @MainActor in await self.putBack(selection) }.value
+    }
+
+    private func putBack(_ selection: [AXUIElement]) async {
+        // If the editor moved to another project, this view is not ours to change.
+        guard (try? FinalCut())?.projectName == project else { return }
+        // The inspector's tabs only exist while a clip is selected, so put the tab back before the selection goes.
+        if let earlierTab, (earlierTab.attribute("AXValue") as? NSNumber)?.boolValue == false {
+            _ = earlierTab.press()
+            try? await Task.sleep(nanoseconds: 300_000_000)
+        }
+        earlierTab = nil
         for _ in 0..<max(zoomSteps, 0) {
             try? await fcp.choose(["View", "Zoom Out"])
             try? await Task.sleep(nanoseconds: 400_000_000)
@@ -145,7 +168,12 @@ final class MixDriver {
             try? await fcp.choose(["Window", "Show in Workspace", "Effects"])
             openedEffects = false
         }
-        _ = fcp.select([])
+        if openedInspector, let toggle = inspectorToggle(), (toggle.attribute("AXValue") as? NSNumber)?.boolValue == true {
+            _ = toggle.press()
+            openedInspector = false
+        }
+        try? await Task.sleep(nanoseconds: 300_000_000)
+        if selection.isEmpty || !fcp.select(selection) { _ = fcp.select([]) }
     }
 
     private func scroll(to fraction: Double) async throws {
@@ -198,12 +226,19 @@ final class MixDriver {
     /// A pairing that is not one-to-one is dropped, so the wrong clip is never changed.
     private func pair(_ targets: [ClipTarget], with drawn: [Drawn]) -> [(target: ClipTarget, element: AXUIElement)] {
         let byName = Dictionary(grouping: drawn.indices, by: { drawn[$0].name })
+        // Where every other clip of the timeline starts. A drawn clip that sits exactly on one of those is that clip.
+        var others = [String: [Int: String]]()
+        for clip in known { others[clip.name, default: [:]][clip.start] = clip.id }
+        func mayStandIn(_ index: Int, for target: ClipTarget) -> Bool {
+            guard let owner = others[target.name]?[drawn[index].start] else { return true }
+            return owner == target.id
+        }
         var claims = [Int: [ClipTarget]]()
         for target in targets {
             let candidates = byName[target.name] ?? []
             let exact = candidates.filter { drawn[$0].start == target.start }
-            let near = candidates.filter { abs(drawn[$0].start - target.start) <= 1 }
-            let byEnd = candidates.filter { abs(drawn[$0].end - (target.start + target.frames)) <= 1 }
+            let near = candidates.filter { abs(drawn[$0].start - target.start) <= 1 && mayStandIn($0, for: target) }
+            let byEnd = candidates.filter { abs(drawn[$0].end - (target.start + target.frames)) <= 1 && mayStandIn($0, for: target) }
             let chosen = exact.count == 1 ? exact : near.count == 1 ? near : byEnd.count == 1 ? byEnd : []
             if let index = chosen.first { claims[index, default: []].append(target) }
         }
@@ -214,33 +249,51 @@ final class MixDriver {
     func calibrate(with targets: [ClipTarget]) async throws {
         guard origin == nil, !targets.isEmpty else { return }
         let ordered = targets.sorted { $0.start < $1.start }
-        let byName = Dictionary(grouping: ordered, by: \.name)
-        var votes = [Int: Int]()
+        var views = [[Drawn]]()
         for sample in [ordered[ordered.count / 2], ordered[ordered.count / 4], ordered[0]] {
             try await show(frame: sample.start)
-            vote(byName, into: &votes)
+            views.append(drawn(named: Set(reference(targets).map(\.name))))
         }
-        // The true offset is the one many different clips agree on.
-        guard let best = votes.max(by: { $0.value < $1.value }), best.value >= min(3, targets.count) else {
+        guard let found = offset(from: views.flatMap { $0 }, against: reference(targets)) else {
             throw CaptionError("Could not line the timeline up with its clips. Nothing was changed.")
         }
-        origin = best.key
+        origin = found
     }
 
     /// Works out the project's starting timecode from the clips drawn right now, without moving the view.
     /// Used by a rehearsal, which must leave the editor's view alone. The origin stays unknown when too few clips are in view.
     func peekOrigin(with targets: [ClipTarget]) {
         guard origin == nil, !targets.isEmpty else { return }
-        var votes = [Int: Int]()
-        vote(Dictionary(grouping: targets, by: \.name), into: &votes)
-        if let best = votes.max(by: { $0.value < $1.value }), best.value >= min(3, targets.count) { origin = best.key }
+        origin = offset(from: drawn(named: Set(reference(targets).map(\.name))), against: reference(targets))
     }
 
-    /// Each drawn clip votes for the offsets that would line it up with a clip of the same name.
-    private func vote(_ byName: [String: [ClipTarget]], into votes: inout [Int: Int]) {
-        for item in drawn(named: Set(byName.keys)) {
-            for candidate in byName[item.name] ?? [] { votes[item.start - candidate.start, default: 0] += 1 }
+    /// The clips to line the view up with: the whole timeline when it is known, which leaves far less room for a coincidence.
+    private func reference(_ targets: [ClipTarget]) -> [ClipTarget] { known.isEmpty ? targets : known }
+
+    /// The offset between drawn timecodes and timeline frames that the drawn clips agree on, or nil when they do not clearly agree.
+    private func offset(from drawn: [Drawn], against clips: [ClipTarget]) -> Int? {
+        // The same clip seen in two views counts once.
+        var seen = Set<String>()
+        let unique = drawn.filter { seen.insert("\($0.name)|\($0.start)|\($0.end)").inserted }
+        return Self.offset(drawn: unique.map { ($0.name, $0.start) }, clips: clips.map { ($0.name, $0.start) })
+    }
+
+    /// Each drawn clip votes for every offset that would put it on a clip of the same name. The true offset gets a vote
+    /// from every drawn clip. A wrong one only gets votes by coincidence. The winner must be clear: at least two votes
+    /// when more than one clip is drawn, and more votes than any other offset.
+    nonisolated static func offset(drawn: [(name: String, start: Int)], clips: [(name: String, start: Int)]) -> Int? {
+        let starts = Dictionary(grouping: clips, by: \.name).mapValues { Set($0.map(\.start)) }
+        var votes = [Int: Int]()
+        var voters = 0
+        for item in drawn {
+            guard let candidates = starts[item.name] else { continue }
+            voters += 1
+            for start in candidates { votes[item.start - start, default: 0] += 1 }
         }
+        let ranked = votes.sorted { $0.value > $1.value }
+        guard let best = ranked.first, best.value >= min(2, voters) else { return nil }
+        if ranked.count > 1, ranked[1].value == best.value { return nil }
+        return best.key
     }
 
     // MARK: Volume
@@ -326,14 +379,20 @@ final class MixDriver {
     private func openAudioInspector() async throws {
         if !inspectorContainers.isEmpty, control("volume slider") != nil { return }
         let quick = FinalCut.panelsToSkip.union(["AXScrollArea"])
-        if let toggle = search(fcp.window, skipping: quick, depth: 16, { $0.role == "AXCheckBox" && $0.string("AXDescription") == "Show or hide the Inspector" }),
-           (toggle.attribute("AXValue") as? NSNumber)?.boolValue == false {
+        if let toggle = inspectorToggle(), (toggle.attribute("AXValue") as? NSNumber)?.boolValue == false {
             _ = toggle.press()
+            openedInspector = true
             try await pause(700)
         }
         for _ in 0..<4 {
             if let tab = search(fcp.window, skipping: quick, depth: 18, { $0.role == "AXCheckBox" && $0.string("AXDescription") == "Audio Inspector" }),
                (tab.attribute("AXValue") as? NSNumber)?.boolValue == false {
+                // Remember the tab that was showing, to put it back at the end.
+                if earlierTab == nil {
+                    earlierTab = tab.element("AXParent")?.children.first {
+                        $0.role == "AXCheckBox" && $0.string("AXDescription").hasSuffix("Inspector") && ($0.attribute("AXValue") as? NSNumber)?.boolValue == true
+                    }
+                }
                 _ = tab.press()
                 try await pause(600)
             }
@@ -346,6 +405,10 @@ final class MixDriver {
             try await pause(500)
         }
         throw CaptionError("Could not find the Audio inspector. Show the inspector (Command-4) and try again.")
+    }
+
+    private func inspectorToggle() -> AXUIElement? {
+        search(fcp.window, skipping: FinalCut.panelsToSkip.union(["AXScrollArea"]), depth: 16) { $0.role == "AXCheckBox" && $0.string("AXDescription") == "Show or hide the Inspector" }
     }
 
     /// A control in the inspector. Final Cut rebuilds the inspector for each selection, so this looks outward from where it was.

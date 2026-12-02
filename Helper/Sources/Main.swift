@@ -66,7 +66,13 @@ final class CaptionService: NSObject, NSApplicationDelegate {
             statusFile = URL(fileURLWithPath: arguments[index + 1])
             arguments.removeSubrange(index...(index + 1))
         }
-        if let index = arguments.firstIndex(of: "--only-project"), index + 1 < arguments.count {
+        if let index = arguments.firstIndex(of: "--only-project") {
+            // The guard must never fall away silently: without a name after it, nothing runs.
+            guard index + 1 < arguments.count, !arguments[index + 1].isEmpty, !arguments[index + 1].hasPrefix("--") else {
+                report("--only-project needs a project name. Nothing was changed.", final: true)
+                quit(after: 0.1)
+                return
+            }
             onlyProject = arguments[index + 1]
             arguments.removeSubrange(index...(index + 1))
         }
