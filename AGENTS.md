@@ -62,6 +62,8 @@ How levels are measured (`MixLevels`), since 2.3.0:
 - A project opens without the mouse: File → Open Library, select the event row in the sidebar outline, set the browser's selected children to the project, then Clip → Open Clip. In the probe: `sidebar <event>`, `browseritem <project> select`, `menu Clip "Open Clip"`. `nav back` returns to the timeline that was open before.
 - The copied timeline does not say what timecode the project starts at. That only comes from the timecodes of drawn clips (`MixDriver.calibrate`, or `peekOrigin` without scrolling).
 - An FCPXML with `<import-options><option key="library location" value="file:///…/Name.fcpbundle"/>` imports into that library, creating it, with no dialog: `open -g -a "Final Cut Pro" file.fcpxml`. A project's `tcStart` and the `offset` of its spine clips are both in timeline time, so a project starting at one hour has its first clip at one hour.
+- File → Close Library names the library of the open timeline, not the row selected in the sidebar, at least while Final Cut is in the background. Only ever choose it by its full title, such as `Close Library “Scratch”`, so it cannot close the user's library. The probe's `menu` mode matches the exact title. When it does not match, leave the scratch library open and tell the user.
+- The timecode display under the viewer is not redrawn while Final Cut is in the background. It can show another project's time and format. Do not judge the playhead by it then.
 - If the XML is invalid, Final Cut shows a modal "Import XML" alert that blocks the app until dismissed. The probe's `dialog` mode lists alerts and `dialog OK` presses a button. `adjust-loudness` is not allowed directly inside `asset-clip`.
 
 ## Testing rules
@@ -102,5 +104,6 @@ swiftc -parse-as-library Helper/Sources/{Accessibility,BinaryPlist,KeyedArchive,
 
 - 2.3.0 is released and installed on the user's MacBook: per-channel measuring, the report's stereo warnings and Final Cut timecodes, one undo record per project, a clip one step under +12 dB now takes that step so it can get gain, `openReport`, and rehearsals that put the editor's selection and keyboard focus back.
 - Tested live with 2.3.0 on the two scratch projects: a full run (six volume changes and one Gain effect, confirmed by re-reading the timeline, second pass wants nothing), Undo, and Undo after the helper was killed partway through a run. This covers drop-frame, 23.976 and a 01:00:00:00 start, which had not been tested before.
+- After the tests, Final Cut was returned to the user's project, the sidebar selection was put back, and the test copies of the helper and the probe were removed from the MacBook. The scratch library is still open in the sidebar because Close Library could not be chosen safely.
 - The user's real project has not been re-balanced with 2.3.0. Planned offline from a saved copy of its timeline, a new run would raise 71 speech clips by 2 to 3 dB (the ones false peaks were holding back), lower one, and lower one music track by 2 dB. That is the user's call: tell them, do not run it for them.
 - Both test suites pass.
