@@ -23,8 +23,9 @@ final class MixDriver {
     let project: String
     let rate: Int
     let totalFrames: Int
-    private let bar: AXUIElement
     private let scrollArea: AXUIElement
+    /// The timeline's horizontal scroll bar. There is none while the whole timeline fits in the view, as after Zoom to Fit.
+    private var bar: AXUIElement? { scrollArea.element("AXHorizontalScrollBar") }
     /// Frame count of the timecode the project starts at, once `calibrate` or `peekOrigin` has worked it out.
     private(set) var origin: Int?
     /// True once a drop-frame timecode has been seen in the timeline.
@@ -48,12 +49,9 @@ final class MixDriver {
         project = fcp.projectName
         var parent = fcp.area.element("AXParent")
         while let current = parent, current.role != "AXScrollArea" { parent = current.element("AXParent") }
-        guard let scroll = parent, let bar = scroll.element("AXHorizontalScrollBar") else {
-            throw CaptionError("Could not find the timeline's scroll bar.")
-        }
+        guard let scroll = parent else { throw CaptionError("Could not find the timeline's scrolling area.") }
         scrollArea = scroll
-        self.bar = bar
-        startingScroll = bar.attribute("AXValue")
+        startingScroll = scroll.element("AXHorizontalScrollBar")?.attribute("AXValue")
     }
 
     // MARK: Basics
@@ -160,7 +158,7 @@ final class MixDriver {
         }
         zoomSteps = 0
         guard stillOurs() else { return }
-        if let startingScroll { _ = bar.set("AXValue", startingScroll) }
+        if let startingScroll, let bar { _ = bar.set("AXValue", startingScroll) }
         if openedEffects, fcp.isChecked(["Window", "Show in Workspace", "Effects"]) {
             try? await fcp.choose(["Window", "Show in Workspace", "Effects"])
             openedEffects = false
@@ -186,6 +184,8 @@ final class MixDriver {
     }
 
     private func scroll(to fraction: Double) async throws {
+        // With no scroll bar the whole timeline is in view already.
+        guard let bar else { return }
         _ = bar.set("AXValue", max(0, min(1, fraction)) as CFNumber)
         try await pause(650)
     }
