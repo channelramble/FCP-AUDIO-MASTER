@@ -1,5 +1,5 @@
 #!/bin/zsh
-# Install a user-owned Motion title beside the editor's other custom titles.
+# Install FCP Audio Master: the SF Outline caption title, the helper app, and the caption shortcut.
 set -euo pipefail
 cd -- "${0:A:h}"
 label='SF Outline'
@@ -37,7 +37,7 @@ else
 fi
 "$PWD/Helper/install.zsh"
 
-# Give the Services command its shortcut. macOS keeps service shortcuts in the pbs domain,
+# Give the caption command its shortcut. macOS keeps service shortcuts in the pbs domain,
 # and AppKit can leave the menu item blank until the app has an explicit binding too.
 service='com.channelramble.sf-outline-captions.quotes - Generate Quoted Captions - quoteCaptions'
 if ! /usr/bin/defaults read pbs NSServicesStatus 2>/dev/null | /usr/bin/grep -Fq "$service"; then
@@ -48,4 +48,5 @@ if ! /usr/bin/defaults read "$domain" NSUserKeyEquivalents 2>/dev/null | /usr/bi
   /usr/bin/defaults write "$domain" NSUserKeyEquivalents -dict-add 'Generate Quoted Captions' '@$j'
 fi
 print 'If Final Cut was open during installation, reopen it once to load the shortcut.'
-print 'In Final Cut, click a speaking clip and press Command–Shift–J.'
+print 'In Final Cut, click a speaking clip and press Command–Shift–J for captions.'
+print 'To level a finished project, choose Final Cut Pro → Services → Balance Project Audio.'

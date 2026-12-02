@@ -3,19 +3,19 @@
 <plist version="1.0">
 <dict>
 	<key>CFBundleDisplayName</key>
-	<string>SF Outline Quotes</string>
+	<string>FCP Audio Master</string>
 	<key>CFBundleExecutable</key>
-	<string>SFOutlineQuotes</string>
+	<string>FCPAudioMaster</string>
 	<key>CFBundleIdentifier</key>
 	<string>com.channelramble.sf-outline-captions.quotes</string>
 	<key>CFBundleName</key>
-	<string>SF Outline Quotes</string>
+	<string>FCP Audio Master</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>2.1.0</string>
+	<string>2.2.0</string>
 	<key>CFBundleVersion</key>
-	<string>10</string>
+	<string>11</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>26.0</string>
 	<key>LSUIElement</key>
@@ -38,7 +38,7 @@
 			<key>NSMessage</key>
 			<string>quoteCaptions</string>
 			<key>NSPortName</key>
-			<string>SFOutlineQuotes</string>
+			<string>FCPAudioMaster</string>
 			<key>NSRequiredContext</key>
 			<dict>
 				<key>NSApplicationIdentifier</key>
@@ -52,7 +52,7 @@
 		</dict>
 		<dict>
 			<key>NSPortName</key>
-			<string>SFOutlineQuotes</string>
+			<string>FCPAudioMaster</string>
 			<key>NSRequiredContext</key>
 			<dict>
 				<key>NSApplicationIdentifier</key>
@@ -73,7 +73,7 @@
 		</dict>
 		<dict>
 			<key>NSPortName</key>
-			<string>SFOutlineQuotes</string>
+			<string>FCPAudioMaster</string>
 			<key>NSRequiredContext</key>
 			<dict>
 				<key>NSApplicationIdentifier</key>

@@ -4,33 +4,27 @@ This file is the handoff. **Keep it current and push it with your work**, so ano
 
 ## What this is
 
-A Final Cut Pro helper for one creator's workflow, run from Final Cut's Services menu:
+**FCP Audio Master**: a Final Cut Pro helper for one creator's workflow, run from Final Cut's Services menu:
 
-- **Generate Quoted Captions** (⇧⌘J): transcribes the selected clip on device and pastes editable SF Outline titles with the words in straight quotes.
 - **Balance Project Audio**: levels a finished project. Speech to one level, music under it, Gain on quiet speech, a report with a review of the edit.
 - **Undo Audio Balance**: puts every clip back.
+- **Generate Quoted Captions** (⇧⌘J): transcribes the selected clip on device and pastes editable SF Outline titles with the words in straight quotes.
 
-The repo was renamed from `sf-outline-captions` to `FCP-AUDIO-MASTER`. Version 2.1.0 is released and installed on the user's MacBook.
+The project was called SF Outline Captions until 2.2.0, and the helper app SF Outline Quotes. Three old names are kept on purpose, do not rename them:
+
+- The bundle identifier `com.channelramble.sf-outline-captions.quotes`. The Accessibility permission, the saved preferences and the ⇧⌘J shortcut are tied to it.
+- The caption title "SF Outline" and its path under Motion Templates (`Outline Captions/SF Outline`). Existing projects reference it.
+- `.sf-outline-installed-sha256`, the checksum file beside the installed title.
 
 ## Next (the user's open request)
 
-1. **Rename everything to match "FCP Audio Master"**, and rewrite the README to say this is a Final Cut Pro extension that handles audio mixing, music mixing and automatic captions.
+1. ~~Rename everything to "FCP Audio Master" and rewrite the README.~~ Done in 2.2.0.
 2. **Test and iterate further to improve the app and the balancing.**
 3. Keep this file updated and synced as you go.
 
-Plan worked out for the rename, not started:
-
-- Keep the bundle identifier `com.channelramble.sf-outline-captions.quotes`. The Accessibility permission, the saved preferences and the ⇧⌘J shortcut are all tied to it. Changing it makes the user grant permission again.
-- Rename the app to `FCP Audio Master.app`, the executable to `FCPAudioMaster`, and `NSPortName` in `Helper/Info.plist` to match the executable (all three Services entries). Update `Helper/build.zsh`, `Helper/install.zsh`, `Install.command`, user-facing strings in `Helper/Sources`, and the release ZIP folder name.
-- `Helper/install.zsh` must remove the old `SF Outline Quotes.app` after installing the new one and unregister it (`lsregister -u`), or the Services menu shows duplicates.
-- Do **not** rename the caption title "SF Outline" or its path under Motion Templates. Existing projects reference it.
-- Move the undo record's folder in Application Support from `SF Outline Captions` to the new name, migrating an existing file.
-- Rename the titles of the existing GitHub releases (`gh release edit --title`). Cut the renamed build as 2.2.0.
-- After installing, confirm the helper still has Accessibility: run it with `--balance-plan <dir>` and check it does not ask for permission.
-
 Ideas for improving the balancing, in rough order of value:
 
-- Fix clips that have a quiet part and a loud part automatically. It works by hand: select the clip, Mark → Set Range Start, step with Mark → Next → Frame, Set Range End, then Modify → Adjust Volume. The report already lists these clips (`spread` ≥ 8 dB).
+- Fix clips that have a quiet part and a loud part automatically. It works by hand: select the clip, Mark → Set Range Start, step with Mark → Next → Frame, Set Range End, then Modify → Adjust Volume (the probe's `rangevol` mode does this). The report already lists these clips (`spread` ≥ 8 dB). Undo would have to remove the keyframes this creates, and the balancer skips keyframed clips on later runs.
 - Test on timelines not yet covered: drop-frame, 24 fps, a project that starts at 01:00:00:00, and languages other than English.
 - Test stopping a run midway (choose the command again) and then Undo.
 - Let music come up in stretches with no speech.
@@ -65,8 +59,9 @@ Levels the balancer aims for (`MixTargets`): speech louder moments at −15.5 dB
 - Use a scratch library for anything that modifies. Rehearse on real projects with `--balance-plan <dir>` or `--rehearse <dir>`, which change nothing.
 - Avoid simulated mouse clicks and key presses. Use accessibility actions and menu commands.
 - Say before switching Final Cut's timeline, and put back what you borrow: selection, clipboard, zoom, scroll, open panels.
-- Test and probe apps must carry the helper's bundle identifier and signature to share its Accessibility permission. `Tools/Probe.swift` is that probe: build it with the helper's sources in place of `Main.swift`.
+- Test and probe apps must carry the helper's bundle identifier and signature to share its Accessibility permission. `Tools/Probe.swift` is that probe. `Tools/build-probe.zsh` builds it, without the Services entries so the menu does not list commands twice. Remove the probe app when done.
 - Ship the same binary that was tested. Compare checksums before releasing.
+- Even a rehearsal touches the editor for a second: it focuses the timeline, runs Select All and Copy, then clears the selection. If the user is typing at that moment, their keys land on a fully selected timeline. Before any step that touches Final Cut, check that the Mac has been idle for a couple of minutes (`ioreg -c IOHIDSystem`, `HIDIdleTime`), in the same step.
 
 Machine names, paths, signing details and the user's project names are kept out of this public file. They are in the working agent's local memory notes for this workspace.
 
@@ -77,8 +72,19 @@ swiftc -parse-as-library Helper/Sources/{BinaryPlist,KeyedArchive,ClipArchive,Me
 swiftc -parse-as-library Helper/Sources/{Accessibility,BinaryPlist,KeyedArchive,ClipArchive,MediaLocator,TitleArchive,Captions,FinalCut,MixTimeline,MixLevels,MixPlan,MixDriver,Clipboard}.swift tests/MixTests.swift -o /tmp/mix-tests && /tmp/mix-tests
 ```
 
+## Building, installing, releasing
+
+- `Helper/build.zsh out.app` builds and signs the helper. Set `FCP_AUDIO_MASTER_SIGN_ID` to the signing certificate, or the build is ad-hoc signed and loses the Accessibility permission.
+- `Tools/make-release.zsh <folder> [tested.app]` assembles `FCP-Audio-Master-<version>.zip` from the tracked files and the app you pass. It prints the helper's checksum. Compare it with the installed one.
+- To update an installation, extract the ZIP and run `Install.command`. It removes `SF Outline Quotes.app` if it finds it.
+- `FCPAudioMaster --check` reports the version and whether Accessibility is on, without prompting. Over ssh, launch through `open -Wngj "<app>" --args --status <file> --check`, because the permission only applies to the app launched as an app.
+- `NSPortName` in `Helper/Info.plist` must equal the executable name, or the Services commands do nothing.
+- macOS matches the Accessibility permission by bundle identifier and signing certificate, not by the app's name or path. That is why the rename kept the permission.
+- The undo record lives in `~/Library/Application Support/FCP Audio Master/`. The helper moves the old `SF Outline Captions` folder there the first time a balance or undo runs.
+
 ## Where things stand
 
-- 2.1.0 released and installed. Both test suites pass. The working tree matches `main`.
+- 2.2.0 is released and installed on the user's MacBook. It is the rename plus the `--check` flag. No balancing behaviour changed. Both test suites pass.
+- Checked on the MacBook after installing: Accessibility still on, the old app gone, each Services command listed once, and the caption command answers when chosen from the Services menu. A balance rehearsal with 2.2.0 has not been run yet.
+- All GitHub releases were retitled to "FCP Audio Master <version>".
 - The balancer has run on one real 42-minute, 934-clip project (two passes, verified by re-reading the timeline) and a five-clip scratch project. Undo was tested on the scratch project only.
-- The rename in "Next" has not been started. No code has been changed for it.

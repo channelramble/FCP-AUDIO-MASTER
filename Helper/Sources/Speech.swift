@@ -107,7 +107,7 @@ enum Transcriber {
         var wav = Data("RIFF".utf8) + little(UInt32(36 + samples.count)) + Data("WAVEfmt ".utf8)
         wav += little(UInt32(16)) + little(UInt16(1)) + little(UInt16(1)) + little(UInt32(rate)) + little(UInt32(rate * 2))
         wav += little(UInt16(2)) + little(UInt16(16)) + Data("data".utf8) + little(UInt32(samples.count)) + samples
-        let file = FileManager.default.temporaryDirectory.appendingPathComponent("sf-outline-\(UUID().uuidString).wav")
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("fcp-audio-master-\(UUID().uuidString).wav")
         try wav.write(to: file)
         return file
     }

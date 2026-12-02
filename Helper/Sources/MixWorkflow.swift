@@ -15,8 +15,15 @@ struct MixUndoRecord: Codable {
     var entries: [MixUndoEntry]
 
     static var file: URL {
-        let folder = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("SF Outline Captions", isDirectory: true)
-        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let files = FileManager.default
+        let support = files.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        let folder = support.appendingPathComponent("FCP Audio Master", isDirectory: true)
+        // Versions before 2.2 kept this folder under the helper's old name. Carry it over once, record and all.
+        let earlier = support.appendingPathComponent("SF Outline Captions", isDirectory: true)
+        if !files.fileExists(atPath: folder.path), files.fileExists(atPath: earlier.path) {
+            try? files.moveItem(at: earlier, to: folder)
+        }
+        try? files.createDirectory(at: folder, withIntermediateDirectories: true)
         return folder.appendingPathComponent("last-audio-balance.json")
     }
 }

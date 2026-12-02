@@ -22,7 +22,7 @@ import Foundation
     }
 
     static func main() {
-        let targets = MixTargets(defaults: UserDefaults(suiteName: "sf-outline-mix-tests-\(UUID().uuidString)")!)
+        let targets = MixTargets(defaults: UserDefaults(suiteName: "fcp-audio-master-tests-\(UUID().uuidString)")!)
 
         // Quiet speech is raised to the target.
         var decision = MixPlanner.decide(clip(), levels: levels(peak: -14, trimmed: -16, loud: -23.8, floor: -50), seconds: 5, targets: targets)

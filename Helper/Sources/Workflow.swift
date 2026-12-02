@@ -51,7 +51,7 @@ struct CaptionWorkflow {
         guard !titles.isEmpty else { throw CaptionError("No speech found in “\(item.name)”.") }
 
         guard let template = Bundle.main.url(forResource: "ConnectedTitle", withExtension: "plist").flatMap({ try? Data(contentsOf: $0) }) else {
-            throw CaptionError("SF Outline Quotes is incomplete. Reinstall it.")
+            throw CaptionError("FCP Audio Master is incomplete. Reinstall it.")
         }
         let data = try TitleArchive.clipboard(template: template, titles: titles, clipFrames: clip.frames, format: clip.format, templateFile: Self.templateFile(for: fcp.process))
         if let rehearsal {

@@ -2,7 +2,7 @@
 """Turn a copied SF Outline title into the template the helper pastes from.
 
 Copy one SF Outline title in Final Cut Pro, save the clipboard with
-`SFOutlineQuotes --save-clipboard copied.archive`, then run:
+`FCPAudioMaster --save-clipboard copied.archive`, then run:
 
     python3 Tools/make-title-template.py copied.archive Helper/Resources/ConnectedTitle.plist
 

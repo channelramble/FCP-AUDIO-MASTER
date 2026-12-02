@@ -2,7 +2,7 @@ import AppKit
 
 /// Development probe. Build it with the helper's sources in place of Main.swift, under the
 /// helper's bundle identifier and signature, so it shares the helper's Accessibility permission.
-/// Usage: open -Wngj "SF Outline Quotes.app" --args <output file> <mode> [arguments]
+/// Usage: open -Wngj "FCP Audio Master.app" --args <output file> <mode> [arguments]
 @main struct Probe {
     @MainActor static func main() async {
         let arguments = Array(CommandLine.arguments.dropFirst())
@@ -298,15 +298,17 @@ import AppKit
                 saved.restore(to: pasteboard)
                 _ = fcp.select(before)
             case "service":
-                // Chooses the Services command, but only while a title is selected, so the helper answers with a message and changes nothing.
+                // Chooses the caption command in the Services menu, but only while nothing or one title is selected,
+                // so the helper answers with a message and changes nothing. Add a project name to refuse on any other timeline.
                 let chosen = fcp.selected.map(TimelineItem.init)
-                guard chosen.count == 1, chosen[0].isTitle else { lines.append("refused: select one title first"); break }
+                guard chosen.isEmpty || (chosen.count == 1 && chosen[0].isTitle) else { lines.append("refused: a clip is selected") ; break }
+                guard rest.isEmpty || fcp.projectName == rest[0] else { lines.append("refused: timeline shows \(fcp.projectName)"); break }
                 let item = fcp.menuItem(["Final Cut Pro", "Services", "Generate Quoted Captions"])
                 lines.append("service item key: \(item?.string("AXMenuItemCmdChar") ?? "?") pressed: \(item?.press() == true)")
                 for _ in 0..<6 {
                     try await Task.sleep(nanoseconds: 500_000_000)
                     let windows = (CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]]) ?? []
-                    let ours = windows.filter { ($0[kCGWindowOwnerName as String] as? String ?? "").contains("SF Outline") }
+                    let ours = windows.filter { ($0[kCGWindowOwnerName as String] as? String ?? "").contains("FCP Audio Master") }
                     if !ours.isEmpty { lines.append("notice window: \(ours.map { "\($0[kCGWindowBounds as String] ?? "") layer \($0[kCGWindowLayer as String] ?? "")" })"); break }
                 }
             case "front":

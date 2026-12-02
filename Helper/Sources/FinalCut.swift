@@ -62,7 +62,7 @@ struct FinalCut {
 
     init() throws {
         guard AXIsProcessTrusted() else {
-            throw CaptionError("Turn on SF Outline Quotes in System Settings → Privacy & Security → Accessibility.")
+            throw CaptionError("Turn on FCP Audio Master in System Settings → Privacy & Security → Accessibility.")
         }
         guard let process = Self.running else { throw CaptionError("Final Cut Pro is not open.") }
         self.process = process

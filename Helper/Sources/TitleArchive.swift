@@ -29,7 +29,7 @@ enum TitleArchive {
               let prototype = archive.members(anchored).first,
               let info = archive.entries(archive.entries(root)["userInfo"])["copiedItemsPasteboardInfo"],
               let sources = archive.entries(info)["nonAudioComponentSources"] else {
-            throw CaptionError("The caption template inside SF Outline Quotes is damaged. Reinstall it.")
+            throw CaptionError("The caption template inside FCP Audio Master is damaged. Reinstall it.")
         }
         let scale = format.frameDuration.timescale
         let perFrame = format.frameDuration.value
@@ -52,7 +52,7 @@ enum TitleArchive {
                   let scene = archive.field(value, "data")?.data,
                   let xml = String(data: scene, encoding: .utf8),
                   xml.contains(textToken), xml.contains(lengthToken) else {
-                throw CaptionError("The caption template inside SF Outline Quotes is damaged. Reinstall it.")
+                throw CaptionError("The caption template inside FCP Audio Master is damaged. Reinstall it.")
             }
             let filled = xml
                 .replacingOccurrences(of: textToken, with: xmlEscaped(title.text))
