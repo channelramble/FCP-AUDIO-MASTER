@@ -55,6 +55,9 @@ final class CaptionService: NSObject, NSApplicationDelegate {
     private var statusFile: URL?
     private var again = false
     private var onlyProject: String?
+    /// When set, a run is stopped as soon as a progress message contains this text, the way choosing the command
+    /// again stops it. Used when testing what a stop leaves behind.
+    private var stopAt: String?
 
     func applicationWillFinishLaunching(_ notification: Notification) {
         NSApp.servicesProvider = self
@@ -74,6 +77,10 @@ final class CaptionService: NSObject, NSApplicationDelegate {
                 return
             }
             onlyProject = arguments[index + 1]
+            arguments.removeSubrange(index...(index + 1))
+        }
+        if let index = arguments.firstIndex(of: "--stop-at"), index + 1 < arguments.count {
+            stopAt = arguments[index + 1]
             arguments.removeSubrange(index...(index + 1))
         }
         if let index = arguments.firstIndex(of: "--again") {
@@ -140,7 +147,9 @@ final class CaptionService: NSObject, NSApplicationDelegate {
                 report(try await (undo ? balance.undo() : balance.run()), final: true)
             } catch {
                 failed = true
-                report(error is CancellationError ? "Stopped. Changes made so far are kept. Services › Undo Audio Balance puts them back." : error.localizedDescription, final: true)
+                let stopped = undo ? "Undo stopped partway. Choose Services › Undo Audio Balance again to finish it."
+                                   : "Stopped. Changes made so far are kept. Services › Undo Audio Balance puts them back."
+                report(error is CancellationError ? stopped : error.localizedDescription, final: true)
             }
             NSSound(named: failed ? "Basso" : "Glass")?.play()
             job = nil
@@ -176,6 +185,10 @@ final class CaptionService: NSObject, NSApplicationDelegate {
         UserDefaults.standard.set(message, forKey: "lastStatus")
         notice.show(message)
         if final, let statusFile { try? message.write(to: statusFile, atomically: true, encoding: .utf8) }
+        if !final, let stopAt, message.contains(stopAt) {
+            self.stopAt = nil
+            job?.cancel()
+        }
     }
 
     private func quit(after seconds: TimeInterval) {
