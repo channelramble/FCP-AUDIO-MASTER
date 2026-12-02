@@ -47,7 +47,7 @@ The Gain step needs the **Gain** effect to be listed in the Effects browser, so 
 
 ## Install
 
-1. Download the ZIP from [GitHub Releases](https://github.com/channelramble/sf-outline-captions/releases/latest), extract it, and double-click **Install.command**. It installs the SF Outline title, the helper app **SF Outline Quotes**, and the ⇧⌘J shortcut.
+1. Download the ZIP from [GitHub Releases](https://github.com/channelramble/FCP-AUDIO-MASTER/releases/latest), extract it, and double-click **Install.command**. It installs the SF Outline title, the helper app **SF Outline Quotes**, and the ⇧⌘J shortcut.
 2. In **System Settings → Privacy & Security → Accessibility**, turn on **SF Outline Quotes**. The helper needs this to read the selected clip and paste the titles. An installation that already had the permission keeps it.
 3. If Final Cut Pro was open during installation, reopen it once so it loads the shortcut.
 
