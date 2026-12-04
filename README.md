@@ -1,11 +1,12 @@
 # FCP Audio Master
 
-A Final Cut Pro extension that mixes a project's audio, sets the music under the voices, and writes captions automatically. It adds three commands to **Final Cut Pro → Services**:
+A Final Cut Pro extension that mixes a project's audio, sets the music under the voices, and writes captions automatically. It adds four commands to **Final Cut Pro → Services**:
 
 | Command | What it does |
 | --- | --- |
-| **Balance Project Audio** | Audio mixing and music mixing for a finished edit. Every speaking clip is brought to one level, every music track is set under the speech, and a report lists what changed and what to look at. |
-| **Undo Audio Balance** | Puts every clip back as it was before the balance. |
+| **Balance Project Audio** | Audio mixing. Every speaking clip is brought to one level, and a clip with quiet parts and loud parts is evened out inside. It never touches music. |
+| **Balance Project Music** | Music mixing. Every music track is set under the speech. It never touches anything else. |
+| **Undo Audio Balance** | Puts every clip back as it was before either balance. |
 | **Generate Quoted Captions** (⇧⌘J) | Automatic captions. Transcribes the selected clip on your Mac and adds editable titles with the spoken words in quotation marks. |
 
 Everything runs on your Mac. Nothing is uploaded.
@@ -24,31 +25,34 @@ The release helper is signed with an Apple Development certificate. It has not b
 
 ## Mix a project's audio
 
-When the edit is finished, open the project and choose **Final Cut Pro → Services → Balance Project Audio**. Leave Final Cut alone while it works. A message at the bottom of the screen shows progress, and a long video takes several minutes. Choosing the command again stops it and puts the timeline's zoom, scroll position and panels back.
+Voices and music have a command each, and neither changes what the other one sets. Balance the voices when the talking is in place. Balance the music when the music is in. Run either one again whenever you like: a clip that is already at its level is left alone.
 
-It measures the actual sound of every clip, so footage from different microphones is handled clip by clip. A stereo clip is measured one channel at a time, so its peaks are the ones Final Cut's meters show.
+Open the project and choose **Final Cut Pro → Services → Balance Project Audio** or **Balance Project Music**. Nothing needs to be selected. Leave Final Cut alone while it works. A message at the bottom of the screen shows progress, and a long video takes several minutes. Choosing the command again stops it and puts the timeline's zoom, scroll position and panels back.
 
-### Voices
+Both commands measure the actual sound of every clip, so footage from different microphones is handled clip by clip. A stereo clip is measured one channel at a time, so its peaks are the ones Final Cut's meters show.
+
+### Balance Project Audio: the voices
 
 - **Speech** is brought to one level, with peaks around −6 to −3 dB on Final Cut's meters and nothing that lasts above −1 dB. The crests of taps, bumps and hard consonants, a hundredth of a second in a whole clip, are let through and clipped: that cannot be heard, and holding a whole clip down for them would leave its speech far too quiet.
+- **A clip with quiet parts and loud parts is evened out inside.** One volume cannot serve such a clip: set for the loud part, the quiet part stays quiet. So the clip is split at its pauses, each stretch of speech is measured and set as if it were a clip of its own, and the clip's volume moves from one stretch to the next inside the pause between them. You see this as keyframes on the clip's volume line. They stay with the pieces when you cut the clip later.
 - **Quiet speech already at Final Cut's +12 dB limit** gets a Gain effect, but only where speech recognition hears real words and the background noise would stay low.
-- **Clips without speech** are never raised. Loud ones are lowered.
+- **A voice-over** recorded as a sound file is a voice, not music. A sound file with the pauses of talking is checked with speech recognition, and when it hears steady, clear words the clip is balanced as speech. Give a clip the Music role to make sure it is always treated as music.
+- **Clips without speech** are never raised. Loud ones are lowered. Room tone between two sentences follows the speech around it, so it does not swell and sink.
 - **Loudness** is switched off on clips that have it, so their measured level is the real one. Voice Isolation is left on.
 
-### Music
+### Balance Project Music: the music
 
 - **Music** (sound files of eight seconds or longer, and shorter pieces cut from the same files) is set about 24 dB under the speech: audible, in the background.
 - **A track cut into pieces** gets one volume for all its pieces, taken from the longest one. A quiet ending is not raised while the rest is lowered, so there is no jump at a cut.
-- **A voice-over** recorded as a sound file is not music. A sound file with the pauses of talking is checked with speech recognition, and when it hears steady, clear words the clip is balanced as speech. Give a clip the Music role to make sure it is always treated as music.
 - Each track is also measured in the range where voices sit, 300 to 3400 Hz. A track that is busy there is set up to 3 dB lower, so it does not compete with the words. A track with little there is set slightly higher.
 
 ### What it leaves alone
 
-Muted clips, clips with volume keyframes, clips with a speed change, and sound effects stay as they are. So do stray words: a clip under 1.5 seconds that is very quiet is not raised.
+Muted clips, clips with a speed change, and sound effects stay as they are. So does a clip with volume keyframes of your own: only keyframes the balancer made itself are ever replaced. Stray words stay too: a clip under 1.5 seconds that is very quiet is not raised.
 
 ### Snapshot, report and undo
 
-Before changing anything, it takes a **snapshot of the project** in the same event. When it finishes, it re-reads the timeline to confirm each change and opens a report from `~/Movies/Audio Balance Reports`. The report lists:
+Before changing anything, each command takes a **snapshot of the project** in the same event. When it finishes, it re-reads the timeline to confirm each change and opens a report from `~/Movies/Audio Balance Reports`. The music command's report lists the music it set. The audio command's report lists:
 
 - every change;
 - what could not be fixed: clips still quiet, recordings that distorted at the source, clips with a quiet part and a loud part;
@@ -56,7 +60,7 @@ Before changing anything, it takes a **snapshot of the project** in the same eve
 
 Times in the report are the timecodes Final Cut shows, so you can type one into the timecode display to jump to the clip.
 
-**Final Cut Pro → Services → Undo Audio Balance** puts back the volume, Gain amount and Loudness setting of every clip the balancer changed in the open project. If you balanced the project more than once, it returns each clip to how it was before the first run. Each project keeps its own undo, so balancing a second project does not cost you the first one's. Undo re-reads the timeline when it is done. If a clip could not be put back, it says which, and choosing the command again tries those clips once more.
+**Final Cut Pro → Services → Undo Audio Balance** puts back the volume, Gain amount and Loudness setting of every clip either command changed in the open project, voices and music alike, and takes off the volume keyframes the balancer made. If you balanced the project more than once, it returns each clip to how it was before the first run. Each project keeps its own undo, so balancing a second project does not cost you the first one's. Undo re-reads the timeline when it is done. If a clip could not be put back, it says which, and choosing the command again tries those clips once more.
 
 ### Change the levels
 
@@ -68,7 +72,10 @@ defaults write com.channelramble.sf-outline-captions.quotes speechLevel -float -
 defaults write com.channelramble.sf-outline-captions.quotes balanceSnapshot -bool false  # skip the project snapshot
 defaults write com.channelramble.sf-outline-captions.quotes keepLoudness -bool true      # leave clips with Loudness on untouched
 defaults write com.channelramble.sf-outline-captions.quotes openReport -bool false       # do not open the report when a run ends
+defaults write com.channelramble.sf-outline-captions.quotes evenOutClips -bool false     # one volume per clip: no evening out inside clips
 ```
+
+With `evenOutClips` switched off, the next **Balance Project Audio** also puts clips it evened out earlier back on one volume and takes their keyframes off.
 
 The Gain step needs the **Gain** effect to be listed in the Effects browser, so leave the browser on **All Video & Audio**. The balancer opens and closes the browser itself.
 
@@ -113,7 +120,7 @@ The settings domain keeps its old name, `com.channelramble.sf-outline-captions.q
 
 `Helper/Sources` holds the Swift helper.
 
-**Audio balance.** The balancer reads the whole timeline by copying it (`MixTimeline.swift`), measures each clip's stretch of its media file (`MixLevels.swift`), decides a change per clip (`MixPlan.swift`), and applies it through Final Cut's own commands: **Modify → Adjust Volume**, the Gain effect, and the Audio inspector (`MixDriver.swift`). Final Cut only lets another app select clips it is currently drawing, so the balancer zooms and scrolls the timeline as it goes and puts the view back afterwards. `MixWorkflow.swift` runs and undoes a balance, `MixUndo.swift` keeps each project's undo record, and `MixReport.swift` writes the report.
+**Audio balance.** The balancer reads the whole timeline by copying it (`MixTimeline.swift`), measures each clip's stretch of its media file (`MixLevels.swift`), decides a change per clip (`MixPlan.swift`), and applies it through Final Cut's own commands: **Modify → Adjust Volume**, the Gain effect, and the Audio inspector (`MixDriver.swift`). Final Cut only lets another app select clips it is currently drawing, so the balancer zooms and scrolls the timeline as it goes and puts the view back afterwards. `MixWorkflow.swift` runs and undoes a balance, `MixUndo.swift` keeps each project's undo record, and `MixReport.swift` writes the report. `MixRides.swift` finds the stretches of speech inside a clip and `MixCurve.swift` reads and writes a clip's volume line. Final Cut has no command that sets a volume line, but it will paste one: the balancer copies the clip, rewrites the copy's volume, and uses **Edit → Paste Attributes** with only Volume ticked to put it back on the same clip.
 
 Loudness is the level of a clip's louder moments: the 90th percentile of 50 ms measurements of the sound between 120 Hz and about 8 kHz. The two channels of a stereo file are added as power, and peaks are taken from the louder channel. Mixing the channels together before measuring, as versions before 2.3 did, reads two matching channels 3 dB too high and reads out-of-phase channels as silence.
 
@@ -146,13 +153,14 @@ Run these from the repository root on a Mac. The style check needs the path to t
 python3 tests/test_style.py "/path/to/Subtitle.moti"
 swiftc -parse-as-library Helper/Sources/{BinaryPlist,KeyedArchive,ClipArchive,MediaLocator,TitleArchive,Captions}.swift tests/CaptionTests.swift -o /tmp/caption-tests
 /tmp/caption-tests Helper/Resources/ConnectedTitle.plist
-swiftc -parse-as-library Helper/Sources/{Accessibility,BinaryPlist,KeyedArchive,ClipArchive,MediaLocator,TitleArchive,Captions,FinalCut,MixTimeline,MixLevels,MixPlan,MixDriver,MixReport,MixUndo,Speech,Clipboard}.swift tests/MixTests.swift -o /tmp/mix-tests
+swiftc -parse-as-library Helper/Sources/{Accessibility,BinaryPlist,KeyedArchive,ClipArchive,MediaLocator,TitleArchive,Captions,FinalCut,MixTimeline,MixLevels,MixPlan,MixDriver,MixReport,MixUndo,MixCurve,MixRides,Speech,Clipboard}.swift tests/MixTests.swift -o /tmp/mix-tests
 /tmp/mix-tests
 ```
 
 The helper has flags for trying things without changing a project. Run it as `"/Applications/FCP Audio Master.app/Contents/MacOS/FCPAudioMaster" <flag>`:
 
 - `--check` prints the installed version and whether the Accessibility permission is on.
+- `--balance-music-plan <folder>` does the same for **Balance Project Music**.
 - `--balance-plan <folder>` rehearses an audio balance on the open project. It measures and writes the report it would produce into that folder, and changes nothing. It also writes `clips.tsv`, every clip's measurements and planned change, and `timeline.archive`, the copy of the timeline it read.
 - `--rehearse <folder>` rehearses captions for the selected clip. It writes the recognized words and the titles it would paste into that folder.
 

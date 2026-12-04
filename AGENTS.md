@@ -6,8 +6,9 @@ This file is the handoff. **Keep it current and push it with your work**, so ano
 
 **FCP Audio Master**: a Final Cut Pro helper for one creator's workflow, run from Final Cut's Services menu:
 
-- **Balance Project Audio**: levels a finished project. Speech to one level, music under it, Gain on quiet speech, a report with a review of the edit.
-- **Undo Audio Balance**: puts every clip back.
+- **Balance Project Audio**: the voices. Speech to one level, a clip with quiet parts and loud parts evened out inside, Gain on quiet speech, a report with a review of the edit. It never changes music.
+- **Balance Project Music**: the music, set under the speech. It never changes anything else.
+- **Undo Audio Balance**: puts every clip back, voices and music alike.
 - **Generate Quoted Captions** (⇧⌘J): transcribes the selected clip on device and pastes editable SF Outline titles with the words in straight quotes.
 
 The project was called SF Outline Captions until 2.2.0, and the helper app SF Outline Quotes. Three old names are kept on purpose, do not rename them:
@@ -26,6 +27,8 @@ Ideas for improving the balancing, in rough order of value:
 
 - Say what is in the way when the Edit menu is disabled. With the Media Import window open, or any sheet, the balance fails with "Final Cut would not run Select All. Click the clip in the timeline and try again", which points the user the wrong way. Look for a dialog or sheet first and name it. `copyTimeline` also gives up on the first menu command that fails, where a second try a moment later would often do.
 - Fix clips that have a quiet part and a loud part automatically. It works by hand: select the clip, Mark → Set Range Start, step with Mark → Next → Frame, Set Range End, then Modify → Adjust Volume (the probe's `rangevol` mode does this). The report already lists these clips (`spread` ≥ 8 dB). Undo would have to remove the keyframes this creates, and the balancer skips keyframed clips on later runs. Blading the clip at the pause and balancing the two halves as ordinary clips may be simpler, but it changes the user's edit, so ask first. The scratch projects have a clip made for this ("QA uneven").
+- Stretches that need more than +12 dB stay quiet in a clip that was evened out, because such a clip gets no Gain effect. One Gain effect for the clip, with the volume line lowered by the same amount everywhere else, would lift them. Needs the speech-recognition check per stretch.
+- Cut an evened-out clip in Final Cut by hand (with Final Cut in front) and run the audio balance and Undo again, to confirm the pieces behave as designed.
 - Protect the loudest instants with a limiter instead of letting them clip. Final Cut's Limiter effect could be applied the way the Gain effect is, but effects come before the clip's volume, so the boost would have to move into the effect. Its controls have not been explored.
 - The loudness figure is the 90th percentile of all 50 ms stretches, silence included. A long uncut clip with pauses therefore reads a few dB lower than the same speech tightly cut. Measuring only the stretches that hold sound would make raw and cut footage agree. It would also shift every reading a little, so check it against the user's finished project first.
 - Find out how Final Cut plays a one-channel file in a stereo project: at full level on both sides, or 3 dB down. The meter assumes 3 dB down (a mono file reads at its own level, two matching channels read 3 dB above one). Exporting the scratch project and measuring "QA mono" against "QA dual" would settle it. If Final Cut plays mono at full level, mono files should read 3 dB higher.
@@ -34,6 +37,8 @@ Ideas for improving the balancing, in rough order of value:
 - Open points from the two reviews: captions are refused on a connected clip that sits above an already captioned one (the check goes by time span alone); a read of a clip's audio cannot be cancelled, so a stopped run waits for the reads in flight; and a file with one track of more than two channels is mixed down by the system with unknown weights.
 
 ## How it works
+
+Voices and music are two commands because the user asked for that on 2026-12-03: "separate the buttons, balance audio and balance music, so the logic doesn't step on the other". Both read and measure the whole timeline. `MixPlanner.limit` then takes every change off the clips the command does not cover (`BalanceScope`). Do not merge them again.
 
 `Helper/Sources`:
 
@@ -65,6 +70,17 @@ How levels are measured (`MixLevels`), since 2.3.0:
 - Clips are measured while they are read (`LevelAccumulator`), never held in memory. Holding them took 3 GB on the user's project at the full sample rate. Measuring it now takes 7 seconds and 150 MB.
 - Reading blocks on the system's decoder, so it runs on a dispatch queue, not on Swift's task threads. With as many blocked task threads as the Mac has cores, the decoder never answers and the run hangs for good. Eight parallel reads were fine on the 12-core MacBook and would have frozen every 8-core Mac at "measured N of M clips".
 
+Evening out inside a clip (`MixRides`, `MixCurve`, `MixPlanner.ride`), since 2.5.0. The user asked for it after balancing 59 long uncut clips: parts of one clip were up to 32 dB apart, and one volume per clip cannot fix that.
+
+- The clip is split at its pauses (`RidePlanner.stretches`, from the 50 ms levels the meter already has: a gap of 0.35 s or more is a pause).
+- Each stretch is read again and measured as if it were a clip cut out on its own, then decided by `MixPlanner.decide`, the same rules as any clip. So the result is what cutting the clip at every pause and balancing the pieces would give.
+- Stretches that want nearly the same volume share one (`RidePlanner.rides`). A word or two never gets a higher volume of its own. Room tone and stray quiet words follow the speech around them, unless that would make them too loud. Without those two rules the level jumped about and the room swelled and sank between sentences.
+- A clip is only evened out when its runs differ by 4 dB or more. Otherwise it keeps one volume, set the old way.
+- The volume moves between runs in the middle of the pause (`RidePlanner.curve`), over 0.3 s at most.
+- On the user's project: 38 of 59 clips, 291 runs. Of 416 real stretches of speech, 382 end within 3 dB of the level. 13 stretches (45 s) need more than Final Cut's +12 dB and stay quiet.
+- `defaults write … evenOutClips -bool false` switches it off, and the next audio balance puts clips evened out earlier back on one volume.
+- Keyframes the balancer made are its own to replace or remove. It knows them by the undo record: the clip's id, or, after the clip has been cut into new clips, its media file (`riddenMedia`). A clip with anyone else's keyframes is still left alone.
+
 What counts as music (`MixPlanner`):
 
 - A sound file with no picture is music when it is 8 seconds or longer, has the Music role, or is cut from a file that plays as music elsewhere in the timeline. Otherwise it is a sound effect and is left alone.
@@ -94,6 +110,12 @@ What counts as music (`MixPlanner`):
 - An FCPXML with `<import-options><option key="library location" value="file:///…/Name.fcpbundle"/>` imports into that library, creating it, with no dialog: `open -g -a "Final Cut Pro" file.fcpxml`. A project's `tcStart` and the `offset` of its spine clips are both in timeline time, so a project starting at one hour has its first clip at one hour.
 - File → Close Library names the library of whatever has the keyboard. With the timeline focused that is the open project's library, whichever row is selected in the sidebar. Select the scratch library's row and give the sidebar the keyboard (probe: `sidebar "<library>" 0 focus`), check the menu now reads `Close Library “<library>”`, and choose it by that full title (probe: `menu File "Close Library “<library>”"`), which cannot match the user's library. Afterwards reselect the user's event and hand the keyboard back with the probe's `focus` mode.
 - Plugging a phone or camera into the Mac makes Final Cut open its Media Import window. While that window is open the Edit menu is disabled, so the balance fails at once with "Final Cut would not run Select All". The probe's `dialog` mode shows the window. It is the user's to close.
+- A clip's volume line is an XML document in its `audioLevelChannelData`: `<parameter name="Volume">` holding a `<curve … value="1">`, with `<keypoint>` elements when it has keyframes. A keypoint's `<time>` is "value timescale flags epoch", in seconds on the clip's own clock, the one `clippedRange` uses, so a clip that starts ten seconds into its media has its first keyframe near ten. `<value>` is plain gain: 1 is 0 dB, 4 is +12 dB and the most allowed. A clip whose volume was never touched has no such document at all.
+- Final Cut has no command that sets a volume line, but Edit → Paste Attributes pastes one. Copy the clip, rewrite the volume in the copied data, put that on the clipboard, select the same clip, choose Paste Attributes, tick Volume and nothing else, pick Keyframe Timing: Maintain, press Paste. The dialog is a window titled "Paste Attributes" and its checkboxes, radio buttons and buttons answer to accessibility. Other boxes may be ticked from last time, and the copied clip's effects appear as boxes too, so untick everything else every time.
+- Pasting a flat volume (a curve with no keypoints) removes the clip's keyframes. That is how Undo and the off switch work.
+- Pasted from another clip with Maintain, keyframe times are carried over relative to the start of each clip. Pasted from a copy of the same clip they stay as written. The balancer always copies the clip itself, so no foreign media is referenced. A clip with no level document gets one from a single Up (+1 dB) first.
+- Trim → Blade, Trim Start and Mark → Go to do nothing useful while Final Cut is in the background, even when the menu shows them enabled. A cut could not be made from the probe, so "balance, cut the clip, balance again" was tested only by removing the clip ids from the undo record and checking the keyframes were still recognised by media file.
+- Clip → Open Clip with a clip selected in the timeline opens that clip on its own, and the timeline's name becomes "Project | Clip". Select the project in the browser first, or use `nav back`.
 - The timeline has no horizontal scroll bar while all of it fits in the view, as after Zoom to Fit (Shift-Z). Before 2.4.0 the balancer refused to start in that state ("Could not find the timeline's scroll bar"). Look the bar up when it is needed and treat its absence as "everything is in view".
 - File → Share is disabled while Final Cut is in the background, so a project cannot be exported without bringing Final Cut to the front.
 - Titles attached to a clip that is partly in view give their timecodes even when they lie past the edge of the view. Tried with a six-second clip 8,500 points wide in a 5,040-point view: all four new captions could be read.
@@ -126,7 +148,7 @@ Machine names, paths, signing details and the user's project names are kept out 
 
 ```sh
 swiftc -parse-as-library Helper/Sources/{BinaryPlist,KeyedArchive,ClipArchive,MediaLocator,TitleArchive,Captions}.swift tests/CaptionTests.swift -o /tmp/caption-tests && /tmp/caption-tests Helper/Resources/ConnectedTitle.plist
-swiftc -parse-as-library Helper/Sources/{Accessibility,BinaryPlist,KeyedArchive,ClipArchive,MediaLocator,TitleArchive,Captions,FinalCut,MixTimeline,MixLevels,MixPlan,MixDriver,MixReport,MixUndo,Speech,Clipboard}.swift tests/MixTests.swift -o /tmp/mix-tests && /tmp/mix-tests
+swiftc -parse-as-library Helper/Sources/{Accessibility,BinaryPlist,KeyedArchive,ClipArchive,MediaLocator,TitleArchive,Captions,FinalCut,MixTimeline,MixLevels,MixPlan,MixDriver,MixReport,MixUndo,MixCurve,MixRides,Speech,Clipboard}.swift tests/MixTests.swift -o /tmp/mix-tests && /tmp/mix-tests
 ```
 
 ## Building, installing, releasing
@@ -141,10 +163,8 @@ swiftc -parse-as-library Helper/Sources/{Accessibility,BinaryPlist,KeyedArchive,
 
 ## Where things stand
 
-- **2.4.1 is released and installed on the user's MacBook.** It changes one rule: the −1 dB ceiling ignores a hundredth of a second of click crests. Unit tests cover it, and it was checked against the 59 source files of the user's project MOTOFOLD. It was not run on a scratch project in Final Cut: the change is in measuring and planning only, and the user was working in Final Cut.
-- The user's second project, MOTOFOLD (mono footage, 59 long uncut clips), was balanced by the user with 2.4.0 on 2026-12-03 and came out about 6 dB too quiet for the reason above. It needs one more run with 2.4.1. Long uncut clips with a quiet part and a loud part still cannot be evened out by one volume per clip: the balance is meant for a cut edit, and a second run after cutting treats each piece on its own.
-- **The user's real project was balanced again with 2.4.0 on 2026-12-02, at their request.** 116 clips changed in four and a half minutes: 71 speech clips raised, 17 lowered, five music pieces brought to their tracks' volume, and 26 quiet clips given a Gain effect. A fresh reading afterwards wanted one clip changed by 1 dB, found no speech sample above −1 dB, and 753 of 827 speech clips within 3 dB of the target. The undo record holds 671 clips, including all 649 values from before the very first balance, unchanged. Final Cut took its own snapshot of the project first.
-- Tested live with 2.4.0 on scratch projects (29.97 drop-frame and 23.976, starting at 01:00:00:00, with a voice-over sound file and a cut music track): a full run, a second pass that wants nothing, a second run with a single clip to change beside a clip of the same name, Undo, a run and an Undo stopped partway and then undone (from the Services menu, and with `--stop-at` after the timeline had been zoomed in), the same with the timeline zoomed to fit, captions on an out-of-phase clip and on a clip wider than the view, and the `--only-project` guards.
-- Not tested live: the path where Loudness cannot be switched off (no clip with Loudness on could be set up from the probe), and anything on a Mac with eight cores (the freeze was reproduced and fixed with a test program on a 10-core Mac).
-- Nothing of the testing is left on the MacBook: the scratch libraries were closed in Final Cut and moved to the Trash with the probe, the scripts and the test reports. To test again, build the probe, copy it and `Tools/remote/` to `~/fcpam-probe`, and make a scratch library with `Tools/qa/`. There is no saved copy of the user's timeline any more: `--balance-plan` writes a new one.
-- Both test suites pass.
+- **2.5.0 is released and installed on the user's MacBook.** It splits the balance into two commands and adds evening out inside clips. Both test suites pass.
+- Tested live with 2.5.0 on a scratch project (29.97 drop-frame, with a 46-second take of six sentences at very different levels): the audio command (voices balanced, two clips evened out, music untouched), the music command (music set, voices untouched), a second pass of each that wants nothing, the off switch, a run stopped while the Paste Attributes step was under way (no dialog left open), Undo of everything, and Undo with the clip ids removed from the record.
+- **Not run on the user's project.** The user stopped the run on MOTOFOLD just before it started, to ask for the two commands. A rehearsal there planned 38 clips to even out. Whether to run it is the user's call: they have the two commands in the Services menu now.
+- MOTOFOLD (mono footage, 59 long uncut clips) was balanced by the user with 2.4.0 and again with 2.4.1. BLACKFRIDAY26 was last balanced with 2.4.0 on 2026-12-02.
+- On the MacBook: a scratch library `/private/tmp/fcpam-qa/FCPAM QA` is open in Final Cut, and `~/fcpam-probe` and `~/fcpam-lab` hold the probe, scripts and lab files. Clear them away when testing is over (see the note on Close Library).

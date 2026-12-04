@@ -7,6 +7,10 @@ struct MixUndoEntry: Codable {
     var volume: Double
     var gain: Double?
     var loudness: Bool
+    /// The balancer gave this clip volume keyframes. It had one flat volume before, and Undo puts that back.
+    var rides: Bool?
+    /// The clip's media file, for a clip given keyframes. A piece cut from the clip later is found by it.
+    var media: String?
 }
 
 /// How a project's clips were before its first audio balance. Each project has its own record,
@@ -15,6 +19,9 @@ struct MixUndoRecord: Codable {
     var project: String
     var date: Date
     var entries: [MixUndoEntry]
+    /// Media files whose clips the balancer gave volume keyframes. After such a clip is cut, its pieces are new
+    /// clips with the same keyframes. This is how a later run knows those keyframes are its own.
+    var riddenMedia: [String]?
 
     /// Where the records are kept.
     static var folder: URL {

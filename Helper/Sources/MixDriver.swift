@@ -494,6 +494,114 @@ final class MixDriver {
         return done
     }
 
+    // MARK: Volume lines
+
+    /// Final Cut's Paste Attributes dialog, once it is up.
+    private func pasteAttributesDialog() async -> AXUIElement? {
+        for _ in 0..<30 {
+            let windows = fcp.application.attribute("AXWindows") as? [AXUIElement] ?? []
+            if let dialog = windows.first(where: { $0.string("AXTitle") == "Paste Attributes" }) { return dialog }
+            try? await Task.sleep(nanoseconds: 100_000_000)
+        }
+        return nil
+    }
+
+    /// With the Paste Attributes dialog open: ticks Volume and nothing else, keeps the keyframes' timing, and pastes.
+    /// If the dialog cannot be put exactly that way, it is cancelled and nothing is pasted.
+    private func confirmVolumePaste() async -> Bool {
+        guard let dialog = await pasteAttributesDialog() else { return false }
+        var boxes = [AXUIElement](), radios = [AXUIElement](), buttons = [AXUIElement]()
+        func collect(_ element: AXUIElement, _ depth: Int) {
+            guard depth < 12 else { return }
+            switch element.role {
+            case "AXCheckBox": boxes.append(element)
+            case "AXRadioButton": radios.append(element)
+            case "AXButton": buttons.append(element)
+            default: break
+            }
+            for child in element.children { collect(child, depth + 1) }
+        }
+        collect(dialog, 0)
+        func isOn(_ element: AXUIElement) -> Bool { (element.attribute("AXValue") as? NSNumber)?.intValue == 1 }
+        // The two headings tick themselves from what is under them.
+        let items = boxes.filter { !["Video Attributes", "Audio Attributes"].contains($0.string("AXTitle")) }
+        for box in items where isOn(box) != (box.string("AXTitle") == "Volume") {
+            _ = box.press()
+            try? await Task.sleep(nanoseconds: 120_000_000)
+        }
+        if let maintain = radios.first(where: { $0.string("AXTitle") == "Maintain" }), !isOn(maintain) { _ = maintain.press() }
+        try? await Task.sleep(nanoseconds: 150_000_000)
+        let ticked = items.filter(isOn).map { $0.string("AXTitle") }
+        let timed = radios.first { $0.string("AXTitle") == "Maintain" }.map(isOn) ?? false
+        guard ticked == ["Volume"], timed, let paste = buttons.first(where: { $0.string("AXTitle") == "Paste" }), paste.press() else {
+            _ = buttons.first { $0.string("AXTitle") == "Cancel" }?.press()
+            return false
+        }
+        // The dialog goes when the paste is done.
+        for _ in 0..<30 {
+            let windows = fcp.application.attribute("AXWindows") as? [AXUIElement] ?? []
+            if !windows.contains(where: { $0.string("AXTitle") == "Paste Attributes" }) { return true }
+            try? await Task.sleep(nanoseconds: 100_000_000)
+        }
+        return false
+    }
+
+    /// The copied clip's level document: where it sits in the archive, and its text.
+    private func levelDocument(in archive: KeyedArchive, clip id: String) -> (slot: Int, text: String)? {
+        var fallback: (Int, String)?
+        for index in 1..<archive.objects.count {
+            guard let stack = archive.reference(index, "audioEffects"), let channels = archive.reference(stack, "audioChannelsData"),
+                  let slot = archive.entries(channels)["audioLevelChannelData"], let blob = archive.objects[slot].data,
+                  let text = String(data: blob, encoding: .utf8), text.contains("<parameter name=\"Volume\"") else { continue }
+            if archive.string(index, "persistentID") == id { return (slot, text) }
+            if fallback == nil { fallback = (slot, text) }
+        }
+        return fallback
+    }
+
+    /// Gives each clip the volume line made for it: a level that moves between the clip's parts, or one flat level,
+    /// which also removes any volume keyframes. Returns the ids of the clips done.
+    ///
+    /// Final Cut has no command that sets a volume line, but it will paste one. So the clip is copied, the copy's
+    /// volume is rewritten, and Paste Attributes puts that volume, and nothing else, back on the same clip.
+    func applyVolumes(_ items: [(target: ClipTarget, curve: VolumeCurve)]) async throws -> Set<String> {
+        guard !items.isEmpty else { return [] }
+        let pasteboard = NSPasteboard.general
+        let type = NSPasteboard.PasteboardType(finalCutClipboardType)
+        var done = Set<String>()
+        for (index, item) in items.enumerated() {
+            progress("Balancing audio: evening out clip \(index + 1) of \(items.count)…")
+            guard try await select(item.target) else { continue }
+            try await pause(250)
+            var written: Data?
+            // A clip whose volume was never touched holds no level document yet. One step up gives it one.
+            for attempt in 0..<2 {
+                let change = pasteboard.changeCount
+                try await fcp.choose(["Edit", "Copy"])
+                for _ in 0..<40 where pasteboard.changeCount == change { try await pause(75) }
+                guard pasteboard.changeCount != change, let copied = pasteboard.data(forType: type), var outer = try? BinaryPlist.read(copied).dict,
+                      let inner = outer["ffpasteboardobject"]?.data, var archive = try? KeyedArchive(data: inner) else { break }
+                if let document = levelDocument(in: archive, clip: item.target.id), let changed = item.curve.written(into: document.text) {
+                    archive.objects[document.slot] = .data(Data(changed.utf8))
+                    outer["ffpasteboardobject"] = .data(archive.data())
+                    written = BinaryPlist.write(.dict(outer))
+                    break
+                }
+                if attempt == 0 { try await step(1) }
+            }
+            guard let written else { continue }
+            try checkProject()
+            pasteboard.clearContents()
+            pasteboard.setData(written, forType: type)
+            try await fcp.choose(["Edit", "Paste Attributes"])
+            // The dialog is answered in a task of its own. A run stopped at this moment would otherwise leave it open.
+            if await Task(operation: { @MainActor in await self.confirmVolumePaste() }).value { done.insert(item.target.id) }
+            try await pause(250)
+        }
+        _ = fcp.select([])
+        return done
+    }
+
     // MARK: Gain effect
 
     /// Makes the Effects browser visible and finds the Gain effect in it.

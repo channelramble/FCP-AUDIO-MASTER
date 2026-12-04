@@ -96,6 +96,10 @@ final class CaptionService: NSObject, NSApplicationDelegate {
             startBalance(undo: false, rehearsal: nil)
         case "--balance-plan" where arguments.count > 1:
             startBalance(undo: false, rehearsal: URL(fileURLWithPath: arguments[1], isDirectory: true))
+        case "--balance-music":
+            startBalance(undo: false, rehearsal: nil, scope: .music)
+        case "--balance-music-plan" where arguments.count > 1:
+            startBalance(undo: false, rehearsal: URL(fileURLWithPath: arguments[1], isDirectory: true), scope: .music)
         case "--undo-balance":
             startBalance(undo: true, rehearsal: nil)
         case "--check":
@@ -128,11 +132,12 @@ final class CaptionService: NSObject, NSApplicationDelegate {
     func balanceAudio(_ pasteboard: NSPasteboard, userData: String?, error: AutoreleasingUnsafeMutablePointer<NSString?>) {
         // Choosing the command again while it runs stops it.
         if let job { job.cancel(); return }
-        startBalance(undo: userData == "undo", rehearsal: nil)
+        // Voices and music have a command each, so that balancing one never moves the other.
+        startBalance(undo: userData == "undo", rehearsal: nil, scope: userData == "music" ? .music : .voices)
     }
 
     /// Balances the open project's audio, or undoes the last balance. These runs take minutes, not seconds.
-    private func startBalance(undo: Bool, rehearsal: URL?) {
+    private func startBalance(undo: Bool, rehearsal: URL?, scope: BalanceScope = .voices) {
         guard job == nil else { return }
         exit?.invalidate()
         job = Task { @MainActor [weak self] in
@@ -140,10 +145,12 @@ final class CaptionService: NSObject, NSApplicationDelegate {
             var failed = false
             do {
                 var balance = AudioBalance()
-                balance.status = { [weak self] in self?.report($0, final: false) }
+                // The run's messages all begin "Balancing audio". A music run says so.
+                balance.status = { [weak self] in self?.report(scope == .music ? $0.replacingOccurrences(of: "Balancing audio", with: "Balancing music") : $0, final: false) }
                 balance.rehearsal = rehearsal
                 balance.onlyProject = onlyProject
-                report(undo ? "Undoing audio balance…" : "Balancing audio…", final: false)
+                balance.scope = scope
+                report(undo ? "Undoing audio balance…" : scope == .music ? "Balancing music…" : "Balancing audio…", final: false)
                 report(try await (undo ? balance.undo() : balance.run()), final: true)
             } catch {
                 failed = true

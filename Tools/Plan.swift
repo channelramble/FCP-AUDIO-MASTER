@@ -5,7 +5,7 @@ import Foundation
 /// Save the copy once with the probe (`copyall <file> <project>`), then run this as often as you like while
 /// working on the meter or the planner. It needs the media files, so run it on the Mac that has them.
 ///
-/// Build: swiftc -parse-as-library -O Helper/Sources/{BinaryPlist,KeyedArchive,ClipArchive,MediaLocator,MixTimeline,MixLevels,MixPlan,MixReport}.swift Tools/Plan.swift -o /tmp/plan
+/// Build: swiftc -parse-as-library -O Helper/Sources/{BinaryPlist,KeyedArchive,ClipArchive,MediaLocator,MixTimeline,MixLevels,MixPlan,MixReport,MixCurve,MixRides}.swift Tools/Plan.swift -o /tmp/plan
 /// Usage: plan <timeline.archive> <output folder> [Final Cut's process id, to find media kept inside a library]
 /// Writes `audio-balance-plan.txt`, the report a balance would produce, and `clips.tsv`, one line per clip with
 /// what was measured and what would change.

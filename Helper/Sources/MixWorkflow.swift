@@ -10,6 +10,8 @@ struct AudioBalance {
     var language = UserDefaults.standard.string(forKey: "language") ?? "en-US"
     /// When set, the balancer refuses to work on any project but this one. Used when testing.
     var onlyProject: String?
+    /// What this run may change: the voices, or the music. Never both.
+    var scope = BalanceScope.voices
 
     /// The open timeline, checked against `onlyProject` in the same step that reads it.
     private func openProject() throws -> FinalCut {
@@ -85,6 +87,59 @@ struct AudioBalance {
         MixPlanner.decideAll(timeline.clips, levels: levels, frameSeconds: timeline.frameSeconds, targets: targets)
     }
 
+    /// Finds the clips with quiet parts and loud parts and gives each part a volume of its own.
+    /// Every stretch of such a clip is measured as if it had been cut out as a clip.
+    private func planRides(_ decisions: inout [MixDecision], timeline: MixTimeline, editor: pid_t) async throws {
+        guard UserDefaults.standard.object(forKey: "evenOutClips") == nil || UserDefaults.standard.bool(forKey: "evenOutClips") else {
+            // Switched off: a clip the balancer evened out on an earlier run goes back to one volume for the whole clip.
+            for index in decisions.indices where decisions[index].clip.ridden {
+                var flat = decisions[index].clip
+                flat.keyframed = false
+                flat.curve = nil
+                flat.volume = 0
+                let seconds = Double(flat.frames) * timeline.frameSeconds
+                let volume = MixPlanner.decide(flat, levels: decisions[index].levels, seconds: seconds, targets: targets).volumeAfter
+                decisions[index].rides = [Ride(start: 0, end: seconds, volume: volume)]
+                decisions[index].rideIsNew = true
+            }
+            return
+        }
+        var jobs = [(clip: Int, stretch: Int, url: URL, start: Double, duration: Double)]()
+        var stretches = [Int: [Stretch]]()
+        for (index, decision) in decisions.enumerated() {
+            let clip = decision.clip
+            guard decision.kind == .speech, let measured = decision.levels, !clip.retimed, !clip.keyframed || clip.ridden,
+                  Double(clip.frames) * timeline.frameSeconds >= 3, let url = clip.media?.url(editor: editor) else { continue }
+            let found = RidePlanner.stretches(windows: measured.windows, loud: measured.loud, floor: measured.floor)
+            guard found.count > 1 else { continue }
+            stretches[index] = found
+            for (number, stretch) in found.enumerated() { jobs.append((index, number, url, clip.sourceStart + stretch.start, stretch.seconds)) }
+        }
+        guard !jobs.isEmpty else { return }
+        status("Balancing audio: measuring the parts of \(MixReport.count(stretches.count, "clip"))…")
+        var levels = [Int: [ClipLevels?]]()
+        for (index, found) in stretches { levels[index] = [ClipLevels?](repeating: nil, count: found.count) }
+        try await withThrowingTaskGroup(of: (Int, Int, ClipLevels?).self) { group in
+            var next = 0
+            func add() {
+                let job = jobs[next]
+                next += 1
+                group.addTask {
+                    try Task.checkCancellation()
+                    return (job.clip, job.stretch, await LevelMeter.levels(of: job.url, from: job.start, duration: job.duration))
+                }
+            }
+            for _ in 0..<min(8, jobs.count) { add() }
+            for try await (clip, stretch, measured) in group {
+                levels[clip]?[stretch] = measured
+                if next < jobs.count { add() }
+            }
+        }
+        for (index, found) in stretches {
+            if let ridden = MixPlanner.ride(decisions[index], stretches: found, levels: levels[index] ?? [], targets: targets) { decisions[index] = ridden }
+        }
+    }
+
     private func target(_ clip: MixClip, _ value: Int) -> ClipTarget {
         ClipTarget(id: clip.id, name: clip.name, start: clip.start - clip.startPad, frames: clip.frames, value: value)
     }
@@ -105,9 +160,19 @@ struct AudioBalance {
         if let focused { _ = focused.set("AXFocused", kCFBooleanTrue) }
         var timeline = try MixTimeline(clipboard: copied)
         guard !timeline.clips.isEmpty else { throw CaptionError("This timeline has no clips with sound.") }
+        // Volume keyframes the balancer made on an earlier run are its own to replace. Anyone else's are left alone.
+        let earlier = MixUndoRecord.load(project: fcp.projectName)
+        let riddenClips = Set((earlier?.entries ?? []).filter { $0.rides == true }.map(\.id)), riddenMedia = Set(earlier?.riddenMedia ?? [])
+        for index in timeline.clips.indices where timeline.clips[index].keyframed {
+            let clip = timeline.clips[index]
+            timeline.clips[index].ridden = riddenClips.contains(clip.id) || clip.mediaKey.map(riddenMedia.contains) == true
+        }
         let measured = try await measure(timeline, editor: editor)
         try await findNarration(in: &timeline, levels: measured.levels, editor: editor)
         var decisions = decide(timeline, measured.levels)
+        if scope == .voices { try await planRides(&decisions, timeline: timeline, editor: editor) }
+        // Voices and music are separate commands. What this one does not cover is measured and named, never changed.
+        decisions = MixPlanner.limit(decisions, to: scope)
         let original = Dictionary(timeline.clips.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
 
         if let rehearsal {
@@ -116,27 +181,39 @@ struct AudioBalance {
             viewer?.known = timeline.clips.map { target($0, 0) }
             viewer?.peekOrigin(with: timeline.clips.map { target($0, 0) })
             let text = MixReport.text(project: fcp.projectName, timeline: MixTimeline.keepingOrder(timeline), decisions: decisions, gains: [:], offline: measured.offline,
-                                      notes: ["Rehearsal only. Nothing in the project was changed."], targets: targets, origin: viewer?.origin ?? 0, dropFrame: viewer?.dropFrame ?? false)
+                                      notes: ["Rehearsal only. Nothing in the project was changed."], targets: targets, origin: viewer?.origin ?? 0, dropFrame: viewer?.dropFrame ?? false, scope: scope)
             try FileManager.default.createDirectory(at: rehearsal, withIntermediateDirectories: true)
-            try text.write(to: rehearsal.appendingPathComponent("audio-balance-plan.txt"), atomically: true, encoding: .utf8)
+            try text.write(to: rehearsal.appendingPathComponent(scope == .music ? "music-balance-plan.txt" : "audio-balance-plan.txt"), atomically: true, encoding: .utf8)
             // For checking the balancer's work: every clip's measurements, and the timeline itself for Tools/Plan.swift.
             try MixReport.table(decisions).write(to: rehearsal.appendingPathComponent("clips.tsv"), atomically: true, encoding: .utf8)
             try copied.write(to: rehearsal.appendingPathComponent("timeline.archive"))
-            let changes = decisions.filter { $0.change != 0 || $0.loudnessOff }.count
+            let changes = decisions.filter { $0.change != 0 || $0.loudnessOff || $0.rideIsNew }.count
             return "Rehearsed: \(changes) of \(MixReport.count(decisions.count, "clip")) would change"
         }
 
         var notes = [String]()
-        let wanted = decisions.filter { $0.change != 0 || $0.loudnessOff }
+        let wanted = decisions.filter { $0.change != 0 || $0.loudnessOff || $0.rideIsNew }
         let driver = try MixDriver(fcp: fcp, rate: timeline.rate, totalFrames: timeline.totalFrames)
         driver.progress = status
         driver.known = timeline.clips.map { target($0, 0) }
         var undo = MixUndoRecord(project: fcp.projectName, date: Date(), entries: [])
         // Balancing the same project again keeps the first run's record, so Undo still returns to how the project started.
-        if let earlier = MixUndoRecord.load(project: fcp.projectName) { undo.entries = earlier.entries }
+        if let earlier {
+            undo.entries = earlier.entries
+            undo.riddenMedia = earlier.riddenMedia
+        }
         func remember(_ id: String) {
             guard let clip = original[id], !undo.entries.contains(where: { $0.id == id }) else { return }
             undo.entries.append(MixUndoEntry(id: id, name: clip.name, volume: clip.volume, gain: clip.gain, loudness: clip.loudness))
+        }
+        /// Notes that the balancer is about to give a clip volume keyframes, so Undo knows to take them off again.
+        func rememberRide(_ id: String) {
+            remember(id)
+            if let index = undo.entries.firstIndex(where: { $0.id == id }) {
+                undo.entries[index].rides = true
+                undo.entries[index].media = original[id]?.mediaKey
+            }
+            if let key = original[id]?.mediaKey, undo.riddenMedia?.contains(key) != true { undo.riddenMedia = (undo.riddenMedia ?? []) + [key] }
         }
         // Without a saved record there is no Undo, so a record that cannot be written stops the run before it changes anything more.
         func save() throws {
@@ -204,6 +281,41 @@ struct AudioBalance {
                 unreached = remaining
                 if !remaining.isEmpty { notes.append("\(remaining.count) clips could not be reached and did not get their full change: " + remaining.prefix(6).map(\.name).joined(separator: ", ")) }
             }
+            // Clips with quiet parts and loud parts: each gets one volume line that moves between its parts.
+            let riding = decisions.filter(\.rideIsNew)
+            if !riding.isEmpty {
+                for decision in riding { rememberRide(decision.clip.id) }
+                try save()
+                try await driver.zoom(toPointsPerFrame: 0.5)
+                try await driver.calibrate(with: riding.map { target($0.clip, 0) })
+                let lines = riding.map { (target($0.clip, 0), RidePlanner.curve($0.rides, origin: $0.clip.curveOrigin)) }
+                var applied = try await driver.applyVolumes(lines)
+                // Closer in for any clip that could not be picked out.
+                let missed = lines.filter { !applied.contains($0.0.id) }
+                if !missed.isEmpty {
+                    try await driver.zoom(toPointsPerFrame: 2)
+                    applied.formUnion(try await driver.applyVolumes(missed))
+                }
+                // Read the timeline again and keep only the lines that are really there.
+                status("Balancing audio: checking…")
+                timeline = try MixTimeline(clipboard: try await driver.snapshot())
+                let now = Dictionary(timeline.clips.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+                var failed = [String]()
+                for index in decisions.indices where decisions[index].rideIsNew {
+                    let decision = decisions[index]
+                    let arrived = now[decision.clip.id].map { clip in
+                        clip.keyframed == (decision.rides.count > 1) && decision.rides.allSatisfy { abs(clip.volume(at: ($0.start + $0.end) / 2) - $0.volume) <= 0.3 }
+                    } ?? false
+                    if !arrived {
+                        failed.append(decision.clip.name)
+                        decisions[index].rides = []
+                        decisions[index].rideIsNew = false
+                        decisions[index].stretchOffsets = []
+                        decisions[index].note = "has a quiet part and a loud part, but its volume line could not be set"
+                    }
+                }
+                if !failed.isEmpty { notes.append("\(MixReport.count(failed.count, "clip")) could not be evened out inside and \(failed.count == 1 ? "keeps" : "keep") one volume: " + failed.prefix(6).joined(separator: ", ")) }
+            }
             // The report says what happened, so a change a clip did not get is taken off its line.
             for missed in unreached {
                 guard let index = decisions.firstIndex(where: { $0.clip.id == missed.id }) else { continue }
@@ -259,14 +371,14 @@ struct AudioBalance {
             _ = undo.save()
 
             // Clips changed by this run. The undo record can hold more, from earlier runs.
-            let changed = decisions.filter { $0.change != 0 || $0.gain != 0 || $0.loudnessOff }.count
+            let changed = decisions.filter { $0.change != 0 || $0.gain != 0 || $0.loudnessOff || $0.rideIsNew }.count
             let text = MixReport.text(project: fcp.projectName, timeline: MixTimeline.keepingOrder(timeline), decisions: decisions, gains: gains, offline: measured.offline, notes: notes, targets: targets,
-                                      origin: driver.origin ?? 0, dropFrame: driver.dropFrame)
+                                      origin: driver.origin ?? 0, dropFrame: driver.dropFrame, scope: scope)
             let folder = FileManager.default.urls(for: .moviesDirectory, in: .userDomainMask)[0].appendingPathComponent("Audio Balance Reports", isDirectory: true)
             try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             let stamp = DateFormatter()
             stamp.dateFormat = "yyyy-MM-dd HHmm"
-            let report = folder.appendingPathComponent("\(fcp.projectName.replacingOccurrences(of: "/", with: "-")) \(stamp.string(from: Date())).txt")
+            let report = folder.appendingPathComponent("\(fcp.projectName.replacingOccurrences(of: "/", with: "-")) \(stamp.string(from: Date()))\(scope == .music ? " music" : "").txt")
             try? text.write(to: report, atomically: true, encoding: .utf8)
             // The report opens when the run ends, unless the `openReport` setting is switched off.
             if UserDefaults.standard.object(forKey: "openReport") == nil || UserDefaults.standard.bool(forKey: "openReport") {
@@ -274,7 +386,11 @@ struct AudioBalance {
                 open.activates = false
                 NSWorkspace.shared.open(report, configuration: open, completionHandler: nil)
             }
-            result = changed == 0 ? "Audio already balanced. Nothing changed." : "Balanced \(MixReport.count(changed, "clip")). Report is in Movies › Audio Balance Reports"
+            if scope == .music {
+                result = changed == 0 ? "Music already balanced. Nothing changed." : "Balanced \(MixReport.count(changed, "music clip")). Report is in Movies › Audio Balance Reports"
+            } else {
+                result = changed == 0 ? "Audio already balanced. Nothing changed." : "Balanced \(MixReport.count(changed, "clip")). Report is in Movies › Audio Balance Reports"
+            }
         } catch {
             _ = undo.save()
             await driver.restoreView(selecting: selection)
@@ -303,30 +419,45 @@ struct AudioBalance {
         driver.known = timeline.clips.map { target($0, 0) }
         driver.progress = { status($0.replacingOccurrences(of: "Balancing audio", with: "Undoing audio balance")) }
         let before = Dictionary(record.entries.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        // Volume keyframes the balancer made are its own to take off. A clip it evened out may have been cut since:
+        // the pieces are new clips, known by their media file, and each gets the flat volume the clip had.
+        let riddenMedia = Set(record.riddenMedia ?? [])
+        func flatVolume(_ clip: MixClip) -> Double? {
+            guard clip.keyframed else { return nil }
+            if let entry = before[clip.id] { return entry.rides == true || clip.mediaKey.map(riddenMedia.contains) == true ? entry.volume : nil }
+            guard let key = clip.mediaKey, riddenMedia.contains(key) else { return nil }
+            return record.entries.first { $0.media == key }?.volume
+        }
         var restored = 0
         var pending = [MixUndoEntry]()
         do {
-            let affected = timeline.clips.filter { before[$0.id] != nil }
+            let affected = timeline.clips.filter { before[$0.id] != nil || flatVolume($0) != nil }
             guard !affected.isEmpty else { throw CaptionError("None of the balanced clips are in this timeline any more.") }
             try await driver.zoom(toPointsPerFrame: 0.5)
             try await driver.calibrate(with: affected.map { target($0, 0) })
 
-            // What is not as it was before the balance. A clip with volume keyframes now is beyond what Undo can restore.
+            // What is not as it was before the balance. A clip with anyone else's keyframes is beyond what Undo can restore.
             func off(_ clip: MixClip) -> Bool {
-                guard let entry = before[clip.id], !clip.keyframed else { return false }
+                if clip.keyframed { return flatVolume(clip) != nil }
+                guard let entry = before[clip.id] else { return false }
                 return abs(clip.volume - entry.volume) > 0.15 || abs((clip.gain ?? 0) - (entry.gain ?? 0)) > 0.6 || (entry.loudness && !clip.loudness)
             }
             let needed = affected.filter(off).count
 
             let steps = affected.compactMap { clip -> ClipTarget? in
-                let change = Int((before[clip.id]!.volume - clip.volume).rounded())
-                return change == 0 || clip.keyframed ? nil : target(clip, change)
+                guard !clip.keyframed, let entry = before[clip.id] else { return nil }
+                let change = Int((entry.volume - clip.volume).rounded())
+                return change == 0 ? nil : target(clip, change)
             }
             _ = try await driver.sweepVolume(steps)
             status("Undoing audio balance: checking…")
             timeline = try MixTimeline(clipboard: try await driver.snapshot())
             // Then one clip at a time, closer in on the second try, so even a clip a few frames long can be picked out.
             for points in [2.0, 4.0] {
+                // A clip the balancer gave volume keyframes gets its one flat volume back, which takes the keyframes off.
+                let flattened = timeline.clips.compactMap { clip -> (ClipTarget, VolumeCurve)? in
+                    flatVolume(clip).map { (target(clip, 0), VolumeCurve(level: $0)) }
+                }
                 // Whole steps cannot restore a value like -23.2, or one that was stopped at +12. Set those exactly.
                 let exact = timeline.clips.compactMap { clip -> (ClipTarget, Double)? in
                     guard let entry = before[clip.id], !clip.keyframed, abs(entry.volume - clip.volume) > 0.05 else { return nil }
@@ -337,8 +468,9 @@ struct AudioBalance {
                     return target(clip, Int((entry.gain ?? 0).rounded()))
                 }
                 let loud = timeline.clips.filter { before[$0.id]?.loudness == true && !$0.loudness }
-                if exact.isEmpty && gains.isEmpty && loud.isEmpty { break }
+                if exact.isEmpty && gains.isEmpty && loud.isEmpty && flattened.isEmpty { break }
                 try await driver.zoom(toPointsPerFrame: points)
+                if !flattened.isEmpty { _ = try await driver.applyVolumes(flattened) }
                 if !exact.isEmpty { _ = try await driver.setVolume(exact) }
                 if !gains.isEmpty { _ = try await driver.applyGain(gains, existing: Set(gains.map(\.id))) }
                 if !loud.isEmpty { _ = try await driver.switchLoudness(loud.map { target($0, 0) }, on: true) }

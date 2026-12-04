@@ -1,7 +1,7 @@
 import Foundation
 
 /// Checks for the audio balancer's parts that do not need Final Cut Pro.
-/// Run: swiftc -parse-as-library Helper/Sources/{Accessibility,BinaryPlist,KeyedArchive,ClipArchive,MediaLocator,TitleArchive,Captions,FinalCut,MixTimeline,MixLevels,MixPlan,MixDriver,MixReport,MixUndo,Speech,Clipboard}.swift tests/MixTests.swift -o /tmp/mix-tests && /tmp/mix-tests
+/// Run: swiftc -parse-as-library Helper/Sources/{Accessibility,BinaryPlist,KeyedArchive,ClipArchive,MediaLocator,TitleArchive,Captions,FinalCut,MixTimeline,MixLevels,MixPlan,MixDriver,MixReport,MixUndo,MixCurve,MixRides,Speech,Clipboard}.swift tests/MixTests.swift -o /tmp/mix-tests && /tmp/mix-tests
 @main struct MixTests {
     static var failures = 0
 
@@ -268,6 +268,106 @@ import Foundation
         // Two clips of one name at one start: neither is taken for the other.
         found = MixDriver.pairing([("x", "Dup", 0, 50), ("y", "Dup", 0, 80)], drawn: [("Dup", 0, 50), ("Dup", 0, 80)])
         expect(found["x"] == 0 && found["y"] == 1, "same start, different ends: \(found)")
+
+        // Finding the stretches of sound in a clip: split at pauses of a third of a second or more.
+        var series = [Float](repeating: -70, count: 400)
+        for index in 20..<120 { series[index] = -35 }       // 1.0 s to 6.0 s, quiet speech
+        for index in 128..<131 { series[index] = -20 }      // a click, too short to be a stretch
+        for index in 140..<300 { series[index] = -20 }      // 7.0 s to 15.0 s, loud speech
+        for index in 180..<184 { series[index] = -70 }      // a breath inside it, too short to be a pause
+        let parts = RidePlanner.stretches(windows: series, loud: -20, floor: -70)
+        expect(parts.count == 2 && abs(parts[0].start - 1) < 0.01 && abs(parts[0].end - 6) < 0.01 && abs(parts[1].start - 7) < 0.01 && abs(parts[1].end - 15) < 0.01, "stretches: \(parts)")
+
+        // Stretches that want nearly the same volume share one, the lowest. Different ones get their own.
+        let four = [Stretch(start: 1, end: 6), Stretch(start: 7, end: 15), Stretch(start: 16, end: 20), Stretch(start: 21, end: 30)]
+        let grouped = RidePlanner.rides(four, volumes: [10, 0, 1, 8])
+        expect(grouped == [Ride(start: 1, end: 6, volume: 10), Ride(start: 7, end: 20, volume: 0), Ride(start: 21, end: 30, volume: 8)], "rides: \(grouped)")
+        // A word or two that would take more volume rides along with what came before. A loud one still comes down.
+        let words = [Stretch(start: 0, end: 6), Stretch(start: 7, end: 8), Stretch(start: 9, end: 15), Stretch(start: 16, end: 17)]
+        expect(RidePlanner.rides(words, volumes: [2, 9, 3, -6]) == [Ride(start: 0, end: 15, volume: 2), Ride(start: 16, end: 17, volume: -6)], "brief stretches: \(RidePlanner.rides(words, volumes: [2, 9, 3, -6]))")
+        // A move of a decibel between two runs is not worth keyframes: they are joined.
+        expect(RidePlanner.rides(four, volumes: [4, 5, 7, 8]) == [Ride(start: 1, end: 30, volume: 4)].map { _ in Ride(start: 1, end: 15, volume: 4) } + [Ride(start: 16, end: 30, volume: 7)], "small moves: \(RidePlanner.rides(four, volumes: [4, 5, 7, 8]))")
+        expect(RidePlanner.rides(four, volumes: [4, 3, 3, 2]).count == 1, "a slow drift is one run: \(RidePlanner.rides(four, volumes: [4, 3, 3, 2]))")
+        expect(RidePlanner.worthRiding(grouped) && !RidePlanner.worthRiding(RidePlanner.rides(four, volumes: [3, 4, 3, 5])), "only parts that differ are worth their own volumes")
+
+        // The volume line holds through each run and moves in the middle of the pause between two runs.
+        let line = RidePlanner.curve(grouped, origin: 100)
+        expect(line.points.count == 4, "two changes, two points each: \(line.points.count)")
+        expect(abs(line.level(at: 103) - 10) < 0.01 && abs(line.level(at: 110) - 0) < 0.01 && abs(line.level(at: 125) - 8) < 0.01, "level in each run")
+        expect(line.points[0].time > 106 && line.points[1].time < 107, "the first change sits inside the first pause: \(line.points[0].time) \(line.points[1].time)")
+        expect(RidePlanner.curve([Ride(start: 0, end: 5, volume: 3)], origin: 0) == VolumeCurve(level: 3), "one run is one flat volume")
+
+        // The volume line is written the way Final Cut writes it, and read back the same.
+        let before = "<ozml><parameter name=\"Volume\" id=\"1001\"><flags>1</flags><curve type=\"1\" default=\"1\" value=\"1\"/></parameter></ozml>"
+        if let document = line.written(into: before), let read = VolumeCurve(document: document) {
+            expect(read.points.count == 4 && abs(read.points[1].level - 0) < 0.001 && abs(read.points[0].time - line.points[0].time) < 0.001, "a volume line survives writing and reading")
+            expect(document.contains("<numberOfKeypoints>4</numberOfKeypoints>") && document.contains("<max>4</max>"), "written as Final Cut expects")
+            let flat = VolumeCurve(level: -2).written(into: document).flatMap { VolumeCurve(document: $0) }
+            expect(flat?.isFlat == true && abs((flat?.level ?? 0) - -2) < 0.001, "a flat volume takes the keyframes off: \(String(describing: flat))")
+        } else { expect(false, "volume line not written") }
+        expect(VolumeCurve(document: "<ozml></ozml>") == nil, "a document without a volume has no line")
+
+        // An uneven clip: each stretch is decided like a clip of its own, and the clip gets rides.
+        let quietPart = levels(peak: -24, trimmed: -26, loud: -33.5, floor: -60), loudPart = levels(peak: -6, trimmed: -8, loud: -17.5, floor: -60)
+        var uneven = MixPlanner.decide(clip(), levels: levels(peak: -6, trimmed: -8, loud: -18, floor: -60), seconds: 20, targets: targets)
+        let two = [Stretch(start: 1, end: 6), Stretch(start: 7, end: 15)]
+        if let evened = MixPlanner.ride(uneven, stretches: two, levels: [quietPart, loudPart], targets: targets) {
+            expect(evened.rides == [Ride(start: 1, end: 6, volume: 12), Ride(start: 7, end: 15, volume: 2)], "the quiet part is raised, the loud part barely: \(evened.rides)")
+            expect(evened.change == 0 && evened.levelAfter == nil && evened.stretchOffsets.count == 2 && evened.rideIsNew, "a ridden clip has no single volume change")
+            // On a later run the clip carries those volumes. Nothing moves, and it is still reported as evened out.
+            var again = evened
+            again.clip.keyframed = true
+            again.clip.ridden = true
+            again.clip.curve = RidePlanner.curve(evened.rides, origin: 0)
+            again.rides = []
+            again.rideIsNew = false
+            if let second = MixPlanner.ride(again, stretches: two, levels: [quietPart, loudPart], targets: targets) {
+                expect(!second.rideIsNew && second.rides == evened.rides, "an evened clip is left as it is on a second run: \(second.rides)")
+            } else { expect(false, "an evened clip was not recognised on a second run") }
+            // If one part has since been made quieter by hand, only then is the line written again.
+            again.clip.curve = RidePlanner.curve([Ride(start: 1, end: 6, volume: 12), Ride(start: 7, end: 15, volume: -6)], origin: 0)
+            expect(MixPlanner.ride(again, stretches: two, levels: [quietPart, loudPart], targets: targets)?.rideIsNew == true, "an evened clip that has drifted is done again")
+            let text = MixReport.text(project: "Test", timeline: MixTimeline(frame: RationalTime(100, 6000)), decisions: [evened], gains: [:], offline: [], notes: [], targets: targets)
+            expect(text.contains("Evened out inside: 1 clip had quiet parts and loud parts") && text.contains("volume by part"), "the report says a clip was evened out")
+        } else { expect(false, "an uneven clip was not evened out") }
+        expect(MixPlanner.ride(uneven, stretches: two, levels: [loudPart, loudPart], targets: targets) == nil, "an even clip keeps one volume")
+        // Room tone between two quiet sentences goes along with them: the volume does not dip and come back.
+        let three = [Stretch(start: 1, end: 6), Stretch(start: 6.5, end: 7.5), Stretch(start: 8, end: 14), Stretch(start: 15, end: 22)]
+        let room = levels(peak: -50, trimmed: -52, loud: -58, floor: -60)
+        if let smooth = MixPlanner.ride(uneven, stretches: three, levels: [quietPart, room, quietPart, loudPart], targets: targets) {
+            expect(smooth.rides == [Ride(start: 1, end: 14, volume: 12), Ride(start: 15, end: 22, volume: 2)], "room tone rides along: \(smooth.rides)")
+        } else { expect(false, "room tone case not evened out") }
+        // Loud noise between them does not: it keeps its own, lower volume.
+        let bang = levels(peak: -8, trimmed: -10, loud: -18, floor: -22)
+        if let guarded = MixPlanner.ride(uneven, stretches: three, levels: [quietPart, bang, quietPart, loudPart], targets: targets) {
+            expect(guarded.rides.count == 4 && guarded.rides[1].volume <= 0, "loud noise is not carried up: \(guarded.rides)")
+        } else { expect(false, "loud noise case not evened out") }
+        // A clip with someone else's keyframes is left alone.
+        expect(MixPlanner.ride(uneven, stretches: two, levels: [levels(peak: -30, trimmed: -32, loud: -40, floor: -44), quietPart], targets: targets) == nil, "noise before one quiet sentence needs no volume of its own")
+        uneven.clip.keyframed = true
+        expect(MixPlanner.ride(uneven, stretches: two, levels: [quietPart, loudPart], targets: targets) == nil, "a clip with the editor's own keyframes is left alone")
+
+        // Voices and music are balanced by separate commands. Each leaves the other's clips exactly as they are.
+        let voiceClip = MixPlanner.decide(clip(), levels: levels(peak: -14, trimmed: -16, loud: -23.8, floor: -50), seconds: 5, targets: targets)
+        let musicClip = MixPlanner.decide(clip(volume: -10, audioOnly: true), levels: levels(peak: -1, trimmed: -2, loud: -10, floor: -14), seconds: 90, targets: targets)
+        let hiss = MixPlanner.decide(clip(), levels: levels(peak: -6, trimmed: -8, loud: -14, floor: -18), seconds: 5, targets: targets)
+        let voicesOnly = MixPlanner.limit([voiceClip, musicClip, hiss], to: .voices)
+        expect(voicesOnly[0].change == 8 && voicesOnly[1].change == 0 && voicesOnly[2].change == -7, "the audio command leaves music alone: \(voicesOnly.map(\.change))")
+        let musicOnly = MixPlanner.limit([voiceClip, musicClip, hiss], to: .music)
+        expect(musicOnly[0].change == 0 && musicOnly[1].change == -19 && musicOnly[2].change == 0, "the music command leaves voices alone: \(musicOnly.map(\.change))")
+        expect(musicOnly[0].kind == .speech && voicesOnly[1].kind == .music, "clips left alone are still named for what they are")
+        var evenedVoice = voiceClip
+        evenedVoice.rides = [Ride(start: 0, end: 2, volume: 6), Ride(start: 3, end: 5, volume: 0)]
+        evenedVoice.rideIsNew = true
+        evenedVoice.loudnessOff = true
+        let spared = MixPlanner.limit([evenedVoice], to: .music)[0]
+        expect(spared.rides.isEmpty && !spared.rideIsNew && !spared.loudnessOff, "the music command plans nothing at all for a voice clip")
+        var scoped = MixTimeline(frame: RationalTime(100, 6000))
+        scoped.clips = [voiceClip.clip, musicClip.clip]
+        let musicReport = MixReport.text(project: "Test", timeline: scoped, decisions: musicOnly, gains: [:], offline: [], notes: [], targets: targets, scope: .music)
+        expect(musicReport.hasPrefix("MUSIC BALANCE: Test") && musicReport.contains("EVERY CHANGE (1)") && musicReport.contains("left exactly as they are") && !musicReport.contains("Speech:"), "the music report covers music only")
+        let voiceReport = MixReport.text(project: "Test", timeline: scoped, decisions: voicesOnly, gains: [:], offline: [], notes: [], targets: targets, scope: .voices)
+        expect(voiceReport.hasPrefix("AUDIO BALANCE: Test") && voiceReport.contains("Music: 1 clip, left exactly as it is") && voiceReport.contains("EVERY CHANGE (2)"), "the audio report says music was left alone")
 
         // Undo records: one per project, and the single record of earlier versions is still honoured.
         let records = FileManager.default.temporaryDirectory.appendingPathComponent("fcp-audio-master-undo-\(UUID().uuidString)", isDirectory: true)

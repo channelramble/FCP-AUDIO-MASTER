@@ -39,11 +39,21 @@ for rate in 2997 2398; do
   ffmpeg -hide_banner -loglevel error -y -f lavfi -i "testsrc2=s=640x360:r=$r" -f lavfi -i "anoisesrc=color=pink:amplitude=0.02:r=48000" -map 0:v -map 1:a \
     -frames:v $frames -t 8.008 -c:v libx264 -preset veryfast -pix_fmt yuv420p -c:a pcm_s16le -ac 2 "qa$rate-noise.mov"
 done
+# One long take the way a camera records it: six sentences at very different levels with pauses between, one channel,
+# and a click at full level in the quietest sentence. This is the clip for evening out the parts inside a clip.
+ffmpeg -hide_banner -loglevel error -y -i n1.wav -i n2.wav -i n3.wav -i n4.wav -i n5.wav -i n7.wav -filter_complex \
+  "[0:a]volume=-14dB,apad=pad_dur=0.7[a];[1:a]apad=pad_dur=0.6[b];[2:a]volume=-9dB,apad=pad_dur=0.8[c];[3:a]volume=-20dB,apad=pad_dur=0.6[d];[4:a]apad=pad_dur=0.7[e];[5:a]volume=-6dB[f];[a][b][c][d][e][f]concat=n=6:v=0:a=1" -ac 1 take.wav
+ffmpeg -hide_banner -loglevel error -y -i take.wav -f lavfi -i "aevalsrc='if(between(t,22.0,22.0003),0.99,0)':s=48000:d=40" -filter_complex "[0:a][1:a]amix=inputs=2:normalize=0:duration=first" -ac 1 -c:a pcm_s16le rides.wav
+for rate in 2997 2398; do
+  if [[ $rate == 2997 ]]; then r=30000/1001; frames=1440; else r=24000/1001; frames=1152; fi
+  ffmpeg -hide_banner -loglevel error -y -f lavfi -i "testsrc2=s=640x360:r=$r" -i rides.wav -filter_complex "[1:a]apad[a]" -map 0:v -map "[a]" \
+    -frames:v $frames -t 48.048 -c:v libx264 -preset veryfast -pix_fmt yuv420p -c:a pcm_s16le -ac 1 "qa$rate-rides.mov"
+done
 # A voice-over: three sentences with pauses, as a sound file with no picture.
 ffmpeg -hide_banner -loglevel error -y -i n1.wav -i n3.wav -i n2.wav -filter_complex "[0:a]apad=pad_dur=0.6[a];[1:a]apad=pad_dur=0.6[b];[a][b][2:a]concat=n=3:v=0:a=1,volume=-6dB" -ac 1 -c:a pcm_s16le qa-narration.wav
 # Stereo music: a few notes with slow movement, different left and right.
 ffmpeg -hide_banner -loglevel error -y -f lavfi -i "sine=f=220:r=48000" -f lavfi -i "sine=f=277.18:r=48000" -f lavfi -i "sine=f=329.63:r=48000" -f lavfi -i "sine=f=880:r=48000" \
   -filter_complex "[0:a]tremolo=f=2:d=0.6[a];[1:a]tremolo=f=3:d=0.7[b];[2:a]tremolo=f=1.5:d=0.5[c];[3:a]tremolo=f=4:d=0.8,volume=-8dB[d];[a][c]amix=inputs=2[l];[b][d]amix=inputs=2[r];[l][r]join=inputs=2:channel_layout=stereo,volume=6dB" \
   -t 70 -c:a pcm_s16le qa-music.wav
-/bin/rm -f s1.aiff s2.aiff s3.aiff s4.aiff s5.aiff s6.aiff s7.aiff n1.wav n2.wav n3.wav n4.wav n5.wav n6.wav n7.wav uneven.wav
+/bin/rm -f s1.aiff s2.aiff s3.aiff s4.aiff s5.aiff s6.aiff s7.aiff n1.wav n2.wav n3.wav n4.wav n5.wav n6.wav n7.wav uneven.wav take.wav rides.wav
 ls

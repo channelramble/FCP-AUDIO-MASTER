@@ -31,6 +31,22 @@ struct MixTargets {
     }
 }
 
+/// Which clips a balance is allowed to change. Voices and music are balanced by separate commands,
+/// so that setting one never moves the other.
+enum BalanceScope: String {
+    /// Speech, narration and clips without speech. Music is left exactly as it is.
+    case voices
+    /// Music only. Every other clip is left exactly as it is.
+    case music
+
+    func covers(_ kind: MixDecision.Kind) -> Bool {
+        switch self {
+        case .voices: return kind == .speech || kind == .ambience
+        case .music: return kind == .music
+        }
+    }
+}
+
 /// What the balancer decided for one clip.
 struct MixDecision {
     enum Kind: String { case speech, ambience, music, effect, muted, silent, skipped }
@@ -47,10 +63,19 @@ struct MixDecision {
     /// Switch off the Loudness enhancement so the measured level is the real one.
     var loudnessOff = false
     var note = ""
+    /// When the clip has quiet parts and loud parts: the volume each run of it gets. Empty for a clip on one volume.
+    var rides = [Ride]()
+    /// For checking the work: each stretch as "start-end loud wanted", in seconds, dBFS and dB of volume.
+    var stretchNotes = [String]()
+    /// True when the rides are to be written to the clip. False when the clip already has them from an earlier run.
+    var rideIsNew = false
+    /// How far each stretch of a clip with rides ends from the speech level, loud moments against target. Negative is quiet.
+    var stretchOffsets = [Double]()
 
     var volumeAfter: Double { min(12, max(-96, clip.volume + Double(change))) }
     /// Level of the louder moments after the change.
-    var levelAfter: Double? { levels.map { $0.loud + volumeAfter + Double(gain) + (clip.gain ?? 0) } }
+    /// Nil for a clip whose parts each have their own volume: see `stretchOffsets`.
+    var levelAfter: Double? { rides.isEmpty ? levels.map { $0.loud + volumeAfter + Double(gain) + (clip.gain ?? 0) } : nil }
 }
 
 enum MixPlanner {
@@ -63,7 +88,12 @@ enum MixPlanner {
         var decision = MixDecision(clip: clip, kind: .skipped, levels: levels)
         guard clip.hasAudio, let levels else { decision.kind = .silent; return decision }
         if clip.volume <= -90 { decision.kind = .muted; return decision }
-        if clip.keyframed { decision.note = "has volume keyframes, left as it is"; return decision }
+        if clip.keyframed {
+            // Keyframes the balancer made itself are replaced by `ride`. Anyone else's are left alone.
+            decision.note = clip.ridden ? "" : "has volume keyframes, left as it is"
+            if clip.ridden { decision.kind = .speech }
+            return decision
+        }
         if clip.retimed { decision.note = "has a speed change, left as it is"; return decision }
         if clip.loudness && targets.keepLoudness { decision.note = "has Loudness on, left as it is"; return decision }
 
@@ -143,6 +173,92 @@ enum MixPlanner {
             }
         }
         return decisions
+    }
+
+    /// Gives the parts of an uneven clip their own volumes. `levels` holds one measurement per stretch, taken as if
+    /// the stretch were a clip cut out on its own, and each stretch is decided by the same rules as a clip.
+    /// Returns the decision with its rides filled in, or nil when one volume serves the whole clip.
+    static func ride(_ decision: MixDecision, stretches: [Stretch], levels: [ClipLevels?], targets: MixTargets) -> MixDecision? {
+        let clip = decision.clip
+        guard decision.kind == .speech, !clip.retimed, clip.volume > -90, !clip.keyframed || clip.ridden, stretches.count == levels.count, stretches.count > 1 else { return nil }
+        var volumes = [Double](), current = [Double]()
+        // Sound that is not speech, the room between two sentences, has no level to reach. It only has a limit.
+        var limits = [Double?]()
+        for (stretch, measured) in zip(stretches, levels) {
+            // The stretch as a clip of its own, at the volume it plays at now.
+            var piece = clip
+            piece.keyframed = false
+            piece.curve = nil
+            piece.volume = clip.volume(at: (stretch.start + stretch.end) / 2)
+            current.append(piece.volume)
+            guard let measured else { volumes.append(piece.volume); limits.append(nil); continue }
+            let decided = self.decide(piece, levels: measured, seconds: stretch.seconds, targets: targets)
+            volumes.append(decided.volumeAfter)
+            let existing = clip.gain ?? 0
+            if decided.kind != .speech {
+                limits.append(min(12, targets.ambience - measured.loud - existing, targets.ceiling - measured.guardedPeak - existing))
+            } else if stretch.seconds < RidePlanner.brief && measured.loud < -28 {
+                // A stray quiet word is not raised for its own sake, but it need not be left behind either.
+                limits.append(min(12, targets.peak - measured.trimmedPeak - existing, targets.ceiling - measured.guardedPeak - existing))
+            } else {
+                limits.append(nil)
+            }
+        }
+        // Such a stretch goes along with the speech around it, so the room does not swell and sink between sentences.
+        // It keeps a volume of its own only where going along would make it too loud.
+        var kept = [Int]()
+        for index in stretches.indices {
+            guard let limit = limits[index] else { kept.append(index); continue }
+            let before = stretches.indices[..<index].last { limits[$0] == nil }.map { volumes[$0] }
+            let after = stretches.indices[(index + 1)...].first { limits[$0] == nil }.map { volumes[$0] }
+            if let loudest = [before, after].compactMap({ $0 }).max(), loudest > limit {
+                volumes[index] = min(limit, volumes[index])
+                kept.append(index)
+            }
+        }
+        var rides = RidePlanner.rides(kept.map { stretches[$0] }, volumes: kept.map { volumes[$0] })
+        // A clip already evened out is done again only when something would move. A clip on one volume, only when its parts differ enough.
+        var fresh = true
+        if clip.ridden {
+            fresh = kept.contains { abs(volumes[$0] - current[$0]) >= 1 }
+            // Nothing moves: the clip keeps the volumes it has, and is still reported as evened out.
+            if !fresh { rides = RidePlanner.rides(kept.map { stretches[$0] }, volumes: kept.map { current[$0] }) }
+        } else {
+            guard RidePlanner.worthRiding(rides) else { return nil }
+        }
+        var result = decision
+        result.rides = rides
+        result.rideIsNew = fresh
+        result.stretchNotes = zip(zip(stretches, levels), volumes).map { pair, volume in
+            String(format: "%.1f-%.1f %.0f %+.0f", pair.0.start, pair.0.end, pair.1?.loud ?? -99, volume)
+        }
+        result.change = 0
+        result.shortfall = 0
+        result.note = ""
+        // Counted as speech here: what sounds like it and lasts longer than a word or two.
+        result.stretchOffsets = zip(stretches, levels).compactMap { stretch, measured in
+            guard let measured, measured.soundsLikeSpeech, stretch.seconds >= RidePlanner.brief, let ride = rides.first(where: { $0.start <= stretch.start && stretch.end <= $0.end }) else { return nil }
+            return measured.loud + ride.volume + (clip.gain ?? 0) - targets.speech
+        }
+        return result
+    }
+
+    /// Keeps the decisions for the clips a command covers, and takes every change off the others.
+    /// The others are still measured and named, so the report can say what was left alone.
+    static func limit(_ decisions: [MixDecision], to scope: BalanceScope) -> [MixDecision] {
+        decisions.map { decision in
+            guard !scope.covers(decision.kind) else { return decision }
+            var untouched = decision
+            untouched.change = 0
+            untouched.shortfall = 0
+            untouched.gain = 0
+            untouched.loudnessOff = false
+            untouched.rides = []
+            untouched.rideIsNew = false
+            untouched.stretchOffsets = []
+            untouched.stretchNotes = []
+            return untouched
+        }
     }
 
     /// A sound file with no picture is taken for music. One that rises and falls the way talking does is worth

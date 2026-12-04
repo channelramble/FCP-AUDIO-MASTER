@@ -57,6 +57,33 @@ import AppKit
             }
             return
         }
+        if arguments[1] == "confirmpaste", let process = FinalCut.running {
+            // With the Paste Attributes dialog open: ticks Volume and nothing else, keeps keyframe timing, and pastes.
+            let application = AXUIElementCreateApplication(process.processIdentifier)
+            AXUIElementSetMessagingTimeout(application, 3)
+            guard let dialog = (application.attribute("AXWindows") as? [AXUIElement] ?? []).first(where: { $0.string("AXTitle") == "Paste Attributes" }) else { lines.append("no Paste Attributes dialog"); return }
+            var boxes = [AXUIElement](), radios = [AXUIElement](), buttons = [AXUIElement]()
+            func walk(_ element: AXUIElement, _ depth: Int) {
+                guard depth < 12 else { return }
+                switch element.role { case "AXCheckBox": boxes.append(element); case "AXRadioButton": radios.append(element); case "AXButton": buttons.append(element); default: break }
+                for child in element.children { walk(child, depth + 1) }
+            }
+            walk(dialog, 0)
+            for box in boxes {
+                let title = box.string("AXTitle")
+                guard title != "Video Attributes", title != "Audio Attributes" else { continue }
+                let on = (box.attribute("AXValue") as? NSNumber)?.intValue == 1
+                if on != (title == "Volume") { _ = box.press(); try? await Task.sleep(nanoseconds: 150_000_000) }
+            }
+            if let maintain = radios.first(where: { $0.string("AXTitle") == "Maintain" }), (maintain.attribute("AXValue") as? NSNumber)?.intValue != 1 { _ = maintain.press() }
+            try? await Task.sleep(nanoseconds: 200_000_000)
+            lines.append("ticked: \(boxes.filter { ($0.attribute("AXValue") as? NSNumber)?.intValue == 1 }.map { $0.string("AXTitle") }) timing: \(radios.filter { ($0.attribute("AXValue") as? NSNumber)?.intValue == 1 }.map { $0.string("AXTitle") })")
+            let ticked = boxes.filter { ($0.attribute("AXValue") as? NSNumber)?.intValue == 1 }.map { $0.string("AXTitle") }
+            guard ticked == ["Volume"] else { lines.append("not as wanted, left open"); return }
+            if arguments.contains("cancel") { lines.append("cancelled: \(buttons.first { $0.string("AXTitle") == "Cancel" }?.press() == true)"); return }
+            lines.append("pasted: \(buttons.first { $0.string("AXTitle") == "Paste" }?.press() == true)")
+            return
+        }
         if arguments[1] == "openproject", arguments.count > 2, let process = FinalCut.running {
             // Opens a project from the browser by double-clicking its thumbnail, then reports what the timeline shows.
             let application = AXUIElementCreateApplication(process.processIdentifier)
@@ -251,6 +278,12 @@ import AppKit
             switch mode {
             case "info":
                 info()
+            case "step":
+                // Moves the playhead forward by a number of frames, one frame at a time, on one named project.
+                guard rest.count == 2, fcp.projectName == rest[0], let count = Int(rest[1]) else { lines.append("refused: timeline shows \(fcp.projectName)"); break }
+                for _ in 0..<count { try await fcp.choose(["Mark", "Next", "Frame"]) }
+                try await Task.sleep(nanoseconds: 500_000_000)
+                lines.append("playhead: \(fcp.playhead ?? "?")")
             case "focus":
                 // Hands the keyboard to the timeline, as a click in it would, without selecting anything.
                 lines.append("focused: \(fcp.area.set("AXFocused", kCFBooleanTrue))")
@@ -756,10 +789,81 @@ import AppKit
                     lines.append("\(parts[1])\t\(parts[2])\tset \(set) shows \(shown) wanted \(gain) in \(Int(Date().timeIntervalSince(began)))s")
                 }
                 _ = fcp.select([])
+            case "curve":
+                // Gives one clip a volume line through Paste Attributes. Arguments: project, clip label, clip start timecode,
+                // points as "seconds:dB,seconds:dB,…" (or "flat:dB"), then "look" to stop at the dialog or "go" to confirm it.
+                guard rest.count >= 5, fcp.projectName == rest[0] else { lines.append("refused: timeline shows \(fcp.projectName)"); break }
+                var target: AXUIElement?
+                func find(_ parent: AXUIElement) {
+                    for child in parent.children where target == nil {
+                        if child.role == "AXLayoutItem" {
+                            let item = TimelineItem(child)
+                            if item.label == rest[1], item.start == rest[2] { target = child }
+                        } else if child.role == "AXGroup" { find(child) }
+                    }
+                }
+                find(fcp.area)
+                guard let target, fcp.select([target]) else { lines.append("clip not found"); break }
+                try await Task.sleep(nanoseconds: 300_000_000)
+                let pasteboard = NSPasteboard.general
+                let type = NSPasteboard.PasteboardType(finalCutClipboardType)
+                let saved = ClipboardSnapshot(pasteboard)
+                // A sixth argument names a saved clipboard file to paste from, in place of a copy of the clip itself.
+                var source: Data?
+                if rest.count > 5 { source = try Data(contentsOf: URL(fileURLWithPath: rest[5])) } else {
+                    let change = pasteboard.changeCount
+                    try await fcp.choose(["Edit", "Copy"])
+                    for _ in 0..<30 where pasteboard.changeCount == change { try await Task.sleep(nanoseconds: 100_000_000) }
+                    source = pasteboard.data(forType: type)
+                }
+                guard let copied = source, var outer = try BinaryPlist.read(copied).dict, let inner = outer["ffpasteboardobject"]?.data else { lines.append("nothing copied"); break }
+                var archive = try KeyedArchive(data: inner)
+                var written = 0
+                for index in 1..<archive.objects.count {
+                    guard let stack = archive.reference(index, "audioEffects"), let channels = archive.reference(stack, "audioChannelsData"),
+                          let slot = archive.entries(channels)["audioLevelChannelData"], let blob = archive.objects[slot].data,
+                          let document = String(data: blob, encoding: .utf8), let old = VolumeCurve(document: document) else { continue }
+                    var curve = VolumeCurve(level: old.level)
+                    if rest[3].hasPrefix("flat:") { curve.level = Double(rest[3].dropFirst(5)) ?? 0 } else {
+                        curve.points = rest[3].split(separator: ",").compactMap { pair in
+                            let parts = pair.split(separator: ":").compactMap { Double($0) }
+                            return parts.count == 2 ? VolumeCurve.Point(time: parts[0], level: parts[1]) : nil
+                        }
+                    }
+                    guard let changed = curve.written(into: document) else { continue }
+                    archive.objects[slot] = .data(Data(changed.utf8))
+                    written += 1
+                    lines.append("clip \(archive.string(index, "displayName") ?? "?"): was \(old.isFlat ? "flat \(old.level)" : "\(old.points.count) points"), now \(curve.isFlat ? "flat \(curve.level)" : "\(curve.points.count) points")")
+                }
+                guard written > 0 else { lines.append("the copied clip has no volume data: change its volume once first"); saved.restore(to: pasteboard); break }
+                outer["ffpasteboardobject"] = .data(archive.data())
+                pasteboard.clearContents()
+                pasteboard.setData(BinaryPlist.write(.dict(outer)), forType: type)
+                try await fcp.choose(["Edit", "Paste Attributes"])
+                try await Task.sleep(nanoseconds: 1_200_000_000)
+                // Describe whatever came up.
+                var sheets = [AXUIElement]()
+                for window in fcp.application.attribute("AXWindows") as? [AXUIElement] ?? [] {
+                    if window.string("AXSubrole") == "AXDialog" || window.string("AXSubrole") == "AXSystemDialog" { sheets.append(window) }
+                    sheets += window.children.filter { $0.role == "AXSheet" }
+                }
+                func walk(_ element: AXUIElement, _ depth: Int) {
+                    guard depth < 12 else { return }
+                    let role = element.role
+                    if ["AXStaticText", "AXCheckBox", "AXButton", "AXPopUpButton", "AXRadioButton"].contains(role) {
+                        lines.append(String(repeating: " ", count: depth) + "\(role) t='\(element.string("AXTitle"))' d='\(element.string("AXDescription"))' v=\(String(describing: element.attribute("AXValue") ?? "" as CFString)) enabled=\((element.attribute("AXEnabled") as? NSNumber)?.boolValue ?? false)")
+                    }
+                    for child in element.children { walk(child, depth + 1) }
+                }
+                lines.append("dialogs: \(sheets.count)")
+                for sheet in sheets { lines.append("\(sheet.role) '\(sheet.string("AXTitle"))'"); walk(sheet, 1) }
+                if rest[4] != "go" { lines.append("left open: look only") }
             case "rangevol":
                 // Raises or lowers the volume of the first N frames of the selected clip, by marking a range and stepping volume.
                 // Arguments: project, clip start timecode, frames, delta dB. The clip must already be the only selection.
-                guard rest.count == 4, fcp.projectName == rest[0], let count = Int(rest[2]), let delta = Int(rest[3]) else { lines.append("refused"); break }
+                // A fifth argument gives the timeline's frame rate, 60 unless given. Drop-frame timecode is understood.
+                guard rest.count >= 4, fcp.projectName == rest[0], let count = Int(rest[2]), let delta = Int(rest[3]) else { lines.append("refused"); break }
+                let rate = rest.count > 4 ? Int(rest[4]) ?? 60 : 60
                 let chosen = fcp.selected.map(TimelineItem.init)
                 guard chosen.count == 1, chosen[0].start == rest[1], !chosen[0].isTitle else { lines.append("refused: selection is \(chosen.map(\.label)) \(chosen.first?.start ?? "")"); break }
                 try await fcp.choose(["Mark", "Go to", "Range Start"])
@@ -770,7 +874,7 @@ import AppKit
                 for _ in 0..<count { try await fcp.choose(["Mark", "Next", "Frame"]) }
                 try await Task.sleep(nanoseconds: 500_000_000)
                 let landed = fcp.playhead ?? "?"
-                let moved = TimelineItem.frames(from: rest[1], to: landed, rate: 60) ?? -1
+                let moved = (MixDriver.frame(of: landed, rate: rate) ?? -1) - (MixDriver.frame(of: rest[1], rate: rate) ?? 0)
                 lines.append("playhead now \(landed), moved \(moved) frames")
                 guard moved == count else { lines.append("stopped: playhead did not land where expected"); break }
                 try await fcp.choose(["Mark", "Set Range End"])

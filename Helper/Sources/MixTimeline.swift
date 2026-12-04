@@ -50,6 +50,14 @@ struct MixClip {
     var hasAudio = true
     var role: String?
     var audition = false
+    /// The clip's volume over time, when Final Cut holds any. Its times are on the clip's own clock.
+    var curve: VolumeCurve?
+    /// The time, on the clip's own clock, at which the clip starts.
+    var curveOrigin = 0.0
+    /// The clip's volume keyframes were put there by the balancer, so it may replace them.
+    var ridden = false
+    /// The clip's volume at a moment given in seconds from its start.
+    func volume(at seconds: Double) -> Double { curve.map { $0.isFlat ? volume : $0.level(at: curveOrigin + seconds) } ?? volume }
     /// A short piece of a sound file that plays as music elsewhere in the timeline. It is music too.
     var partOfMusic = false
     /// A sound file that turned out to be someone talking: a voice-over. It is balanced as speech.
@@ -319,6 +327,8 @@ private struct Reader {
                let volume = xml.range(of: "<parameter name=\"Volume\"") {
                 let body = String(xml[volume.lowerBound...])
                 clip.keyframed = body.contains("<keypoint")
+                clip.curve = VolumeCurve(document: xml)
+                clip.curveOrigin = own.start
                 if let value = Self.attribute("value", after: "<curve", in: body), let linear = Double(value) {
                     clip.volume = linear > 0 ? 20 * log10(linear) : -96
                 }

@@ -30,6 +30,10 @@ struct ClipLevels {
     var side: Side?
     /// True when a stereo clip's channels cancel each other. Such a clip all but vanishes on a single speaker.
     var outOfPhase = false
+    /// The level of each twentieth of a second, in order. Used to find the stretches of speech inside a clip.
+    var windows = [Float]()
+    /// Seconds one entry of `windows` covers.
+    static let window = 0.05
 
     /// How much of the sound sits in the voice range, in decibels relative to its overall level. Higher crowds speech more.
     var presence: Double? { voice.map { $0 - loud } }
@@ -195,6 +199,7 @@ struct LevelAccumulator {
 
         var result = ClipLevels(peak: LevelMeter.decibels(peak), trimmedPeak: LevelMeter.decibels(trimmed), loud: loud, floor: floor, count: levels.count, spread: spread, voice: voice)
         result.sustainedPeak = LevelMeter.decibels(sustained)
+        result.windows = levels.map { Float($0) }
         if channels.count == 2 {
             // How the two channels relate over the whole stretch.
             let left = channels[0].power, right = channels[1].power

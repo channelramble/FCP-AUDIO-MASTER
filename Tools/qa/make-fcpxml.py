@@ -8,8 +8,8 @@ Importing again adds a second event and projects, so give a new prefix each time
 
 The projects: "<prefix> 2997DF" (29.97 drop-frame) and "<prefix> 2398" (23.976), both starting at 01:00:00:00.
 The prefix is "QA" unless given. Each has a mono voice, the same voice in two matching channels, on the left only,
-and out of phase, a quiet, a loud and a soft voice, room noise, a clip with a quiet half and a loud half, stereo
-music underneath, a one-second piece of that music, and a voice-over that is a sound file with no picture.
+and out of phase, a quiet, a loud and a soft voice, room noise, a clip with a quiet half and a loud half, a 46-second take with six sentences at very
+different levels, stereo music underneath, a one-second piece of that music, and a voice-over that is a sound file with no picture.
 """
 import sys
 from urllib.parse import quote
@@ -18,7 +18,8 @@ library = sys.argv[2]         # scratch library name, without extension
 prefix = sys.argv[3] if len(sys.argv) > 3 else "QA"
 def url(path): return "file://" + quote(path)
 clips = [("mono", 1, 180, ""), ("dual", 2, 180, ""), ("left", 2, 180, ""), ("anti", 2, 180, ""), ("quiet", 2, 180, ""),
-         ("loud", 2, 180, ""), ("noise", 2, 180, ""), ("soft", 2, 180, ""), ("uneven", 2, 216, "")]
+         ("loud", 2, 180, ""), ("noise", 2, 180, ""), ("soft", 2, 180, ""), ("uneven", 2, 216, ""), ("rides", 1, 1380, "")]
+long_media = {"rides": 1440}   # frames of media at 29.97 for clips longer than the usual eight seconds
 projects = [  # name, tag, timebase, media frames, sequence format, timecode format, start frame count
     (f"{prefix} 2997DF", "2997", 30000, 240, "FFVideoFormat1080p2997", "DF", 107892),
     (f"{prefix} 2398", "2398", 24000, 192, "FFVideoFormat1080p2398", "NDF", 86400),
@@ -32,7 +33,8 @@ for index, (name, tag, base, media_frames, fmt, tc, start_frames) in enumerate(p
     out.append(f'    <format id="{seq}" name="{fmt}" frameDuration="1001/{base}s" width="1920" height="1080" colorSpace="1-1-1 (Rec. 709)" />')
     out.append(f'    <format id="{med}" frameDuration="1001/{base}s" width="640" height="360" colorSpace="1-1-1 (Rec. 709)" />')
     for clip, channels, _, _ in clips:
-        out.append(f'    <asset id="a{tag}{clip}" name="QA {clip} {tag}" start="0s" duration="{t(media_frames)}" hasAudio="1" hasVideo="1" format="{med}" audioSources="1" audioChannels="{channels}" audioRate="48000"><media-rep kind="original-media" src="{url(f"{root}/media/qa{tag}-{clip}.mov")}" /></asset>')
+        length = round(long_media[clip] * base / 30000) if clip in long_media else media_frames
+        out.append(f'    <asset id="a{tag}{clip}" name="QA {clip} {tag}" start="0s" duration="{t(length)}" hasAudio="1" hasVideo="1" format="{med}" audioSources="1" audioChannels="{channels}" audioRate="48000"><media-rep kind="original-media" src="{url(f"{root}/media/qa{tag}-{clip}.mov")}" /></asset>')
     scale = base / 30000
     total = sum(round(frames * scale) for _, _, frames, _ in clips)
     out.append(f'    <asset id="a{tag}music" name="QA music {tag}" start="0s" duration="70s" hasAudio="1" audioSources="1" audioChannels="2" audioRate="48000"><media-rep kind="original-media" src="{url(f"{root}/media/qa-music.wav")}" /></asset>')
