@@ -6,7 +6,8 @@ struct MixTargets {
     var speech = -15.5
     /// Highest trimmed peak allowed for speech.
     var peak = -3.0
-    /// Highest single sample allowed. Above this an export can clip.
+    /// Highest level allowed for anything that lasts. Above this an export clips. The crests of clicks and plosives,
+    /// a hundredth of a second in a whole clip, are let through: see `ClipLevels.sustainedPeak`.
     var ceiling = -1.0
     /// Level of music under speech: audible, in the background.
     var music = -39.0
@@ -100,9 +101,9 @@ enum MixPlanner {
         // A change too small to hear is not made. One that Final Cut's +12 dB limit cuts short still is:
         // the clip needs it, and only a clip at the limit can go on to get a Gain effect.
         var change = abs(wanted) < smallest ? 0 : Int((reachable - clip.volume).rounded())
-        // Never let the loudest sample pass the ceiling, whatever the rounding did.
+        // Never let anything that lasts pass the ceiling, whatever the rounding did.
         if decision.kind != .music {
-            while levels.peak + clip.volume + existing + Double(change) > targets.ceiling && clip.volume + Double(change) > -96 { change -= 1 }
+            while levels.guardedPeak + clip.volume + existing + Double(change) > targets.ceiling && clip.volume + Double(change) > -96 { change -= 1 }
         }
         decision.change = change
         if decision.kind == .speech {
@@ -165,7 +166,7 @@ enum MixPlanner {
         let volume = decision.volumeAfter + existing
         var amount = min(decision.shortfall, 12 - existing,
                          targets.peak - (levels.trimmedPeak + volume),
-                         targets.ceiling - (levels.peak + volume))
+                         targets.ceiling - (levels.guardedPeak + volume))
         // Voice Isolation already removes the background, so noise is no reason to hold back.
         if !decision.clip.voiceIsolation { amount = min(amount, targets.noise - (levels.floor + volume)) }
         return amount >= 1 ? Int(amount.rounded(.down)) : 0

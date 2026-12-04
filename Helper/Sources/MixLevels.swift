@@ -9,6 +9,12 @@ struct ClipLevels {
     var peak: Double
     /// Peak with the loudest thousandth of samples ignored, so one click does not decide.
     var trimmedPeak: Double
+    /// Peak with the loudest hundredth of a second of samples ignored: the crests of clicks, taps and plosives.
+    /// Those crests last well under a thousandth of a second each. Clipping them cannot be heard, and holding a
+    /// whole clip down to keep them whole leaves its speech far too quiet. Nil when not measured.
+    var sustainedPeak: Double?
+    /// The peak that must stay under the ceiling.
+    var guardedPeak: Double { sustainedPeak ?? peak }
     /// Level of the louder moments: the 90th percentile of 50 ms loudness, after rumble below 120 Hz is removed.
     /// A stereo clip's two channels are added as power, so the same voice reads the same from any microphone.
     var loud: Double
@@ -149,13 +155,18 @@ struct LevelAccumulator {
         guard rate >= 4000, frames >= Int(rate * 0.025) else { return nil }
         // Peaks are per channel, as a meter shows them: the highest channel decides.
         // The trimmed peak ignores the loudest thousandth of a channel's samples.
-        var peak = 0.0, trimmed = 0.0
+        var peak = 0.0, trimmed = 0.0, sustained = 0.0
         let rank = min(frames - 1, Int(Double(frames) * 0.999))
+        // The sustained peak sets aside a hundredth of a second of the loudest samples, however long the sound is.
+        let brief = max(0, frames - 1 - Int(rate * 0.01))
         for (index, channel) in channels.enumerated() {
             peak = max(peak, Double(channel.highest) / 32768)
             var seen = 0, size = 0
-            while size < channel.highest, seen + counts[index * Self.sizes + size] <= rank { seen += counts[index * Self.sizes + size]; size += 1 }
-            trimmed = max(trimmed, Double(size) / 32768)
+            while size < channel.highest, seen + counts[index * Self.sizes + size] <= min(rank, brief) { seen += counts[index * Self.sizes + size]; size += 1 }
+            let lower = size
+            while size < channel.highest, seen + counts[index * Self.sizes + size] <= max(rank, brief) { seen += counts[index * Self.sizes + size]; size += 1 }
+            trimmed = max(trimmed, Double(rank <= brief ? lower : size) / 32768)
+            sustained = max(sustained, Double(brief <= rank ? lower : size) / 32768)
         }
 
         var levels = powers.map { LevelMeter.decibels($0.squareRoot()) }
@@ -183,6 +194,7 @@ struct LevelAccumulator {
         let voice = bandLevels.isEmpty ? nil : bandLevels[min(bandLevels.count - 1, Int(Double(bandLevels.count) * 0.9))]
 
         var result = ClipLevels(peak: LevelMeter.decibels(peak), trimmedPeak: LevelMeter.decibels(trimmed), loud: loud, floor: floor, count: levels.count, spread: spread, voice: voice)
+        result.sustainedPeak = LevelMeter.decibels(sustained)
         if channels.count == 2 {
             // How the two channels relate over the whole stretch.
             let left = channels[0].power, right = channels[1].power

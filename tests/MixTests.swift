@@ -36,6 +36,15 @@ import Foundation
         decision = MixPlanner.decide(clip(), levels: levels(peak: -0.2, trimmed: -4, loud: -15, floor: -45), seconds: 5, targets: targets)
         expect(-0.2 + Double(decision.change) <= -1, "ceiling: \(decision.change)")
 
+        // A click at full level, a few samples long, does not hold a quiet clip down. Sound that lasts still does.
+        var clicky = levels(peak: 0, trimmed: -8.6, loud: -23.1, floor: -70)
+        clicky.sustainedPeak = -6.8
+        decision = MixPlanner.decide(clip(), levels: clicky, seconds: 21, targets: targets)
+        expect(decision.change == 5, "a brief click does not hold the clip down: \(decision.change)")
+        clicky.sustainedPeak = -2
+        decision = MixPlanner.decide(clip(), levels: clicky, seconds: 21, targets: targets)
+        expect(decision.change == 1, "sound that lasts stays under the ceiling: \(decision.change)")
+
         // A change under 1.5 dB is left alone.
         decision = MixPlanner.decide(clip(), levels: levels(peak: -6, trimmed: -8, loud: -16.5, floor: -45), seconds: 5, targets: targets)
         expect(decision.change == 0, "small change: \(decision.change)")
@@ -161,6 +170,18 @@ import Foundation
         // Bursts with silence between them rise and fall like speech.
         let bursts = (0..<48_000).map { index -> Float in (index / 4000) % 2 == 0 ? Float(0.3 * sin(Double(index) * 2 * .pi * 500 / 16_000)) : 0.0005 }
         expect(LevelMeter.measure(bursts)?.soundsLikeSpeech == true, "bursts read as speech")
+
+        // The sustained peak sets aside a hundredth of a second of crests, and no more.
+        var quietWithClicks = (0..<96_000).map { Float(0.1 * sin(Double($0) * 2 * .pi * 440 / 48_000)) }
+        for start in stride(from: 1000, to: 91_000, by: 9000) { for offset in 0..<16 { quietWithClicks[start + offset] = 1 } }
+        if let measured = LevelMeter.measure([quietWithClicks], rate: 48_000) {
+            expect(abs(measured.peak) < 0.01, "the clicks are the peak: \(measured.peak)")
+            expect(abs((measured.sustainedPeak ?? 0) - -20) < 0.3, "ten clicks of a third of a millisecond are set aside: \(measured.sustainedPeak ?? 0)")
+        } else { expect(false, "clicks not measured") }
+        var loudForLonger = quietWithClicks
+        for index in 40_000..<41_000 { loudForLonger[index] = 0.8 }
+        expect(abs((LevelMeter.measure([loudForLonger], rate: 48_000)?.sustainedPeak ?? 0) - -1.94) < 0.3, "a fiftieth of a second at a high level is not set aside: \(LevelMeter.measure([loudForLonger], rate: 48_000)?.sustainedPeak ?? 0)")
+        expect((LevelMeter.measure(tone)?.sustainedPeak ?? -99) <= -6.0, "a steady tone's sustained peak is its peak")
 
         // Stereo: two matching channels read with their true peak, and 3 dB louder than one channel alone.
         if let measured = LevelMeter.measure([tone, tone]) {

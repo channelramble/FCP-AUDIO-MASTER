@@ -30,7 +30,7 @@ It measures the actual sound of every clip, so footage from different microphone
 
 ### Voices
 
-- **Speech** is brought to one level, with peaks around −6 to −3 dB on Final Cut's meters and no sample above −1 dB.
+- **Speech** is brought to one level, with peaks around −6 to −3 dB on Final Cut's meters and nothing that lasts above −1 dB. The crests of taps, bumps and hard consonants, a hundredth of a second in a whole clip, are let through and clipped: that cannot be heard, and holding a whole clip down for them would leave its speech far too quiet.
 - **Quiet speech already at Final Cut's +12 dB limit** gets a Gain effect, but only where speech recognition hears real words and the background noise would stay low.
 - **Clips without speech** are never raised. Loud ones are lowered.
 - **Loudness** is switched off on clips that have it, so their measured level is the real one. Voice Isolation is left on.

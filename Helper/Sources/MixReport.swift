@@ -24,14 +24,14 @@ enum MixReport {
     /// One line per clip with what was measured and what was decided, tab-separated. For checking the balancer's work.
     static func table(_ decisions: [MixDecision]) -> String {
         func number(_ value: Double?) -> String { value.map { String(format: "%.1f", $0) } ?? "" }
-        var lines = ["id\tstart\tframes\tname\trow\trole\tkind\tvolume\tgain\tloud\tfloor\tpeak\ttrimmed\tspread\tpresence\tstereo\tchange\tshortfall\tnote"]
+        var lines = ["id\tstart\tframes\tname\trow\trole\tkind\tvolume\tgain\tloud\tfloor\tpeak\ttrimmed\tsustained\tspread\tpresence\tstereo\tchange\tshortfall\tnote"]
         for decision in decisions.sorted(by: { $0.clip.start < $1.clip.start }) {
             let clip = decision.clip, measured = decision.levels
             let stereo = measured?.side.map { "\($0.rawValue) only" } ?? (measured?.outOfPhase == true ? "out of phase" : "")
             lines.append([
                 clip.id, String(clip.start), String(clip.frames), clip.name, clip.row.rawValue, clip.role ?? "", decision.kind.rawValue,
                 number(clip.volume), number(clip.gain), number(measured?.loud), number(measured?.floor), number(measured?.peak),
-                number(measured?.trimmedPeak), number(measured?.spread), number(measured?.presence), stereo,
+                number(measured?.trimmedPeak), number(measured?.sustainedPeak), number(measured?.spread), number(measured?.presence), stereo,
                 String(decision.change), number(decision.shortfall), decision.note,
             ].joined(separator: "\t"))
         }
@@ -66,6 +66,14 @@ enum MixReport {
         let ambience = decisions.filter { $0.kind == .ambience }
         lines.append("Clips without speech: \(ambience.count), \(ambience.filter { $0.change != 0 }.count) lowered, none raised.")
         if !gains.isEmpty { lines.append("Extra gain: \(count(gains.count, "quiet clip")) already at +12 dB got a Gain effect, because speech was recognized there.") }
+        // Clips whose very loudest instants now pass full level. Said plainly, because Final Cut's meters will show it.
+        let clicks = decisions.filter { decision in
+            guard decision.kind == .speech || decision.kind == .ambience, decision.change > 0 || decision.gain > 0, let measured = decision.levels else { return false }
+            return measured.peak + decision.volumeAfter + Double(decision.gain) + (decision.clip.gain ?? 0) > 0
+        }.count
+        if clicks > 0 {
+            lines.append("Brief clicks: in \(count(clicks, "clip")) the sharpest instants (taps, bumps, hard consonants: a hundredth of a second in a whole clip) now pass full level and will be clipped. That is too brief to hear. Holding the whole clip down for them left the speech too quiet.")
+        }
         let loud = decisions.filter(\.loudnessOff).count
         if loud > 0 { lines.append("Loudness: switched off on \(count(loud, "clip")), to measure and match \(loud == 1 ? "it" : "them") to the rest.") }
         lines.append("")
