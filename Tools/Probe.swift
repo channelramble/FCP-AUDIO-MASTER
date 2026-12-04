@@ -228,6 +228,38 @@ import AppKit
             lines.append("timeline shows: \((try? FinalCut())?.projectName ?? "none")")
             return
         }
+        if arguments[1] == "frontclose", arguments.count > 2, let process = FinalCut.running {
+            // Closes the named library: frontclose <library>. File › Close Library names the library of the active pane,
+            // and the sidebar only becomes the active pane while Final Cut is in front. So Final Cut comes forward for a
+            // moment. The command is chosen only when its title names this library and no other.
+            let application = AXUIElementCreateApplication(process.processIdentifier)
+            AXUIElementSetMessagingTimeout(application, 3)
+            var outline: AXUIElement?
+            for window in application.attribute("AXWindows") as? [AXUIElement] ?? [] where outline == nil {
+                outline = window.firstDescendant(depth: 16, skipping: ["AXLayoutArea", "AXTextArea", "AXGrid"], matching: { $0.role == "AXOutline" && $0.string("AXDescription").hasPrefix("Event media sid") })
+            }
+            guard let outline else { lines.append("no sidebar"); return }
+            func name(_ row: AXUIElement) -> String { row.firstDescendant(depth: 3, matching: { $0.role == "AXTextField" })?.string("AXValue") ?? "" }
+            guard let row = outline.children.first(where: { $0.role == "AXRow" && name($0) == arguments[2] }) else { lines.append("no such library in the sidebar"); return }
+            let previous = NSWorkspace.shared.frontmostApplication
+            _ = process.activate(options: [])
+            try? await Task.sleep(nanoseconds: 900_000_000)
+            _ = outline.set("AXSelectedRows", [row] as CFArray)
+            _ = outline.set("AXFocused", kCFBooleanTrue)
+            try? await Task.sleep(nanoseconds: 800_000_000)
+            let title = "Close Library “\(arguments[2])”"
+            let menus = application.element("AXMenuBar")?.children ?? []
+            let file = menus.first { $0.string("AXTitle") == "File" }?.children.first
+            if let item = file?.children.first(where: { $0.string("AXTitle") == title }) {
+                lines.append("chose \(title): \(item.press())")
+            } else {
+                lines.append("not chosen: the menu reads \(file?.children.map { $0.string("AXTitle") }.filter { $0.hasPrefix("Close Library") } ?? [])")
+            }
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            _ = previous?.activate(options: [])
+            lines.append("front again: \(previous?.bundleIdentifier ?? "?")")
+            return
+        }
         if arguments[1] == "sidebar", arguments.count > 2, let process = FinalCut.running {
             // Selects the n-th row with the given name in the library sidebar, and reports which row was selected before.
             let application = AXUIElementCreateApplication(process.processIdentifier)
