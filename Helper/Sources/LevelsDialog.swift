@@ -1,0 +1,103 @@
+import AppKit
+
+/// The two levels a voices balance works to, as Final Cut's meters show them.
+struct BalanceLevels: Equatable {
+    /// Where the main speech of every clip should sit, in dB.
+    var speech = -5.5
+    /// The limiter: nothing may go above this, in dB.
+    var limit = -4.0
+
+    /// A level as typed: "-5.5", "−5,5" or "5.5" all mean -5.5. Levels are never above zero.
+    static func parse(_ text: String) -> Double? {
+        let cleaned = text.trimmingCharacters(in: .whitespaces)
+            .replacingOccurrences(of: "−", with: "-").replacingOccurrences(of: ",", with: ".")
+            .replacingOccurrences(of: "dB", with: "", options: .caseInsensitive).trimmingCharacters(in: .whitespaces)
+        guard let value = Double(cleaned), value.isFinite else { return nil }
+        return -abs(value)
+    }
+
+    /// What is wrong with a pair of levels, in words. Nil when they can be used.
+    var problem: String? {
+        if limit < -24 { return "The limiter cannot be lower than -24 dB." }
+        if speech < -40 { return "The speech level cannot be lower than -40 dB." }
+        if speech > limit { return "The speech level cannot be above the limiter." }
+        return nil
+    }
+}
+
+/// The screen at the start of a voices balance. The user asked for it on 2026-12-04, to set the two levels per job.
+@MainActor
+enum LevelsDialog {
+    /// Asks for the levels. Nil when the user cancels. The fields start at the defaults every time.
+    static func ask(_ start: BalanceLevels = BalanceLevels()) -> BalanceLevels? {
+        // The helper never takes the keyboard otherwise. For this one screen it has to, and gives it back after.
+        let previous = NSWorkspace.shared.frontmostApplication
+        NSApp.setActivationPolicy(.accessory)
+        defer {
+            NSApp.setActivationPolicy(.prohibited)
+            _ = previous?.activate(options: [])
+        }
+        var levels = start
+        var message: String?
+        while true {
+            let (alert, speech, limit) = screen(levels, message: message)
+            NSApp.activate(ignoringOtherApps: true)
+            guard alert.runModal() == .alertFirstButtonReturn else { return nil }
+            guard let typedSpeech = BalanceLevels.parse(speech.stringValue), let typedLimit = BalanceLevels.parse(limit.stringValue) else {
+                message = "Type each level as a number, such as -5.5."
+                continue
+            }
+            levels = BalanceLevels(speech: typedSpeech, limit: typedLimit)
+            if let problem = levels.problem { message = problem; continue }
+            return levels
+        }
+    }
+
+    /// The screen itself: an alert with a field for each level.
+    private static func screen(_ levels: BalanceLevels, message: String?) -> (NSAlert, NSTextField, NSTextField) {
+        let alert = NSAlert()
+        alert.messageText = "Balance Project Audio"
+        alert.informativeText = message ?? "Levels for this run, as Final Cut's meters show them."
+        alert.addButton(withTitle: "Balance")
+        alert.addButton(withTitle: "Cancel")
+
+        func field(_ value: Double) -> NSTextField {
+            let field = NSTextField(string: String(format: "%g", value))
+            field.alignment = .right
+            field.font = .monospacedDigitSystemFont(ofSize: 13, weight: .regular)
+            field.widthAnchor.constraint(equalToConstant: 64).isActive = true
+            return field
+        }
+        func label(_ text: String) -> NSTextField {
+            let label = NSTextField(labelWithString: text)
+            label.alignment = .right
+            return label
+        }
+        let speech = field(levels.speech), limit = field(levels.limit)
+        let grid = NSGridView(views: [
+            [label("Main speech:"), speech, NSTextField(labelWithString: "dB")],
+            [label("Limiter, nothing over:"), limit, NSTextField(labelWithString: "dB")],
+        ])
+        grid.rowSpacing = 8
+        grid.columnSpacing = 6
+        grid.column(at: 0).xPlacement = .trailing
+        grid.setFrameSize(grid.fittingSize)
+        alert.accessoryView = grid
+        alert.window.initialFirstResponder = speech
+        speech.nextKeyView = limit
+        limit.nextKeyView = speech
+        return (alert, speech, limit)
+    }
+
+    /// Saves a picture of the screen without showing it. For checking how it looks on a Mac with no display to look at.
+    static func picture(to url: URL) -> Bool {
+        let (alert, _, _) = screen(BalanceLevels(), message: nil)
+        // Light, so that the text shows on the picture's white ground.
+        alert.window.appearance = NSAppearance(named: .aqua)
+        alert.layout()
+        guard let view = alert.window.contentView, let image = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return false }
+        view.cacheDisplay(in: view.bounds, to: image)
+        guard let data = image.representation(using: .png, properties: [:]) else { return false }
+        return (try? data.write(to: url)) != nil
+    }
+}

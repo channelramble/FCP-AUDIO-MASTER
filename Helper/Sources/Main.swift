@@ -104,6 +104,16 @@ final class CaptionService: NSObject, NSApplicationDelegate {
             startBalance(undo: false, rehearsal: URL(fileURLWithPath: arguments[1], isDirectory: true), scope: .music)
         case "--undo-balance":
             startBalance(undo: true, rehearsal: nil)
+        case "--ask":
+            // Shows the screen a voices balance starts with and says what was chosen. For checking the screen itself.
+            if arguments.count > 1 {
+                report(LevelsDialog.picture(to: URL(fileURLWithPath: arguments[1])) ? "Saved a picture of the screen." : "Could not draw the screen.", final: true)
+                quit(after: 0.1)
+                break
+            }
+            let chosen = LevelsDialog.ask()
+            report(chosen.map { String(format: "Speech %g dB, limiter %g dB.", $0.speech, $0.limit) } ?? "Cancelled.", final: true)
+            quit(after: 0.1)
         case "--check":
             // Says which version this is and whether macOS lets it drive Final Cut. It never asks for the permission.
             let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"

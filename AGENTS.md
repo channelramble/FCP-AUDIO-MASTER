@@ -23,7 +23,28 @@ The project was called SF Outline Captions until 2.2.0, and the helper app SF Ou
 2. **Test and iterate further to improve the app and the balancing.** Ongoing. 2.3.0 was the first round.
 3. Keep this file updated and synced as you go.
 
-What is left, in rough order of value:
+### The user's new definition of "balanced" (2026-12-04). This comes first.
+
+The user ran 2.6.0 on the uncut project, still saw peaks, and said what they actually want. In their words:
+
+- "use the Final Cut Pro uniformity tool at 100%, and use the loudness to make everything just about equal, dialogue wise."
+- "Should edit the loudness on a per clip basis … Some parts of the clips will be quieter; that's fine because the uniformity will do what it can to make equal. However, if a clip is mainly under [the level], adjust the loudness so the main speech is around that."
+- "Uniformity tool is key."
+- "Nothing over -4 rather. Limiter. Bring up a screen asking for what you want for the limiter and main speech so we can custom set our values at the start of every job. Default for limiter will be -4, default for speech will be -5.5."
+- Music: "music just needs a simple decibel level", and "Make sure the music audio balance is perfect, because that's the most important thing to me. Make sure it considers loudness and uniformity when adjusting the music."
+
+So Balance Project Audio is to be rebuilt around Final Cut's own **Loudness** enhancement: switched **on** for each dialogue clip, Uniformity at 100, Amount chosen per clip so the main speech sits at the speech level on Final Cut's meters, and nothing above the limiter level. That is the opposite of what 2.3 to 2.6 do (Loudness switched off, volume per clip, volume keyframes inside clips, Gain effects, click crests allowed to clip). The levels above replace the old targets, and the user has now given the reason to change them.
+
+Where this stands:
+
+- **Done:** the screen (`Helper/Sources/LevelsDialog.swift`, `BalanceLevels`). `FCPAudioMaster --ask` shows it, `--ask <file.png>` saves a picture of it. It is not wired into the Services command yet, and the planner does not use its values yet.
+- **Done:** a kit to measure what Loudness does, because it is Final Cut's own effect and cannot be worked out any other way. `Tools/qa/make-loudness-media.sh` makes one voice at six levels, two with a full-level click, and a tone in 3 dB steps. `Tools/qa/make-loudness-fcpxml.py` writes a project ("Loudness check", 12 minutes, 113 clips) that plays them at every tenth of Amount with Uniformity 100, and a few at Uniformity 0 and 50, plus a list of what is where. The project file validates against Final Cut's own DTD: Loudness goes in `<audio-channel-source srcCh="1"><adjust-loudness amount="50" uniformity="100"/></audio-channel-source>` inside the `asset-clip`. `Tools/Measure.swift <export> --list <list.tsv>` then gives the level and peaks of every stretch.
+- **Not done, needs Final Cut:** import that project into a scratch library, export it once, measure. Also save the timeline (`--balance-plan`) to see how Amount and Uniformity are stored on a clip, so the music command can read settings the user made by hand. Also find out whether Loudness alone keeps peaks under a ceiling, or whether a Limiter effect is needed after it (effects come after the enhancements and before the clip's volume, so with the boost coming from Loudness a limiter would now sit in the right place; its output level is in its effect editor, not in the inspector, which has to be solved).
+- **Then:** the new planner (Amount per clip from the measured curve, the constant volume a one-channel clip needs to make up for being played 6 dB down), the driver step that sets the Loudness sliders in the Audio inspector (`loudness check box`, then the `amount` and `uniformity` sliders that follow it; other sections have an `amount slider` too), Undo for it, and what to do with clips that carry the old keyframes and Gain effects. Music is then set against the speech as it plays with Loudness on.
+- The user was working in Final Cut and said not to touch it, so none of the Final Cut steps have been run. Ask before starting them.
+- `Tools/Peaks.swift` says what a saved timeline plays above a ceiling. On the uncut project after a 2.6.0 balance: 193 moments above -1 dB in 82 minutes, 154 of them under a millisecond, the highest at +5 dB.
+
+What is left of the earlier list, in rough order of value:
 
 - **The user's second project has not had 2.6.0.** A rehearsal with 2.6.0 plans 57 of its 60 clips: every clip there is a one-channel recording, which now reads 3 dB lower (see "One channel" below), and 32 clips would be evened out inside. It is the user's to start.
 - A rehearsal (`--balance-plan`) does not listen for words, so it cannot say which quiet stretches would get a Gain lift. It lists them under "NOT FIXED BY THIS". Running the listening step in a rehearsal would make its report match a real run.
@@ -174,7 +195,7 @@ Machine names, paths, signing details and the user's project names are kept out 
 
 ```sh
 swiftc -parse-as-library Helper/Sources/{BinaryPlist,KeyedArchive,ClipArchive,MediaLocator,TitleArchive,Captions}.swift tests/CaptionTests.swift -o /tmp/caption-tests && /tmp/caption-tests Helper/Resources/ConnectedTitle.plist
-swiftc -parse-as-library Helper/Sources/{Accessibility,BinaryPlist,KeyedArchive,ClipArchive,MediaLocator,TitleArchive,Captions,FinalCut,MixTimeline,MixLevels,MixPlan,MixDriver,MixReport,MixUndo,MixCurve,MixRides,Speech,Clipboard}.swift tests/MixTests.swift -o /tmp/mix-tests && /tmp/mix-tests
+swiftc -parse-as-library Helper/Sources/{Accessibility,BinaryPlist,KeyedArchive,ClipArchive,MediaLocator,TitleArchive,Captions,FinalCut,MixTimeline,MixLevels,MixPlan,MixDriver,MixReport,MixUndo,MixCurve,MixRides,Speech,Clipboard,LevelsDialog}.swift tests/MixTests.swift -o /tmp/mix-tests && /tmp/mix-tests
 ```
 
 ## Building, installing, releasing

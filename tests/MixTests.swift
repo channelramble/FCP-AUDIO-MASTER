@@ -504,6 +504,12 @@ import Foundation
         expect(!MixTimeline.switchedOff(settings(4263984)), "a ticked Loudness is on")
         expect(!MixTimeline.switchedOff(nil) && !MixTimeline.switchedOff(Data("<x/>".utf8)), "an effect with no settings counts as on")
 
+        // The levels typed into the screen a voices balance starts with.
+        expect(BalanceLevels().speech == -5.5 && BalanceLevels().limit == -4, "the screen starts at -5.5 and -4")
+        expect(BalanceLevels.parse("-5.5") == -5.5 && BalanceLevels.parse(" −4 dB ") == -4 && BalanceLevels.parse("5,5") == -5.5, "levels are read however they are typed")
+        expect(BalanceLevels.parse("loud") == nil && BalanceLevels.parse("") == nil, "words are not a level")
+        expect(BalanceLevels(speech: -3, limit: -4).problem != nil && BalanceLevels(speech: -5.5, limit: -4).problem == nil, "speech cannot sit above the limiter")
+
         // Timecode to frames, including drop-frame.
         expect(MixDriver.frame(of: "00:27:13:36", rate: 60) == 98016, "60 fps timecode")
         expect(MixDriver.frame(of: "00:01:00;02", rate: 30) == 1800, "drop-frame minute")
