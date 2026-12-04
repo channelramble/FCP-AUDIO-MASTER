@@ -17,7 +17,10 @@ folder="$stage/$name"
 /bin/mkdir -p "$folder" "$output"
 
 # Only files git tracks go in. The handoff notes for agents stay out.
-/usr/bin/git -C "$root" ls-files -z | /usr/bin/tar -C "$root" --null -T - -cf - | /usr/bin/tar -C "$folder" -xf -
+# Through a file, not a pipe: the reading tar can stop at the end of the archive before the writing one has finished, and then the script fails.
+/usr/bin/git -C "$root" ls-files -z | /usr/bin/tar -C "$root" --null -T - -cf "$stage/files.tar"
+/usr/bin/tar -C "$folder" -xf "$stage/files.tar"
+/bin/rm -f "$stage/files.tar"
 /bin/rm -f "$folder/AGENTS.md"
 
 if [[ -n "$built" ]]; then
