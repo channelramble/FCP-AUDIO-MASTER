@@ -38,6 +38,8 @@ Looked into for 2.6.0 and **not** adopted. Do not redo these without a new reaso
 
 ## How it works
 
+The helper makes no sound. It used to play a system sound when a command finished or failed. The user asked for it to go on 2026-12-04: the message on screen is enough. Do not bring it back.
+
 Choosing a balance command while a different one is running does not stop the running one: it shows a line saying so (`CaptionService.running`). Only the same command chosen again stops a run.
 
 Voices and music are two commands because the user asked for that on 2026-12-03: "separate the buttons, balance audio and balance music, so the logic doesn't step on the other". Both read and measure the whole timeline. `MixPlanner.limit` then takes every change off the clips the command does not cover (`BalanceScope`). Do not merge them again.

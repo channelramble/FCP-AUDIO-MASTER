@@ -148,7 +148,6 @@ final class CaptionService: NSObject, NSApplicationDelegate {
         exit?.invalidate()
         job = Task { @MainActor [weak self] in
             guard let self else { return }
-            var failed = false
             do {
                 var balance = AudioBalance()
                 // The run's messages all begin "Balancing audio". A music run says so.
@@ -159,12 +158,11 @@ final class CaptionService: NSObject, NSApplicationDelegate {
                 report(undo ? "Undoing audio balance…" : scope == .music ? "Balancing music…" : "Balancing audio…", final: false)
                 report(try await (undo ? balance.undo() : balance.run()), final: true)
             } catch {
-                failed = true
                 let stopped = undo ? "Undo stopped partway. Choose Services › Undo Audio Balance again to finish it."
                                    : "Stopped. Changes made so far are kept. Services › Undo Audio Balance puts them back."
                 report(error is CancellationError ? stopped : error.localizedDescription, final: true)
             }
-            NSSound(named: failed ? "Basso" : "Glass")?.play()
+            // No sound at the end: the message on screen says it. The user asked for the sound to go (2026-12-04).
             job = nil
             quit(after: 6)
         }
@@ -188,7 +186,6 @@ final class CaptionService: NSObject, NSApplicationDelegate {
                 failed = true
                 report(error is CancellationError ? "Stopped." : error.localizedDescription, final: true)
             }
-            NSSound(named: failed ? "Basso" : "Glass")?.play()
             job = nil
             quit(after: failed ? 4.5 : 1.8)
         }
