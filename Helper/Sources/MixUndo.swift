@@ -11,6 +11,22 @@ struct MixUndoEntry: Codable {
     var rides: Bool?
     /// The clip's media file, for a clip given keyframes. A piece cut from the clip later is found by it.
     var media: String?
+    /// The stretch of that media file the clip covered when it was given keyframes: where it began, and how long it ran.
+    /// A piece cut from the clip lies inside it. Another clip made from the same recording does not.
+    var sourceStart: Double?
+    var sourceSeconds: Double?
+    /// The volume line the balancer wrote, as time and level in turn. A clip still carrying these points has the
+    /// balancer's keyframes. One whose points differ has been worked on by the editor, and is theirs.
+    var line: [Double]?
+
+    /// Whether a clip's volume line is the one written here. An entry from version 2.5.0 holds no line and cannot say no.
+    func wrote(_ curve: VolumeCurve?) -> Bool {
+        guard let line else { return true }
+        guard let curve, !curve.points.isEmpty else { return false }
+        return curve.points.allSatisfy { point in
+            stride(from: 0, to: line.count - 1, by: 2).contains { abs(line[$0] - point.time) <= 0.02 && abs(line[$0 + 1] - point.level) <= 0.3 }
+        }
+    }
 }
 
 /// How a project's clips were before its first audio balance. Each project has its own record,
@@ -19,9 +35,27 @@ struct MixUndoRecord: Codable {
     var project: String
     var date: Date
     var entries: [MixUndoEntry]
-    /// Media files whose clips the balancer gave volume keyframes. After such a clip is cut, its pieces are new
-    /// clips with the same keyframes. This is how a later run knows those keyframes are its own.
+    /// Written by version 2.5.0 only, and no longer used: each entry now says which stretch of which file it covered.
     var riddenMedia: [String]?
+
+    /// The entry of the evened-out clip that a keyframed clip is, or is a piece of. Nil when the keyframes are not
+    /// the balancer's: then they are the editor's own, and are left alone.
+    func ride(for id: String, media: String?, sourceStart: Double, seconds: Double, curve: VolumeCurve?) -> MixUndoEntry? {
+        if let own = entries.first(where: { $0.id == id }), own.rides == true { return own.wrote(curve) ? own : nil }
+        return covering(media: media, sourceStart: sourceStart, seconds: seconds, curve: curve, besides: id)
+    }
+
+    /// An evened-out clip, other than `id`, that a clip is a piece of: the same file, inside the stretch that clip
+    /// covered, and still carrying the volume line written for it.
+    func covering(media: String?, sourceStart: Double, seconds: Double, curve: VolumeCurve?, besides id: String) -> MixUndoEntry? {
+        guard let media else { return nil }
+        return entries.first { entry in
+            guard entry.id != id, entry.rides == true, entry.media == media, entry.wrote(curve) else { return false }
+            // A record written by version 2.5.0 holds no stretch. There the media file alone decides.
+            guard let from = entry.sourceStart, let length = entry.sourceSeconds else { return true }
+            return sourceStart >= from - 0.1 && sourceStart + seconds <= from + length + 0.1
+        }
+    }
 
     /// Where the records are kept.
     static var folder: URL {

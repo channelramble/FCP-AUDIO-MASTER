@@ -186,23 +186,35 @@ enum MixPlanner {
         var limits = [Double?]()
         for (stretch, measured) in zip(stretches, levels) {
             // The stretch as a clip of its own, at the volume it plays at now.
+            // Decided from zero, not from the volume it has: the answer must not depend on what an earlier run left,
+            // or a second run would keep finding something to move.
+            let now = clip.volume(at: (stretch.start + stretch.end) / 2)
             var piece = clip
             piece.keyframed = false
             piece.curve = nil
-            piece.volume = clip.volume(at: (stretch.start + stretch.end) / 2)
-            current.append(piece.volume)
-            guard let measured else { volumes.append(piece.volume); limits.append(nil); continue }
+            piece.volume = 0
+            current.append(now)
+            guard let measured else { volumes.append(now); limits.append(nil); continue }
             let decided = self.decide(piece, levels: measured, seconds: stretch.seconds, targets: targets)
             volumes.append(decided.volumeAfter)
             let existing = clip.gain ?? 0
+            // What is in the stretch decides how loud it may get at most, when it has no level of its own to reach.
+            var limit: Double?
             if decided.kind != .speech {
-                limits.append(min(12, targets.ambience - measured.loud - existing, targets.ceiling - measured.guardedPeak - existing))
-            } else if stretch.seconds < RidePlanner.brief && measured.loud < -28 {
-                // A stray quiet word is not raised for its own sake, but it need not be left behind either.
-                limits.append(min(12, targets.peak - measured.trimmedPeak - existing, targets.ceiling - measured.guardedPeak - existing))
-            } else {
-                limits.append(nil)
+                limit = min(12, targets.ambience - measured.loud - existing, targets.ceiling - measured.guardedPeak - existing)
+            } else if stretch.seconds < RidePlanner.brief {
+                // A word or two, or the end of a sentence left over by a cut. Too short to measure like a clip: over so few
+                // samples one hard consonant passes for the peak. It goes along with the speech around it, and is held
+                // back only where that would make it clearly too loud.
+                limit = min(12, targets.speech + 3 - measured.loud - existing, targets.ceiling - measured.guardedPeak - existing)
             }
+            // In a clip evened out before, a short stretch has a volume that was right when it was part of something
+            // longer. It is never pushed below that: a cut must not leave a step in the middle of a sentence.
+            if clip.ridden, stretch.seconds < RidePlanner.brief, let own = limit {
+                limit = max(own, now)
+                volumes[volumes.count - 1] = now
+            }
+            limits.append(limit)
         }
         // Such a stretch goes along with the speech around it, so the room does not swell and sink between sentences.
         // It keeps a volume of its own only where going along would make it too loud.
@@ -212,7 +224,9 @@ enum MixPlanner {
             let before = stretches.indices[..<index].last { limits[$0] == nil }.map { volumes[$0] }
             let after = stretches.indices[(index + 1)...].first { limits[$0] == nil }.map { volumes[$0] }
             if let loudest = [before, after].compactMap({ $0 }).max(), loudest > limit {
-                volumes[index] = min(limit, volumes[index])
+                // Its own volume, then: as high as its limit allows, and no higher than the speech beside it.
+                volumes[index] = levels[index]?.soundsLikeSpeech == true && stretches[index].seconds < RidePlanner.brief
+                    ? min(limit.rounded(.down), loudest) : min(limit, volumes[index])
                 kept.append(index)
             }
         }
@@ -220,7 +234,12 @@ enum MixPlanner {
         // A clip already evened out is done again only when something would move. A clip on one volume, only when its parts differ enough.
         var fresh = true
         if clip.ridden {
-            fresh = kept.contains { abs(volumes[$0] - current[$0]) >= 1 }
+            // The line is written again only when the new one would differ from the one the clip has. A decibel here or
+            // there is not worth it, and after a cut it would put a step at the cut.
+            fresh = kept.contains { index in
+                let planned = rides.first { $0.start <= stretches[index].start && stretches[index].end <= $0.end }?.volume ?? volumes[index]
+                return abs(planned - current[index]) >= RidePlanner.together
+            }
             // Nothing moves: the clip keeps the volumes it has, and is still reported as evened out.
             if !fresh { rides = RidePlanner.rides(kept.map { stretches[$0] }, volumes: kept.map { current[$0] }) }
         } else {

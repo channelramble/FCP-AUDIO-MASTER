@@ -278,6 +278,9 @@ private struct Reader {
         guard let own = range(index), let id = archive.string(index, "persistentID") else { return }
         var clip = MixClip(id: id, name: archive.string(index, "displayName") ?? "", row: row, start: frames(time), frames: frames(own.duration))
         clip.startPad = pad
+        // Set for every clip, also one whose volume was never touched and so has no volume line yet:
+        // the first line written for it must be on the clip's clock too.
+        clip.curveOrigin = own.start
         clip.audition = audition
 
         // Find the component that plays the sound, and where the clip starts inside its media file.
@@ -328,7 +331,6 @@ private struct Reader {
                 let body = String(xml[volume.lowerBound...])
                 clip.keyframed = body.contains("<keypoint")
                 clip.curve = VolumeCurve(document: xml)
-                clip.curveOrigin = own.start
                 if let value = Self.attribute("value", after: "<curve", in: body), let linear = Double(value) {
                     clip.volume = linear > 0 ? 20 * log10(linear) : -96
                 }

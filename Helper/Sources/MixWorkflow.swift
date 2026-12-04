@@ -162,10 +162,10 @@ struct AudioBalance {
         guard !timeline.clips.isEmpty else { throw CaptionError("This timeline has no clips with sound.") }
         // Volume keyframes the balancer made on an earlier run are its own to replace. Anyone else's are left alone.
         let earlier = MixUndoRecord.load(project: fcp.projectName)
-        let riddenClips = Set((earlier?.entries ?? []).filter { $0.rides == true }.map(\.id)), riddenMedia = Set(earlier?.riddenMedia ?? [])
         for index in timeline.clips.indices where timeline.clips[index].keyframed {
             let clip = timeline.clips[index]
-            timeline.clips[index].ridden = riddenClips.contains(clip.id) || clip.mediaKey.map(riddenMedia.contains) == true
+            // The clip the balancer evened out, or a piece cut from it since: the same file, inside the stretch it covered.
+            timeline.clips[index].ridden = earlier?.ride(for: clip.id, media: clip.mediaKey, sourceStart: clip.sourceStart, seconds: Double(clip.frames) * timeline.frameSeconds, curve: clip.curve) != nil
         }
         let measured = try await measure(timeline, editor: editor)
         try await findNarration(in: &timeline, levels: measured.levels, editor: editor)
@@ -198,22 +198,38 @@ struct AudioBalance {
         driver.known = timeline.clips.map { target($0, 0) }
         var undo = MixUndoRecord(project: fcp.projectName, date: Date(), entries: [])
         // Balancing the same project again keeps the first run's record, so Undo still returns to how the project started.
-        if let earlier {
-            undo.entries = earlier.entries
-            undo.riddenMedia = earlier.riddenMedia
-        }
+        if let earlier { undo.entries = earlier.entries }
+        let frameSeconds = timeline.frameSeconds
         func remember(_ id: String) {
             guard let clip = original[id], !undo.entries.contains(where: { $0.id == id }) else { return }
-            undo.entries.append(MixUndoEntry(id: id, name: clip.name, volume: clip.volume, gain: clip.gain, loudness: clip.loudness))
+            // A piece cut from a clip the balancer evened out carries that clip's keyframes. What Undo must give it
+            // back is what the clip had before any of this, which the clip's own entry holds.
+            if clip.keyframed, let parent = undo.ride(for: id, media: clip.mediaKey, sourceStart: clip.sourceStart, seconds: Double(clip.frames) * frameSeconds, curve: clip.curve) {
+                undo.entries.append(MixUndoEntry(id: id, name: clip.name, volume: parent.volume, gain: parent.gain, loudness: parent.loudness))
+            } else {
+                undo.entries.append(MixUndoEntry(id: id, name: clip.name, volume: clip.volume, gain: clip.gain, loudness: clip.loudness))
+            }
         }
         /// Notes that the balancer is about to give a clip volume keyframes, so Undo knows to take them off again.
+        /// `fresh` collects the clips noted here for the first time, to take the note back if the line never arrives.
+        var fresh = Set<String>()
         func rememberRide(_ id: String) {
             remember(id)
-            if let index = undo.entries.firstIndex(where: { $0.id == id }) {
-                undo.entries[index].rides = true
-                undo.entries[index].media = original[id]?.mediaKey
-            }
-            if let key = original[id]?.mediaKey, undo.riddenMedia?.contains(key) != true { undo.riddenMedia = (undo.riddenMedia ?? []) + [key] }
+            guard let clip = original[id], let index = undo.entries.firstIndex(where: { $0.id == id }) else { return }
+            if undo.entries[index].rides != true { fresh.insert(id) }
+            undo.entries[index].rides = true
+            undo.entries[index].media = clip.mediaKey
+            undo.entries[index].sourceStart = clip.sourceStart
+            undo.entries[index].sourceSeconds = Double(clip.frames) * frameSeconds
+        }
+        /// The clip has one flat volume again and no keyframes of the balancer's: any it gets from now on are the editor's.
+        func forgetRide(_ id: String) {
+            guard let index = undo.entries.firstIndex(where: { $0.id == id }) else { return }
+            undo.entries[index].rides = nil
+            undo.entries[index].media = nil
+            undo.entries[index].sourceStart = nil
+            undo.entries[index].sourceSeconds = nil
+            undo.entries[index].line = nil
         }
         // Without a saved record there is no Undo, so a record that cannot be written stops the run before it changes anything more.
         func save() throws {
@@ -249,6 +265,9 @@ struct AudioBalance {
                             decisions[index].change = 0
                             decisions[index].shortfall = 0
                             decisions[index].loudnessOff = false
+                            decisions[index].rides = []
+                            decisions[index].rideIsNew = false
+                            decisions[index].stretchOffsets = []
                             decisions[index].note = "Loudness could not be switched off, left as it is"
                         }
                     }
@@ -289,6 +308,11 @@ struct AudioBalance {
                 try await driver.zoom(toPointsPerFrame: 0.5)
                 try await driver.calibrate(with: riding.map { target($0.clip, 0) })
                 let lines = riding.map { (target($0.clip, 0), RidePlanner.curve($0.rides, origin: $0.clip.curveOrigin)) }
+                // The line itself goes on record: later, a clip that still carries it has the balancer's keyframes.
+                for (clip, line) in lines {
+                    if let index = undo.entries.firstIndex(where: { $0.id == clip.id }) { undo.entries[index].line = line.points.flatMap { [$0.time, $0.level] } }
+                }
+                try save()
                 var applied = try await driver.applyVolumes(lines)
                 // Closer in for any clip that could not be picked out.
                 let missed = lines.filter { !applied.contains($0.0.id) }
@@ -303,10 +327,17 @@ struct AudioBalance {
                 var failed = [String]()
                 for index in decisions.indices where decisions[index].rideIsNew {
                     let decision = decisions[index]
+                    // Checked just inside both ends of every run as well as in its middle, so a line that arrived shifted cannot pass.
                     let arrived = now[decision.clip.id].map { clip in
-                        clip.keyframed == (decision.rides.count > 1) && decision.rides.allSatisfy { abs(clip.volume(at: ($0.start + $0.end) / 2) - $0.volume) <= 0.3 }
+                        clip.keyframed == (decision.rides.count > 1) && decision.rides.allSatisfy { ride in
+                            let inset = min(0.05, (ride.end - ride.start) / 4)
+                            return [ride.start + inset, (ride.start + ride.end) / 2, ride.end - inset].allSatisfy { abs(clip.volume(at: $0) - ride.volume) <= 0.3 }
+                        }
                     } ?? false
+                    // One flat volume that arrived: the clip is no longer the balancer's to treat as evened out.
+                    if arrived, decision.rides.count == 1 { forgetRide(decision.clip.id) }
                     if !arrived {
+                        if fresh.contains(decision.clip.id) { forgetRide(decision.clip.id) }
                         failed.append(decision.clip.name)
                         decisions[index].rides = []
                         decisions[index].rideIsNew = false
@@ -314,7 +345,20 @@ struct AudioBalance {
                         decisions[index].note = "has a quiet part and a loud part, but its volume line could not be set"
                     }
                 }
-                if !failed.isEmpty { notes.append("\(MixReport.count(failed.count, "clip")) could not be evened out inside and \(failed.count == 1 ? "keeps" : "keep") one volume: " + failed.prefix(6).joined(separator: ", ")) }
+                if !failed.isEmpty {
+                    notes.append("\(MixReport.count(failed.count, "clip")) could not be evened out inside and \(failed.count == 1 ? "keeps" : "keep") one volume: " + failed.prefix(6).joined(separator: ", "))
+                    // A line that arrived wrong must not stay, and neither must the one step up that gives an untouched
+                    // clip its volume line. Such a clip gets the one volume it had back.
+                    let spoiled = decisions.filter { decision in
+                        guard decision.note.hasSuffix("its volume line could not be set"), let before = original[decision.clip.id], !before.keyframed,
+                              let clip = now[decision.clip.id] else { return false }
+                        return clip.keyframed || abs(clip.volume - before.volume) > 0.3
+                    }
+                    if !spoiled.isEmpty {
+                        _ = try await driver.applyVolumes(spoiled.map { (target($0.clip, 0), VolumeCurve(level: $0.clip.volume)) })
+                        timeline = try MixTimeline(clipboard: try await driver.snapshot())
+                    }
+                }
             }
             // The report says what happened, so a change a clip did not get is taken off its line.
             for missed in unreached {
@@ -421,15 +465,21 @@ struct AudioBalance {
         let before = Dictionary(record.entries.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         // Volume keyframes the balancer made are its own to take off. A clip it evened out may have been cut since:
         // the pieces are new clips, known by their media file, and each gets the flat volume the clip had.
-        let riddenMedia = Set(record.riddenMedia ?? [])
         func flatVolume(_ clip: MixClip) -> Double? {
             guard clip.keyframed else { return nil }
-            if let entry = before[clip.id] { return entry.rides == true || clip.mediaKey.map(riddenMedia.contains) == true ? entry.volume : nil }
-            guard let key = clip.mediaKey, riddenMedia.contains(key) else { return nil }
-            return record.entries.first { $0.media == key }?.volume
+            let seconds = Double(clip.frames) * timeline.frameSeconds
+            guard let entry = before[clip.id] else {
+                // No entry of its own: a piece, if it lies inside a clip that was evened out and still carries its line.
+                return record.covering(media: clip.mediaKey, sourceStart: clip.sourceStart, seconds: seconds, curve: clip.curve, besides: clip.id)?.volume
+            }
+            if entry.rides == true { return entry.wrote(clip.curve) ? entry.volume : nil }
+            // An entry without the mark is either a piece that a later run put on record, with the volume of the clip it
+            // was cut from, or a clip the editor gave keyframes after it was balanced. Only the first is the balancer's.
+            return record.covering(media: clip.mediaKey, sourceStart: clip.sourceStart, seconds: seconds, curve: clip.curve, besides: clip.id) != nil ? entry.volume : nil
         }
         var restored = 0
         var pending = [MixUndoEntry]()
+        var orphans = [String]()
         do {
             let affected = timeline.clips.filter { before[$0.id] != nil || flatVolume($0) != nil }
             guard !affected.isEmpty else { throw CaptionError("None of the balanced clips are in this timeline any more.") }
@@ -479,9 +529,17 @@ struct AudioBalance {
                 timeline = try MixTimeline(clipboard: try await driver.snapshot())
             }
             // What is still off stays on record for another try.
-            let still = Set(timeline.clips.filter(off).map(\.id))
-            pending = record.entries.filter { still.contains($0.id) }
-            restored = max(0, needed - pending.count)
+            let still = timeline.clips.filter(off)
+            let stillIDs = Set(still.map(\.id))
+            pending = record.entries.filter { stillIDs.contains($0.id) }
+            // A piece cut from an evened-out clip has no entry of its own. If it could not be put back, the entry of the
+            // clip it came from stays on record, so that another Undo can still find its volume.
+            for piece in still where before[piece.id] == nil {
+                if let parent = record.ride(for: piece.id, media: piece.mediaKey, sourceStart: piece.sourceStart, seconds: Double(piece.frames) * timeline.frameSeconds, curve: piece.curve),
+                   !pending.contains(where: { $0.id == parent.id }) { pending.append(parent) }
+                orphans.append(piece.name)
+            }
+            restored = max(0, needed - still.count)
         } catch {
             await driver.restoreView(selecting: selection)
             throw error
@@ -490,9 +548,10 @@ struct AudioBalance {
         // Entries for clips that are not in this timeline are kept: they may belong to another project of the same name.
         let present = Set(timeline.clips.map(\.id))
         var rest = record
-        rest.entries = pending + record.entries.filter { !present.contains($0.id) }
+        rest.entries = pending + record.entries.filter { entry in !present.contains(entry.id) && !pending.contains { $0.id == entry.id } }
         if rest.entries.isEmpty { MixUndoRecord.remove(project: record.project) } else { _ = rest.save() }
-        guard !pending.isEmpty else { return restored == 0 ? "Every clip was already as it was before the balance." : "Put back \(MixReport.count(restored, "clip"))" }
-        return "Put back \(MixReport.count(restored, "clip")). \(pending.count) could not be reached: \(pending.prefix(4).map(\.name).joined(separator: ", ")). Choose Undo Audio Balance again to try those."
+        guard !pending.isEmpty || !orphans.isEmpty else { return restored == 0 ? "Every clip was already as it was before the balance." : "Put back \(MixReport.count(restored, "clip"))" }
+        let names = pending.filter { present.contains($0.id) }.map(\.name) + orphans
+        return "Put back \(MixReport.count(restored, "clip")). \(names.count) could not be reached: \(names.prefix(4).joined(separator: ", ")). Choose Undo Audio Balance again to try those."
     }
 }

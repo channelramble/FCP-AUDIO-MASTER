@@ -21,6 +21,10 @@ import Foundation
         ClipLevels(peak: peak, trimmedPeak: trimmed, loud: loud, floor: floor, count: count, spread: 0, voice: voice)
     }
 
+    static func evened(_ decision: MixDecision, _ stretches: [Stretch], _ levels: [ClipLevels?], _ targets: MixTargets) -> MixDecision? {
+        MixPlanner.ride(decision, stretches: stretches, levels: levels, targets: targets)
+    }
+
     static func main() {
         let targets = MixTargets(defaults: UserDefaults(suiteName: "fcp-audio-master-tests-\(UUID().uuidString)")!)
 
@@ -324,6 +328,9 @@ import Foundation
             if let second = MixPlanner.ride(again, stretches: two, levels: [quietPart, loudPart], targets: targets) {
                 expect(!second.rideIsNew && second.rides == evened.rides, "an evened clip is left as it is on a second run: \(second.rides)")
             } else { expect(false, "an evened clip was not recognised on a second run") }
+            // A decibel of drift is left alone, so a second run does not write the line again.
+            again.clip.curve = RidePlanner.curve([Ride(start: 1, end: 6, volume: 11), Ride(start: 7, end: 15, volume: 2)], origin: 0)
+            expect(MixPlanner.ride(again, stretches: two, levels: [quietPart, loudPart], targets: targets)?.rideIsNew == false, "one decibel is not worth a new line")
             // If one part has since been made quieter by hand, only then is the line written again.
             again.clip.curve = RidePlanner.curve([Ride(start: 1, end: 6, volume: 12), Ride(start: 7, end: 15, volume: -6)], origin: 0)
             expect(MixPlanner.ride(again, stretches: two, levels: [quietPart, loudPart], targets: targets)?.rideIsNew == true, "an evened clip that has drifted is done again")
@@ -342,6 +349,19 @@ import Foundation
         if let guarded = MixPlanner.ride(uneven, stretches: three, levels: [quietPart, bang, quietPart, loudPart], targets: targets) {
             expect(guarded.rides.count == 4 && guarded.rides[1].volume <= 0, "loud noise is not carried up: \(guarded.rides)")
         } else { expect(false, "loud noise case not evened out") }
+        // After a cut, a piece can begin with the last half second of a sentence. Over so few samples a consonant passes
+        // for the peak, and the fragment must not be turned down for it: it goes along with what follows.
+        var fragment = levels(peak: -8, trimmed: -9, loud: -27, floor: -60, count: 14)
+        fragment.sustainedPeak = -14
+        let afterCut = [Stretch(start: 0, end: 0.7), Stretch(start: 1.7, end: 8.2), Stretch(start: 9, end: 15)]
+        if let piece = MixPlanner.ride(uneven, stretches: afterCut, levels: [fragment, quietPart, loudPart], targets: targets) {
+            expect(piece.rides == [Ride(start: 1.7, end: 8.2, volume: 12), Ride(start: 9, end: 15, volume: 2)], "a fragment at the cut rides along: \(piece.rides)")
+        } else { expect(false, "piece after a cut not evened out") }
+        // A short shout is still turned down.
+        let shout = levels(peak: -2, trimmed: -3, loud: -8, floor: -40, count: 14)
+        if let guarded = MixPlanner.ride(uneven, stretches: afterCut, levels: [shout, quietPart, loudPart], targets: targets) {
+            expect(guarded.rides.first.map { $0.end < 1 && $0.volume <= -4 } == true, "a short shout keeps its own low volume: \(guarded.rides)")
+        } else { expect(false, "short shout case not evened out") }
         // A clip with someone else's keyframes is left alone.
         expect(MixPlanner.ride(uneven, stretches: two, levels: [levels(peak: -30, trimmed: -32, loud: -40, floor: -44), quietPart], targets: targets) == nil, "noise before one quiet sentence needs no volume of its own")
         uneven.clip.keyframed = true
@@ -402,6 +422,51 @@ import Foundation
         MixUndoRecord(project: "Empty", date: Date(), entries: []).save(in: records)
         expect(MixUndoRecord.load(project: "Empty", in: records) == nil, "a record with nothing in it is not written")
         try? FileManager.default.removeItem(at: records)
+
+        // Whose keyframes are they? The balancer's own clip, a piece cut from it, or the editor's.
+        var evenedEntry = MixUndoEntry(id: "U", name: "Take", volume: 0, gain: nil, loudness: false)
+        evenedEntry.rides = true
+        evenedEntry.media = "Original Media/take.mov|900"
+        evenedEntry.sourceStart = 100
+        evenedEntry.sourceSeconds = 60
+        let plainEntry = MixUndoEntry(id: "P", name: "Other", volume: 3, gain: nil, loudness: false)
+        let penned = VolumeCurve(level: 6, points: [VolumeCurve.Point(time: 110, level: 6), VolumeCurve.Point(time: 110.3, level: 0), VolumeCurve.Point(time: 140, level: 0), VolumeCurve.Point(time: 140.3, level: 9)])
+        var marked = evenedEntry
+        marked.line = penned.points.flatMap { [$0.time, $0.level] }
+        let book = MixUndoRecord(project: "Rides", date: Date(), entries: [marked, plainEntry])
+        expect(book.ride(for: "U", media: marked.media, sourceStart: 100, seconds: 60, curve: penned)?.id == "U", "the evened clip itself")
+        expect(book.ride(for: "new1", media: marked.media, sourceStart: 120, seconds: 15, curve: penned)?.id == "U", "a piece cut from it, carrying its line")
+        expect(book.ride(for: "K", media: marked.media, sourceStart: 400, seconds: 20, curve: penned) == nil, "another clip from the same recording is not a piece of it")
+        expect(book.ride(for: "K2", media: marked.media, sourceStart: 90, seconds: 30, curve: penned) == nil, "a clip that only overlaps the stretch is not a piece of it")
+        expect(book.ride(for: "X", media: "Original Media/else.mov|5", sourceStart: 120, seconds: 15, curve: penned) == nil, "another file altogether")
+        // Keyframes the editor made, or changed, are the editor's: on the evened clip itself, and on reused footage inside its stretch.
+        var edited = penned
+        edited.points[1].level = -4
+        expect(book.ride(for: "U", media: marked.media, sourceStart: 100, seconds: 60, curve: edited) == nil, "an evened clip whose keyframes were changed by hand is the editor's again")
+        let byHand = VolumeCurve(level: 0, points: [VolumeCurve.Point(time: 125, level: 0), VolumeCurve.Point(time: 126, level: -12)])
+        expect(book.ride(for: "reuse", media: marked.media, sourceStart: 120, seconds: 15, curve: byHand) == nil, "hand-made keyframes on reused footage are left alone")
+        expect(book.ride(for: "P", media: marked.media, sourceStart: 400, seconds: 15, curve: byHand) == nil, "a balanced clip the editor keyframed later is left alone")
+        var legacyEntry = evenedEntry
+        legacyEntry.sourceStart = nil
+        legacyEntry.sourceSeconds = nil
+        expect(MixUndoRecord(project: "Old", date: Date(), entries: [legacyEntry]).ride(for: "new1", media: evenedEntry.media, sourceStart: 400, seconds: 5, curve: byHand) != nil, "a 2.5.0 record goes by the file alone")
+
+        // An evened clip measured again gives the same line, whatever volumes it carries now: a second run finds nothing to do.
+        let threePart = MixPlanner.decide(clip(), levels: levels(peak: -6, trimmed: -8, loud: -21, floor: -60), seconds: 30, targets: targets)
+        var settled = evened(threePart, [Stretch(start: 1, end: 9), Stretch(start: 10, end: 18), Stretch(start: 19, end: 28)],
+                             [levels(peak: -8, trimmed: -10, loud: -20, floor: -60), levels(peak: -10, trimmed: -12, loud: -22, floor: -60), levels(peak: -22, trimmed: -24, loud: -34, floor: -60)], targets)
+        for round in 1...3 {
+            guard let result = settled else { expect(false, "three-part clip not evened out"); break }
+            expect(result.rideIsNew == (round == 1), "run \(round) writes the line \(round == 1 ? "once" : "no more"): \(result.rides)")
+            var next = result
+            next.clip.keyframed = true
+            next.clip.ridden = true
+            next.clip.curve = RidePlanner.curve(result.rides, origin: 0)
+            next.rides = []
+            next.rideIsNew = false
+            settled = evened(next, [Stretch(start: 1, end: 9), Stretch(start: 10, end: 18), Stretch(start: 19, end: 28)],
+                             [levels(peak: -8, trimmed: -10, loud: -20, floor: -60), levels(peak: -10, trimmed: -12, loud: -22, floor: -60), levels(peak: -22, trimmed: -24, loud: -34, floor: -60)], targets)
+        }
 
         // Timecode to frames, including drop-frame.
         expect(MixDriver.frame(of: "00:27:13:36", rate: 60) == 98016, "60 fps timecode")

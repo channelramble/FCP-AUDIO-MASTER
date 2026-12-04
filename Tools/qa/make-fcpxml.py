@@ -18,7 +18,9 @@ library = sys.argv[2]         # scratch library name, without extension
 prefix = sys.argv[3] if len(sys.argv) > 3 else "QA"
 def url(path): return "file://" + quote(path)
 clips = [("mono", 1, 180, ""), ("dual", 2, 180, ""), ("left", 2, 180, ""), ("anti", 2, 180, ""), ("quiet", 2, 180, ""),
-         ("loud", 2, 180, ""), ("noise", 2, 180, ""), ("soft", 2, 180, ""), ("uneven", 2, 216, ""), ("rides", 1, 1380, "")]
+         ("loud", 2, 180, ""), ("noise", 2, 180, ""), ("soft", 2, 180, ""), ("uneven", 2, 216, ""), ("rides", 1, 1380, ""), ("trimmed", 1, 900, "")]
+# A clip that starts partway into another clip's media: name -> (media of, first frame at 29.97).
+cut_from = {"trimmed": ("rides", 300)}
 long_media = {"rides": 1440}   # frames of media at 29.97 for clips longer than the usual eight seconds
 projects = [  # name, tag, timebase, media frames, sequence format, timecode format, start frame count
     (f"{prefix} 2997DF", "2997", 30000, 240, "FFVideoFormat1080p2997", "DF", 107892),
@@ -33,6 +35,7 @@ for index, (name, tag, base, media_frames, fmt, tc, start_frames) in enumerate(p
     out.append(f'    <format id="{seq}" name="{fmt}" frameDuration="1001/{base}s" width="1920" height="1080" colorSpace="1-1-1 (Rec. 709)" />')
     out.append(f'    <format id="{med}" frameDuration="1001/{base}s" width="640" height="360" colorSpace="1-1-1 (Rec. 709)" />')
     for clip, channels, _, _ in clips:
+        if clip in cut_from: continue
         length = round(long_media[clip] * base / 30000) if clip in long_media else media_frames
         out.append(f'    <asset id="a{tag}{clip}" name="QA {clip} {tag}" start="0s" duration="{t(length)}" hasAudio="1" hasVideo="1" format="{med}" audioSources="1" audioChannels="{channels}" audioRate="48000"><media-rep kind="original-media" src="{url(f"{root}/media/qa{tag}-{clip}.mov")}" /></asset>')
     scale = base / 30000
@@ -52,10 +55,12 @@ for index, (name, tag, base, media_frames, fmt, tc, start_frames) in enumerate(p
         if number == 2:
             # A voice-over as a sound file: about eighteen seconds of talking with pauses.
             inner += f'<asset-clip ref="a{tag}narration" lane="-2" offset="0s" start="0s" duration="{t(round(510 * scale))}" name="QA narration {tag}"/>'
-        if number == 7:
-            # One second cut from later in the same music file.
+        if number == 8:
+            # One second cut from later in the same music file, under the clip with a quiet half and a loud half:
+            # a clip to even out that has another clip connected to it.
             inner += f'<asset-clip ref="a{tag}music" lane="-1" offset="{t(round(60 * scale))}" start="{t(round(1500 * scale))}" duration="{t(round(30 * scale))}" name="QA music {tag}"/>'
-        body.append(f'          <asset-clip ref="a{tag}{clip}" offset="{t(position)}" start="0s" duration="{t(frames)}" name="QA {clip} {tag}">{inner}</asset-clip>')
+        source, first = cut_from.get(clip, (clip, 0))
+        body.append(f'          <asset-clip ref="a{tag}{source}" offset="{t(position)}" start="{t(round(first * scale))}" duration="{t(frames)}" name="QA {clip} {tag}">{inner}</asset-clip>')
         position += frames
     body += ['        </spine>', '      </sequence>', '    </project>']
 out += ['  </resources>', f'  <event name="FCPAM {prefix}">'] + body + ['  </event>', '</fcpxml>']

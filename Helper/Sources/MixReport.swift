@@ -101,7 +101,10 @@ enum MixReport {
         if !gains.isEmpty { lines.append("Extra gain: \(count(gains.count, "quiet clip")) already at +12 dB got a Gain effect, because speech was recognized there.") }
         // Clips whose very loudest instants now pass full level. Said plainly, because Final Cut's meters will show it.
         let clicks = decisions.filter { decision in
-            guard decision.kind == .speech || decision.kind == .ambience, decision.change > 0 || decision.gain > 0, let measured = decision.levels else { return false }
+            guard decision.kind == .speech || decision.kind == .ambience, let measured = decision.levels else { return false }
+            // A clip evened out inside: its highest volume is the one that could carry a click over.
+            if decision.rideIsNew, let highest = decision.rides.map(\.volume).max() { return measured.peak + highest + (decision.clip.gain ?? 0) > 0 }
+            guard decision.change > 0 || decision.gain > 0 else { return false }
             return measured.peak + decision.volumeAfter + Double(decision.gain) + (decision.clip.gain ?? 0) > 0
         }.count
         if clicks > 0 {

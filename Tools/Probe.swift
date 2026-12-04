@@ -378,6 +378,38 @@ import AppKit
                     let ours = windows.filter { ($0[kCGWindowOwnerName as String] as? String ?? "").contains("FCP Audio Master") }
                     if !ours.isEmpty { lines.append("notice window: \(ours.map { "\($0[kCGWindowBounds as String] ?? "") layer \($0[kCGWindowLayer as String] ?? "")" })"); break }
                 }
+            case "cut":
+                // Cuts one clip a number of frames after its start, the way an editor would with the Blade command.
+                // Final Cut only blades while it is the app in front, so it is brought forward for a moment and the
+                // app that was in front is put back. Arguments: project, clip label, clip start timecode, frames.
+                guard rest.count == 4, fcp.projectName == rest[0], let count = Int(rest[3]) else { lines.append("refused: timeline shows \(fcp.projectName)"); break }
+                var target: AXUIElement?
+                func find(_ parent: AXUIElement) {
+                    for child in parent.children where target == nil {
+                        if child.role == "AXLayoutItem" {
+                            let item = TimelineItem(child)
+                            if item.label == rest[1], item.start == rest[2] { target = child }
+                        } else if child.role == "AXGroup" { find(child) }
+                    }
+                }
+                find(fcp.area)
+                guard let target else { lines.append("clip not found"); break }
+                let previous = NSWorkspace.shared.frontmostApplication
+                _ = fcp.process.activate(options: [])
+                try await Task.sleep(nanoseconds: 900_000_000)
+                let skimming = fcp.isChecked(["View", "Skimming"])
+                if skimming { try await fcp.choose(["View", "Skimming"]) }
+                lines.append("selected: \(fcp.select([target]))")
+                try await Task.sleep(nanoseconds: 300_000_000)
+                try await fcp.choose(["Mark", "Go to", "Range Start"])
+                for _ in 0..<count { try await fcp.choose(["Mark", "Next", "Frame"]) }
+                try await Task.sleep(nanoseconds: 300_000_000)
+                lines.append("playhead: \(fcp.playhead ?? "?")")
+                try await fcp.choose(["Trim", "Blade"])
+                try await Task.sleep(nanoseconds: 500_000_000)
+                if skimming { try await fcp.choose(["View", "Skimming"]) }
+                _ = previous?.activate(options: [])
+                lines.append("front again: \(previous?.bundleIdentifier ?? "?")")
             case "front":
                 // Brings Final Cut forward, times how long it stays unresponsive, optionally presses ⇧⌘J, then returns to the previous app.
                 let previous = NSWorkspace.shared.frontmostApplication

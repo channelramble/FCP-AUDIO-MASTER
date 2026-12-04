@@ -48,7 +48,7 @@ Both commands measure the actual sound of every clip, so footage from different 
 
 ### What it leaves alone
 
-Muted clips, clips with a speed change, and sound effects stay as they are. So does a clip with volume keyframes of your own: only keyframes the balancer made itself are ever replaced. Stray words stay too: a clip under 1.5 seconds that is very quiet is not raised.
+Muted clips, clips with a speed change, and sound effects stay as they are. So does a clip with volume keyframes of your own: only keyframes the balancer made itself are ever replaced, and once you change those by hand they count as yours. Stray words stay too: a clip under 1.5 seconds that is very quiet is not raised.
 
 ### Snapshot, report and undo
 

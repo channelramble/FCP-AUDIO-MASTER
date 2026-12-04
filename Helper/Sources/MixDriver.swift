@@ -546,17 +546,19 @@ final class MixDriver {
         return false
     }
 
-    /// The copied clip's level document: where it sits in the archive, and its text.
+    /// The copied clip's level document: where it sits in the archive, and its text. Nil when the clip has none yet.
+    /// A copy of a clip brings the clips connected to it along, and theirs must never be taken for it.
     private func levelDocument(in archive: KeyedArchive, clip id: String) -> (slot: Int, text: String)? {
-        var fallback: (Int, String)?
-        for index in 1..<archive.objects.count {
+        func document(_ index: Int) -> (Int, String)? {
             guard let stack = archive.reference(index, "audioEffects"), let channels = archive.reference(stack, "audioChannelsData"),
                   let slot = archive.entries(channels)["audioLevelChannelData"], let blob = archive.objects[slot].data,
-                  let text = String(data: blob, encoding: .utf8), text.contains("<parameter name=\"Volume\"") else { continue }
-            if archive.string(index, "persistentID") == id { return (slot, text) }
-            if fallback == nil { fallback = (slot, text) }
+                  let text = String(data: blob, encoding: .utf8), text.contains("<parameter name=\"Volume\"") else { return nil }
+            return (slot, text)
         }
-        return fallback
+        // The clip itself, when it is in the copy under its identifier. Without a document it has none: say so.
+        if let own = (1..<archive.objects.count).first(where: { archive.string($0, "persistentID") == id }) { return document(own) }
+        // A copy that does not carry the identifier: the first document in it.
+        return (1..<archive.objects.count).lazy.compactMap(document).first
     }
 
     /// Gives each clip the volume line made for it: a level that moves between the clip's parts, or one flat level,

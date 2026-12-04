@@ -54,6 +54,8 @@ final class CaptionService: NSObject, NSApplicationDelegate {
     private var exit: Timer?
     private var statusFile: URL?
     private var again = false
+    /// The balance command that is running, as its Services entry names it.
+    private var running: String?
     private var onlyProject: String?
     /// When set, a run is stopped as soon as a progress message contains this text, the way choosing the command
     /// again stops it. Used when testing what a stop leaves behind.
@@ -130,8 +132,12 @@ final class CaptionService: NSObject, NSApplicationDelegate {
 
     @objc(balanceAudio:userData:error:)
     func balanceAudio(_ pasteboard: NSPasteboard, userData: String?, error: AutoreleasingUnsafeMutablePointer<NSString?>) {
-        // Choosing the command again while it runs stops it.
-        if let job { job.cancel(); return }
+        // Choosing the same command again while it runs stops it. Choosing another one does not: it only says what is running.
+        if let job {
+            if userData == running { job.cancel() } else { notice.show("Another balance is still running. Choose it again to stop it, or wait.") }
+            return
+        }
+        running = userData
         // Voices and music have a command each, so that balancing one never moves the other.
         startBalance(undo: userData == "undo", rehearsal: nil, scope: userData == "music" ? .music : .voices)
     }
