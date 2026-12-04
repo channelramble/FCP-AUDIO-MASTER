@@ -244,6 +244,7 @@ struct AudioBalance {
                 // Measuring took a while. Make sure the editor is still on this project before anything is changed.
                 try driver.checkProject()
                 if UserDefaults.standard.object(forKey: "balanceSnapshot") == nil || UserDefaults.standard.bool(forKey: "balanceSnapshot") {
+                    await driver.closeInspector()
                     _ = fcp.area.set("AXFocused", kCFBooleanTrue)
                     if (try? await fcp.choose(["Edit", "Snapshot Project"])) != nil {
                         notes.append("A snapshot of the project as it was is in the same event.")
@@ -257,10 +258,13 @@ struct AudioBalance {
                 if !loud.isEmpty {
                     for decision in loud { remember(decision.clip.id) }
                     try save()
-                    let off = try await driver.switchLoudness(loud.map { target($0.clip, 0) }, on: false)
+                    // `testLoudnessFails` stands in for a Loudness check box that cannot be reached, to test what follows.
+                    let off = UserDefaults.standard.bool(forKey: "testLoudnessFails") ? [] : try await driver.switchLoudness(loud.map { target($0.clip, 0) }, on: false)
                     if off.count < loud.count {
                         // With Loudness still on, the clip plays louder than it measured. Raising it on top of that would overshoot.
-                        notes.append("Loudness could not be switched off on \(loud.count - off.count) clips, so their volume was left alone.")
+                        let stuck = loud.filter { !off.contains($0.clip.id) }
+                        let names = stuck.prefix(5).map(\.clip.name).joined(separator: ", ") + (stuck.count > 5 ? " and \(stuck.count - 5) more" : "")
+                        notes.append("Loudness could not be switched off on \(MixReport.count(stuck.count, "clip")), so \(stuck.count == 1 ? "its" : "their") volume was left alone: \(names). Switch Loudness off in the Audio inspector and balance again.")
                         for index in decisions.indices where decisions[index].loudnessOff && !off.contains(decisions[index].clip.id) {
                             decisions[index].change = 0
                             decisions[index].shortfall = 0
@@ -268,6 +272,7 @@ struct AudioBalance {
                             decisions[index].rides = []
                             decisions[index].rideIsNew = false
                             decisions[index].stretchOffsets = []
+                            decisions[index].quiet = []
                             decisions[index].note = "Loudness could not be switched off, left as it is"
                         }
                     }
@@ -300,6 +305,68 @@ struct AudioBalance {
                 unreached = remaining
                 if !remaining.isEmpty { notes.append("\(remaining.count) clips could not be reached and did not get their full change: " + remaining.prefix(6).map(\.name).joined(separator: ", ")) }
             }
+            // The report says what happened, so a change a clip did not get is taken off its line.
+            for missed in unreached {
+                guard let index = decisions.firstIndex(where: { $0.clip.id == missed.id }) else { continue }
+                decisions[index].change -= missed.value
+                if decisions[index].note.isEmpty { decisions[index].note = "could not be selected in the timeline" }
+            }
+
+            // Quiet clips already at Final Cut's limit: add gain where speech recognition hears real words.
+            var gains = [String: Int]()
+            let quiet = decisions.filter { $0.shortfall > 1 }
+            for (index, decision) in quiet.enumerated() {
+                try Task.checkCancellation()
+                status("Balancing audio: listening for words, clip \(index + 1) of \(quiet.count)…")
+                guard let url = decision.clip.media?.url(editor: editor) else { continue }
+                let seconds = Double(decision.clip.frames) * timeline.frameSeconds
+                let from = decision.clip.sourceStart
+                guard let heard = try? await Transcriber.words(in: url, from: from, to: from + seconds, language: language) else { continue }
+                let inside = CaptionBuilder.words(heard, from: from, to: from + seconds)
+                let confidence = inside.isEmpty ? 0 : inside.map(\.confidence).reduce(0, +) / Double(inside.count)
+                let amount = MixPlanner.gain(for: decision, words: inside.count, confidence: confidence, seconds: seconds, targets: targets)
+                if amount > 0 { gains[decision.clip.id] = amount }
+            }
+            // Quiet stretches inside clips that are evened out. Clip volume stops at +12 dB, so one Gain effect lifts
+            // the whole clip, and its volume line comes down by as much everywhere else.
+            var baseline = [String: MixDecision]()
+            for index in decisions.indices where !decisions[index].quiet.isEmpty {
+                let decision = decisions[index]
+                guard let url = decision.clip.media?.url(editor: editor) else { continue }
+                var extra = [Int: Int]()
+                for item in decision.quiet {
+                    try Task.checkCancellation()
+                    status("Balancing audio: listening for words in “\(decision.clip.name)”…")
+                    let from = decision.clip.sourceStart + item.stretch.start, seconds = item.stretch.seconds
+                    guard let heard = try? await Transcriber.words(in: url, from: from, to: from + seconds, language: language) else { continue }
+                    let inside = CaptionBuilder.words(heard, from: from, to: from + seconds)
+                    let confidence = inside.isEmpty ? 0 : inside.map(\.confidence).reduce(0, +) / Double(inside.count)
+                    let amount = MixPlanner.gain(for: item, in: decision.clip, words: inside.count, confidence: confidence, targets: targets)
+                    // A decibel is not worth an effect on the clip.
+                    if amount >= 2 { extra[item.index] = amount }
+                }
+                guard !extra.isEmpty, let lifted = MixPlanner.ride(decision, stretches: decision.stretches, levels: decision.stretchLevels, targets: targets, extra: extra),
+                      lifted.gain > 0 else { continue }
+                baseline[decision.clip.id] = decision
+                decisions[index] = lifted
+                gains[decision.clip.id] = lifted.gain
+            }
+            /// Puts a clip's plan back to the one without a Gain effect.
+            func withoutLift(_ id: String) {
+                guard let plain = baseline[id], let index = decisions.firstIndex(where: { $0.clip.id == id }) else { return }
+                decisions[index] = plain
+                baseline[id] = nil
+            }
+            // Without the Gain effect to hand, nothing is lifted: better a quiet stretch than a line lowered for a lift that never comes.
+            if !gains.isEmpty {
+                try await driver.zoom(toPointsPerFrame: 0.5)
+                if !(try await driver.hasGainEffect()) {
+                    for id in Array(baseline.keys) { withoutLift(id) }
+                    gains = [:]
+                    notes.append("The Gain effect was not listed in the Effects browser, so no extra gain was added. Show All Video & Audio in the Effects browser and run it again.")
+                }
+            }
+
             // Clips with quiet parts and loud parts: each gets one volume line that moves between its parts.
             let riding = decisions.filter(\.rideIsNew)
             if !riding.isEmpty {
@@ -345,6 +412,11 @@ struct AudioBalance {
                         decisions[index].note = "has a quiet part and a loud part, but its volume line could not be set"
                     }
                 }
+                // A clip whose lowered line did not arrive must not get the Gain effect meant to go with it.
+                for decision in decisions where decision.rides.isEmpty && baseline[decision.clip.id] != nil {
+                    gains[decision.clip.id] = nil
+                    baseline[decision.clip.id] = nil
+                }
                 if !failed.isEmpty {
                     notes.append("\(MixReport.count(failed.count, "clip")) could not be evened out inside and \(failed.count == 1 ? "keeps" : "keep") one volume: " + failed.prefix(6).joined(separator: ", "))
                     // A line that arrived wrong must not stay, and neither must the one step up that gives an untouched
@@ -359,28 +431,6 @@ struct AudioBalance {
                         timeline = try MixTimeline(clipboard: try await driver.snapshot())
                     }
                 }
-            }
-            // The report says what happened, so a change a clip did not get is taken off its line.
-            for missed in unreached {
-                guard let index = decisions.firstIndex(where: { $0.clip.id == missed.id }) else { continue }
-                decisions[index].change -= missed.value
-                if decisions[index].note.isEmpty { decisions[index].note = "could not be selected in the timeline" }
-            }
-
-            // Quiet clips already at Final Cut's limit: add gain where speech recognition hears real words.
-            var gains = [String: Int]()
-            let quiet = decisions.filter { $0.shortfall > 1 }
-            for (index, decision) in quiet.enumerated() {
-                try Task.checkCancellation()
-                status("Balancing audio: listening for words, clip \(index + 1) of \(quiet.count)…")
-                guard let url = decision.clip.media?.url(editor: editor) else { continue }
-                let seconds = Double(decision.clip.frames) * timeline.frameSeconds
-                let from = decision.clip.sourceStart
-                guard let heard = try? await Transcriber.words(in: url, from: from, to: from + seconds, language: language) else { continue }
-                let inside = CaptionBuilder.words(heard, from: from, to: from + seconds)
-                let confidence = inside.isEmpty ? 0 : inside.map(\.confidence).reduce(0, +) / Double(inside.count)
-                let amount = MixPlanner.gain(for: decision, words: inside.count, confidence: confidence, seconds: seconds, targets: targets)
-                if amount > 0 { gains[decision.clip.id] = amount }
             }
             if !gains.isEmpty {
                 let current = Dictionary(timeline.clips.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
@@ -410,6 +460,22 @@ struct AudioBalance {
                     if let clip = now[id], abs((clip.gain ?? 0) - wantedTotal) > 0.6 { gains[id] = nil; missing += 1 }
                 }
                 if missing > 0 { notes.append("Gain did not take on \(missing) clips.") }
+            }
+            // A clip whose line was lowered for a Gain effect that then did not take: back to the line without it.
+            let stranded = baseline.keys.filter { gains[$0] == nil }
+            if !stranded.isEmpty {
+                var lines = [(ClipTarget, VolumeCurve)]()
+                for id in stranded {
+                    guard let plain = baseline[id], let index = decisions.firstIndex(where: { $0.clip.id == id }) else { continue }
+                    decisions[index] = plain
+                    decisions[index].rideIsNew = true
+                    let line = RidePlanner.curve(plain.rides, origin: plain.clip.curveOrigin)
+                    lines.append((target(plain.clip, 0), line))
+                    if let entry = undo.entries.firstIndex(where: { $0.id == id }) { undo.entries[entry].line = line.points.flatMap { [$0.time, $0.level] } }
+                }
+                try save()
+                _ = try await driver.applyVolumes(lines)
+                timeline = try MixTimeline(clipboard: try await driver.snapshot())
             }
             for index in decisions.indices { decisions[index].gain = gains[decisions[index].clip.id] ?? 0 }
             _ = undo.save()

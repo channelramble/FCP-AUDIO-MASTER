@@ -130,6 +130,22 @@ extension MixTimeline {
 }
 
 /// Walks the archived object graph of a timeline.
+extension MixTimeline {
+    /// True when an enhancement's settings say its check box is unticked.
+    ///
+    /// Modify › Enhance Audio puts Loudness, Noise Removal and Hum Removal on a clip and leaves them there, ticked or
+    /// not. Unticked, the flags of the effect's outermost parameter carry the bit 0x8000. Going by the effect's presence
+    /// alone, such a clip was reported as "Loudness off" on every run, and each run counted it as a change.
+    static func switchedOff(_ settings: Data?) -> Bool {
+        guard let settings, let xml = String(data: settings, encoding: .utf8),
+              let parameter = xml.range(of: "<parameter name="),
+              let open = xml.range(of: "<flags>", range: parameter.upperBound..<xml.endIndex),
+              let close = xml.range(of: "</flags>", range: open.upperBound..<xml.endIndex),
+              let flags = Int(xml[open.upperBound..<close.lowerBound]) else { return false }
+        return flags & 0x8000 != 0
+    }
+}
+
 private struct Reader {
     let archive: KeyedArchive
     let frame: Double
@@ -364,7 +380,7 @@ private struct Reader {
             guard seen.insert(index).inserted, depth <= 7, seen.count < 600 else { continue }
             let item = archive.fields(index)
             for effect in archive.members(item["intrinsicEffects"]?.uid) {
-                if let name = archive.string(effect, "displayName") { names.insert(name) }
+                if let name = archive.string(effect, "displayName"), !MixTimeline.switchedOff(archive.field(effect, "channelData")?.data) { names.insert(name) }
             }
             for (key, value) in item where !skipped.contains(key) {
                 // Items attached to the clip itself are separate clips and titles.

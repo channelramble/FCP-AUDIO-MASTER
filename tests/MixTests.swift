@@ -423,6 +423,36 @@ import Foundation
         expect(MixUndoRecord.load(project: "Empty", in: records) == nil, "a record with nothing in it is not written")
         try? FileManager.default.removeItem(at: records)
 
+        // A stretch that needs more than +12 dB of volume: one Gain effect lifts the clip, and the line comes down elsewhere.
+        let faintPart = levels(peak: -30, trimmed: -32, loud: -40, floor: -70)
+        let fullPart = levels(peak: -6, trimmed: -8, loud: -17.5, floor: -60)
+        let lopsidedClip = MixPlanner.decide(clip(), levels: levels(peak: -6, trimmed: -8, loud: -18, floor: -60), seconds: 20, targets: targets)
+        let halves = [Stretch(start: 1, end: 6), Stretch(start: 7, end: 15)]
+        if let plain = MixPlanner.ride(lopsidedClip, stretches: halves, levels: [faintPart, fullPart], targets: targets) {
+            expect(plain.rides.map(\.volume) == [12, 2] && plain.gain == 0, "without a Gain effect the faint part stops at +12: \(plain.rides)")
+            expect(plain.quiet.count == 1 && plain.quiet[0].index == 0 && abs(plain.quiet[0].shortfall - 12.5) < 0.01, "the faint part is noted as short: \(plain.quiet.map(\.shortfall))")
+            let more = MixPlanner.gain(for: plain.quiet[0], in: plain.clip, words: 8, confidence: 0.8, targets: targets)
+            expect(more == 12, "twelve more decibels where words were heard: \(more)")
+            expect(MixPlanner.gain(for: plain.quiet[0], in: plain.clip, words: 0, confidence: 0, targets: targets) == 0, "none where no words were heard")
+            if let lifted = MixPlanner.ride(plain, stretches: plain.stretches, levels: plain.stretchLevels, targets: targets, extra: [0: more]) {
+                expect(lifted.gain == 12 && lifted.rides.map(\.volume) == [12, -10], "the clip is lifted and the full part's volume comes down: gain \(lifted.gain) \(lifted.rides)")
+                expect(lifted.stretchOffsets.allSatisfy { abs($0) <= 3 }, "both parts end at the level: \(lifted.stretchOffsets)")
+                expect(lifted.quiet.isEmpty && lifted.rideIsNew, "nothing is left short")
+                // On a later run the clip has the Gain effect and the lowered line, and nothing moves.
+                var later = lifted
+                later.clip.gain = 12
+                later.clip.keyframed = true
+                later.clip.ridden = true
+                later.clip.curve = RidePlanner.curve(lifted.rides, origin: 0)
+                later.rides = []
+                later.rideIsNew = false
+                later.gain = 0
+                if let second = MixPlanner.ride(later, stretches: halves, levels: [faintPart, fullPart], targets: targets) {
+                    expect(!second.rideIsNew && second.quiet.isEmpty && second.rides.map(\.volume) == [12, -10], "a lifted clip is left alone on a second run: \(second.rides) quiet \(second.quiet.count)")
+                } else { expect(false, "lifted clip not recognised on a second run") }
+            } else { expect(false, "clip not planned with a Gain effect") }
+        } else { expect(false, "lopsided clip not evened out") }
+
         // Whose keyframes are they? The balancer's own clip, a piece cut from it, or the editor's.
         var evenedEntry = MixUndoEntry(id: "U", name: "Take", volume: 0, gain: nil, loudness: false)
         evenedEntry.rides = true
@@ -467,6 +497,12 @@ import Foundation
             settled = evened(next, [Stretch(start: 1, end: 9), Stretch(start: 10, end: 18), Stretch(start: 19, end: 28)],
                              [levels(peak: -8, trimmed: -10, loud: -20, floor: -60), levels(peak: -10, trimmed: -12, loud: -22, floor: -60), levels(peak: -22, trimmed: -24, loud: -34, floor: -60)], targets)
         }
+
+        // An enhancement left on a clip with its box unticked is off.
+        func settings(_ flags: Int) -> Data { Data("<ozml version=\"5.15\">\n<parameter name=\"Compressor\" id=\"1\" factoryID=\"2\">\n\t<flags>\(flags)</flags>\n\t<parameter name=\"Preset\" id=\"1\"><flags>65552</flags></parameter></parameter>".utf8) }
+        expect(MixTimeline.switchedOff(settings(4296752)), "an unticked Loudness is off")
+        expect(!MixTimeline.switchedOff(settings(4263984)), "a ticked Loudness is on")
+        expect(!MixTimeline.switchedOff(nil) && !MixTimeline.switchedOff(Data("<x/>".utf8)), "an effect with no settings counts as on")
 
         // Timecode to frames, including drop-frame.
         expect(MixDriver.frame(of: "00:27:13:36", rate: 60) == 98016, "60 fps timecode")

@@ -27,9 +27,6 @@ struct CaptionWorkflow {
             throw CaptionError("That is a title. Click the speaking clip under it, then press ⇧⌘J.")
         }
         let existing = fcp.captions()
-        guard again || !existing.contains(where: { item.contains($0) }) else {
-            throw CaptionError("“\(item.name)” already has captions. Delete them first to caption it again.")
-        }
         status("Captioning “\(item.name)”…")
 
         // Borrow the clipboard to ask Final Cut what the selected clip is made of.
@@ -41,7 +38,13 @@ struct CaptionWorkflow {
         let change = pasteboard.changeCount
         try await fcp.choose(["Edit", "Copy"])
         try await waitForClipboard(pasteboard, after: change)
-        guard let copied = pasteboard.data(forType: type) else {
+        // The clipboard changes a moment before Final Cut has put the clip on it.
+        var arrived = pasteboard.data(forType: type)
+        for _ in 0..<20 where arrived == nil {
+            try await Task.sleep(nanoseconds: 75_000_000)
+            arrived = pasteboard.data(forType: type)
+        }
+        guard let copied = arrived else {
             throw CaptionError("Final Cut did not copy the clip. Click it in the timeline and try again.")
         }
         if let rehearsal {
@@ -57,6 +60,22 @@ struct CaptionWorkflow {
             try heard.write(to: rehearsal.appendingPathComponent("words.txt"), atomically: true, encoding: .utf8)
         }
         guard !titles.isEmpty else { throw CaptionError("No speech found in “\(item.name)”.") }
+        // Captions over the same stretch of time may be another clip's: one connected above or below this one. Final Cut
+        // does not say which clip a caption was made for, so the words decide, and where they stand. This clip has its
+        // captions when a quarter or more of the captions it would get are already there, within half a second of
+        // their place. A caption reworded by hand no longer counts.
+        let rate = Int((1 / clip.format.frameDuration.seconds).rounded())
+        let origin = MixDriver.frame(of: item.start, rate: rate)
+        let same = titles.filter { title in
+            existing.contains { caption in
+                guard caption.name == "\(title.text) - SF Outline", item.contains(caption) else { return false }
+                guard let origin, let place = MixDriver.frame(of: caption.start, rate: rate) else { return true }
+                return abs(place - origin - title.startFrame) <= rate / 2
+            }
+        }.count
+        guard again || same == 0 || same * 4 < titles.count else {
+            throw CaptionError("“\(item.name)” already has captions. Delete them first to caption it again.")
+        }
 
         guard let template = Bundle.main.url(forResource: "ConnectedTitle", withExtension: "plist").flatMap({ try? Data(contentsOf: $0) }) else {
             throw CaptionError("FCP Audio Master is incomplete. Reinstall it.")
@@ -109,22 +128,36 @@ struct CaptionWorkflow {
         var known = [String: Int]()
         for title in existing { known[key(title), default: 0] += 1 }
         let pasted = Set(titles.map { "\($0.text) - SF Outline" })
-        var added = [TimelineItem]()
-        for _ in 0..<12 {
-            try await Task.sleep(nanoseconds: 150_000_000)
+        func newTitles() -> [TimelineItem] {
             var remaining = known
-            added = fcp.captions().filter { title in
+            return fcp.captions().filter { title in
                 if let count = remaining[key(title)], count > 0 { remaining[key(title)] = count - 1; return false }
                 return pasted.contains(title.name)
             }
+        }
+        var added = [TimelineItem]()
+        for _ in 0..<12 {
+            try await Task.sleep(nanoseconds: 150_000_000)
+            added = newTitles()
             if added.count >= titles.count { break }
         }
+        // Final Cut lays the timeline out again after a paste, and for a moment the clip and the new titles have no
+        // timecode or an old one. Judged in that moment, good captions were taken for misplaced and removed.
+        // So wait until the clip reads as it did, then look at the titles once more.
+        var clipStart = TimelineItem(item.element).start
+        for _ in 0..<10 where clipStart != item.start {
+            try await Task.sleep(nanoseconds: 150_000_000)
+            clipStart = TimelineItem(item.element).start
+        }
+        try await Task.sleep(nanoseconds: 200_000_000)
+        let settled = newTitles()
+        if settled.count >= added.count { added = settled }
         let rate = Int((1 / clip.format.frameDuration.seconds).rounded())
         // Final Cut only gives timecodes for titles it is drawing. On a clip wider than the view, the titles out of
         // sight cannot be checked, and that is not a reason to take the captions back. Only a title seen in the wrong place is.
         let readable = added.filter { !$0.start.isEmpty && !$0.end.isEmpty }
         let sorted = readable.sorted { TimelineItem.fields($0.start).lexicographicallyPrecedes(TimelineItem.fields($1.start)) }
-        var placed = !added.isEmpty && added.count <= titles.count && TimelineItem(item.element).start == item.start && sorted.allSatisfy { item.contains($0) }
+        var placed = !added.isEmpty && added.count <= titles.count && clipStart == item.start && sorted.allSatisfy { item.contains($0) }
         if placed, added.count == titles.count, readable.count == added.count, let first = sorted.first,
            let offset = TimelineItem.frames(from: item.start, to: first.start, rate: rate) {
             placed = offset == titles[0].startFrame

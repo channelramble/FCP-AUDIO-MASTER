@@ -35,6 +35,8 @@ final class MixDriver {
     private var gainThumbnail: AXUIElement?
     private var openedEffects = false
     private var openedInspector = false
+    /// True when this run closed an inspector the editor had open. It is opened again at the end.
+    private var closedInspector = false
     private var earlierTab: String?
     private var startingScroll: CFTypeRef?
     var progress: (String) -> Void = { _ in }
@@ -100,7 +102,7 @@ final class MixDriver {
         let type = NSPasteboard.PasteboardType(finalCutClipboardType)
         // Whatever was selected is selected again afterwards.
         let before = fcp.selected
-        for _ in 0..<4 {
+        for attempt in 0..<4 {
             try Task.checkCancellation()
             guard (try? FinalCut())?.projectName == fcp.projectName else {
                 throw CaptionError("The open project changed, so the audio balance stopped. Changes made so far are kept.")
@@ -110,7 +112,14 @@ final class MixDriver {
             do {
                 // However this ends, even stopped halfway, the whole timeline must not stay selected.
                 defer { if before.isEmpty || !fcp.select(before) { _ = fcp.select([]) } }
-                try await fcp.choose(["Edit", "Select All"])
+                do {
+                    try await fcp.choose(["Edit", "Select All"])
+                } catch let error as CaptionError {
+                    // Final Cut can be slow to take the keyboard. Unless a window is in the way, or this was the last try, try again.
+                    if fcp.blockingWindow != nil || attempt == 3 { throw error }
+                    try await Task.sleep(nanoseconds: 1_000_000_000)
+                    continue
+                }
                 try await Task.sleep(nanoseconds: 700_000_000)
                 let change = pasteboard.changeCount
                 try await fcp.choose(["Edit", "Copy"])
@@ -177,10 +186,24 @@ final class MixDriver {
             }
         }
         earlierTab = nil
-        if openedInspector, let toggle = inspectorToggle(), (toggle.attribute("AXValue") as? NSNumber)?.boolValue == true {
-            _ = toggle.press()
-            openedInspector = false
+        // The inspector ends as the editor had it: open if this run closed it, closed if this run opened it.
+        if let toggle = inspectorToggle(), let open = (toggle.attribute("AXValue") as? NSNumber)?.boolValue {
+            if closedInspector ? !open : (openedInspector && open) { _ = toggle.press() }
         }
+        openedInspector = false
+        closedInspector = false
+    }
+
+    /// Closes the inspector if it is open, before a snapshot of the project is made.
+    ///
+    /// Final Cut selects the new snapshot in the browser. An open inspector switches to that snapshot and stays on it:
+    /// a clip selected from outside no longer shows there, so the inspector has no Audio tab and every step that
+    /// needs it fails. A closed inspector shows the selected clip when it is opened.
+    func closeInspector() async {
+        guard let toggle = inspectorToggle(), (toggle.attribute("AXValue") as? NSNumber)?.boolValue == true else { return }
+        _ = toggle.press()
+        closedInspector = true
+        try? await Task.sleep(nanoseconds: 500_000_000)
     }
 
     private func scroll(to fraction: Double) async throws {
@@ -400,17 +423,50 @@ final class MixDriver {
         root.firstDescendant(depth: depth, skipping: skipping, matching: match)
     }
 
+    /// Any other clip drawn in the timeline.
+    private func neighbour(of element: AXUIElement) -> AXUIElement? {
+        var found: AXUIElement?
+        func look(_ parent: AXUIElement) {
+            for child in parent.children where found == nil {
+                if child.role == "AXLayoutItem" {
+                    if !CFEqual(child, element), !TimelineItem(child).isTitle { found = child }
+                } else if child.role == "AXGroup" { look(child) }
+            }
+        }
+        look(fcp.area)
+        return found
+    }
+
     /// Shows the Audio inspector for the selected clip and remembers where it lives in the window.
     /// The inspector only has an Audio tab while a clip is selected, so call this after selecting one.
     private func openAudioInspector() async throws {
         if !inspectorContainers.isEmpty, control("volume slider") != nil { return }
         let quick = FinalCut.panelsToSkip.union(["AXScrollArea"])
-        if let toggle = inspectorToggle(), (toggle.attribute("AXValue") as? NSNumber)?.boolValue == false {
+        let toggle = inspectorToggle()
+        if let toggle, (toggle.attribute("AXValue") as? NSNumber)?.boolValue == false {
             _ = toggle.press()
-            openedInspector = true
+            openedInspector = !closedInspector
             try await pause(700)
         }
-        for _ in 0..<4 {
+        // What was found on the way, to say what is missing if the inspector cannot be used.
+        var sawTab = false, sawInspector = false, reselected = false
+        for _ in 0..<5 {
+            if search(fcp.window, skipping: quick, depth: 18, { $0.role == "AXCheckBox" && $0.string("AXDescription") == "Audio Inspector" }) != nil { sawTab = true }
+            if !sawTab, !reselected {
+                // The inspector shows whatever was selected last, in the browser or the timeline. After a snapshot that
+                // is the new snapshot in the browser. It stays so when the clip wanted now is the one that was selected
+                // all along: selecting it again changes nothing, and neither does dropping the selection first.
+                // Selecting another clip and then this one does bring the inspector back.
+                reselected = true
+                let chosen = fcp.selected
+                if let first = chosen.first, let other = neighbour(of: first) {
+                    _ = fcp.select([other])
+                    try await pause(500)
+                    _ = fcp.select(chosen)
+                    try await pause(700)
+                    continue
+                }
+            }
             if let tab = search(fcp.window, skipping: quick, depth: 18, { $0.role == "AXCheckBox" && $0.string("AXDescription") == "Audio Inspector" }),
                (tab.attribute("AXValue") as? NSNumber)?.boolValue == false {
                 // Remember the tab that was showing, to put it back at the end.
@@ -424,13 +480,17 @@ final class MixDriver {
             }
             // The inspector is itself a scrolling panel, so it is found before the search would skip into it.
             if let inspector = search(fcp.window, skipping: quick, depth: 18, { $0.role == "AXScrollArea" && $0.string("AXDescription") == "inspector" }) {
+                sawInspector = true
                 inspectorContainers = [inspector]
                 while inspectorContainers.count < 5, let up = inspectorContainers.last?.element("AXParent"), up.role != "AXWindow" { inspectorContainers.append(up) }
                 if control("volume slider") != nil { return }
             }
             try await pause(500)
         }
-        throw CaptionError("Could not find the Audio inspector. Show the inspector (Command-4) and try again.")
+        // An inspector that shows something else, such as a project selected in the browser, has no Audio tab.
+        if sawInspector { throw CaptionError("The Audio inspector shows no volume slider for the selected clip. Nothing more was changed.") }
+        if sawTab || toggle == nil { throw CaptionError("Could not find the Audio inspector. Show the inspector (Command-4) and try again.") }
+        throw CaptionError("The inspector is not showing the selected clip. Click a clip in the timeline, then try again.")
     }
 
     private func inspectorToggle() -> AXUIElement? {
@@ -605,6 +665,9 @@ final class MixDriver {
     }
 
     // MARK: Gain effect
+
+    /// Whether the Gain effect can be found in the Effects browser. Opens the browser to look, if it is closed.
+    func hasGainEffect() async throws -> Bool { try await findGainEffect() }
 
     /// Makes the Effects browser visible and finds the Gain effect in it.
     private func findGainEffect() async throws -> Bool {

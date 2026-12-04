@@ -51,9 +51,13 @@ struct SourceClip {
             throw CaptionError("Final Cut did not put a timeline clip on the clipboard.")
         }
         let archive = try KeyedArchive(data: inner)
-        guard let root = archive.top["root"]?.uid,
-              let container = archive.members(archive.entries(root)["objects"]).first,
-              archive.string(container, "displayName") == "__timelineContainerClip" else {
+        // A clip of the main storyline is copied inside a container that stands for the timeline. A sound clip connected
+        // to another clip is copied bare, and carries the timeline's format itself.
+        guard let root = archive.top["root"]?.uid else { throw CaptionError("Select one clip in the timeline, then press ⇧⌘J.") }
+        let copied = archive.members(archive.entries(root)["objects"])
+        guard copied.count == 1, let container = copied.first else { throw CaptionError("Select one speaking clip, then press ⇧⌘J.") }
+        let bare = archive.string(container, "displayName") != "__timelineContainerClip"
+        guard !bare || (archive.fields(container)["anchoredLane"] != nil && archive.reference(container, "videoProps") != nil) else {
             throw CaptionError("Select one clip in the timeline, then press ⇧⌘J.")
         }
 
@@ -74,8 +78,8 @@ struct SourceClip {
             titleRole: roles.flatMap { subtitleRole(in: $0) })
 
         // A connected clip is copied inside a gap that carries it.
-        var items = archive.members(archive.reference(container, "containedItems"))
-        if items.count == 1, archive.className(items[0]) == "FFAnchoredGapGeneratorComponent" {
+        var items = bare ? [container] : archive.members(archive.reference(container, "containedItems"))
+        if !bare, items.count == 1, archive.className(items[0]) == "FFAnchoredGapGeneratorComponent" {
             items = archive.members(archive.reference(items[0], "anchoredItems"))
         }
         guard items.count == 1, let clip = items.first else {

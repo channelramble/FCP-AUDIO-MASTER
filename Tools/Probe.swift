@@ -51,7 +51,10 @@ import AppKit
                 }
                 walk(dialog, 0)
             }
-            if arguments.count > 2, let dialog = dialogs.first,
+            if arguments.count > 2, arguments[2] == "close", let dialog = dialogs.first, let button = dialog.element("AXCloseButton") {
+                // Closes the first one by its close button, for a window that has no button to dismiss it.
+                lines.append("closed: \(button.press())")
+            } else if arguments.count > 2, let dialog = dialogs.first,
                let button = dialog.firstDescendant(depth: 8, matching: { $0.role == "AXButton" && $0.string("AXTitle") == arguments[2] }) {
                 lines.append("pressed \(arguments[2]): \(button.press())")
             }
@@ -203,6 +206,12 @@ import AppKit
                     lines.append("AXSelected set: \(group.set("AXSelected", kCFBooleanTrue))")
                     if let parent = group.element("AXParent") { lines.append("parent AXSelectedChildren set: \(parent.set("AXSelectedChildren", [group] as CFArray))") }
                     if let parent = group.element("AXParent") { _ = parent.set("AXFocused", kCFBooleanTrue) }
+                } else if argument == "none" {
+                    // Clears the browser's selection.
+                    if let parent = group.element("AXParent") {
+                        lines.append("selected before: \((parent.attribute("AXSelectedChildren") as? [AXUIElement] ?? []).map { $0.string("AXDescription") })")
+                        lines.append("cleared: \(parent.set("AXSelectedChildren", [] as CFArray))")
+                    }
                 } else if argument.hasPrefix("action:") {
                     let wanted = String(argument.dropFirst(7))
                     for element in [group] + group.children {
@@ -314,6 +323,124 @@ import AppKit
                 lines.append("selected: \(found.map { fcp.select([$0]) } ?? false)")
                 try await Task.sleep(nanoseconds: 300_000_000)
                 info()
+            case "frontopen":
+                // Opens a project shown in the browser: frontopen <project in the timeline now> <project to open>.
+                // Clip › Open Clip acts on the browser only when the browser is the active pane, and a pane only becomes
+                // active while Final Cut is in front. So Final Cut comes forward for a moment and the other app is put back.
+                guard rest.count == 2, fcp.projectName == rest[0] else { lines.append("refused: timeline shows \(fcp.projectName)"); break }
+                var group: AXUIElement?
+                for window in fcp.application.attribute("AXWindows") as? [AXUIElement] ?? [] where group == nil {
+                    group = window.firstDescendant(depth: 20, skipping: ["AXLayoutArea", "AXOutline", "AXTextArea"], matching: { $0.role == "AXGroup" && $0.string("AXDescription") == rest[1] })
+                }
+                guard let group, let parent = group.element("AXParent") else { lines.append("\(rest[1]) is not shown in the browser"); break }
+                let previous = NSWorkspace.shared.frontmostApplication
+                _ = fcp.process.activate(options: [])
+                try await Task.sleep(nanoseconds: 900_000_000)
+                _ = parent.set("AXFocused", kCFBooleanTrue)
+                _ = parent.set("AXSelectedChildren", [group] as CFArray)
+                try await Task.sleep(nanoseconds: 500_000_000)
+                do { try await fcp.choose(["Clip", "Open Clip"]) } catch { lines.append("error: \(error.localizedDescription)") }
+                try await Task.sleep(nanoseconds: 2_000_000_000)
+                _ = previous?.activate(options: [])
+                lines.append("timeline shows: \((try? FinalCut())?.projectName ?? "none"), front again: \(previous?.bundleIdentifier ?? "?")")
+            case "frontmenu":
+                // Chooses a menu command that Final Cut only offers while it is the app in front, such as File › Share.
+                // Final Cut is brought forward for a moment and the app that was in front is put back.
+                guard rest.count > 1, fcp.projectName == rest[0] else { lines.append("refused: timeline shows \(fcp.projectName)"); break }
+                let previous = NSWorkspace.shared.frontmostApplication
+                _ = fcp.process.activate(options: [])
+                try await Task.sleep(nanoseconds: 900_000_000)
+                _ = fcp.area.set("AXFocused", kCFBooleanTrue)
+                do {
+                    try await fcp.choose(Array(rest.dropFirst()))
+                    lines.append("chose \(rest.dropFirst().joined(separator: " > "))")
+                } catch { lines.append("error: \(error.localizedDescription)") }
+                try await Task.sleep(nanoseconds: 1_500_000_000)
+                _ = previous?.activate(options: [])
+                lines.append("front again: \(previous?.bundleIdentifier ?? "?")")
+            case "boxes":
+                // Selects the named clip and lists the check boxes of the Audio inspector with their state.
+                // Opens the inspector and its Audio tab for the look, and closes or switches back afterwards.
+                var found: AXUIElement?
+                func look(_ parent: AXUIElement) {
+                    for child in parent.children where found == nil {
+                        if child.role == "AXLayoutItem" { if TimelineItem(child).label == rest[0] { found = child } }
+                        else if child.role == "AXGroup" { look(child) }
+                    }
+                }
+                look(fcp.area)
+                guard let found, fcp.select([found]) else { lines.append("could not select \(rest[0])"); break }
+                try await Task.sleep(nanoseconds: 400_000_000)
+                let quick = FinalCut.panelsToSkip.union(["AXScrollArea"])
+                func first(_ match: (AXUIElement) -> Bool) -> AXUIElement? { fcp.window.firstDescendant(depth: 18, skipping: quick, matching: match) }
+                let toggle = first { $0.role == "AXCheckBox" && $0.string("AXDescription") == "Show or hide the Inspector" }
+                let wasOpen = (toggle?.attribute("AXValue") as? NSNumber)?.boolValue ?? true
+                if !wasOpen { _ = toggle?.press(); try await Task.sleep(nanoseconds: 800_000_000) }
+                let tab = first { $0.role == "AXCheckBox" && $0.string("AXDescription") == "Audio Inspector" }
+                let earlier = tab?.element("AXParent")?.children.first {
+                    $0.role == "AXCheckBox" && $0.string("AXDescription").hasSuffix("Inspector") && ($0.attribute("AXValue") as? NSNumber)?.boolValue == true
+                }
+                if let tab, (tab.attribute("AXValue") as? NSNumber)?.boolValue == false { _ = tab.press(); try await Task.sleep(nanoseconds: 700_000_000) }
+                if let inspector = first({ $0.role == "AXScrollArea" && $0.string("AXDescription") == "inspector" }) {
+                    func list(_ element: AXUIElement, _ depth: Int) {
+                        guard depth < 14 else { return }
+                        if element.role == "AXCheckBox" { lines.append("\(element.string("AXDescription")) = \((element.attribute("AXValue") as? NSNumber)?.intValue ?? -1)") }
+                        else if rest.count > 1, rest[1] == "all", !element.string("AXDescription").isEmpty { lines.append("\(String(repeating: " ", count: depth))\(element.role) \(element.string("AXDescription"))") }
+                        for child in element.children { list(child, depth + 1) }
+                    }
+                    // Where the volume slider is, seen from the window and from the inspector's parents.
+                    if let slider = fcp.window.firstDescendant(depth: 24, skipping: FinalCut.panelsToSkip, matching: { $0.string("AXDescription") == "volume slider" }) {
+                        var chain = [String](), up: AXUIElement? = slider
+                        while let now = up, chain.count < 12 { chain.append("\(now.role)[\(now.string("AXDescription"))]"); up = now.element("AXParent") }
+                        lines.append("volume slider: " + chain.joined(separator: " < "))
+                    } else { lines.append("volume slider: not in the window") }
+                    var parents = [inspector]
+                    while parents.count < 5, let up = parents.last?.element("AXParent"), up.role != "AXWindow" { parents.append(up) }
+                    lines.append("inspector parents: " + parents.map { "\($0.role)[\($0.string("AXDescription"))] \($0.children.count)" }.joined(separator: " < "))
+                    let bar = inspector.element("AXVerticalScrollBar")
+                    lines.append("inspector scroll: \((bar?.attribute("AXValue") as? NSNumber)?.doubleValue ?? -1)")
+                    if rest.count > 2, rest[1] == "scroll", let value = Double(rest[2]) {
+                        _ = bar?.set("AXValue", value as CFNumber)
+                        try await Task.sleep(nanoseconds: 500_000_000)
+                        lines.append("scrolled to \((bar?.attribute("AXValue") as? NSNumber)?.doubleValue ?? -1)")
+                    }
+                    list(inspector, 0)
+                    // A second argument names a check box to press.
+                    if rest.count > 1, let box = inspector.firstDescendant(depth: 14, matching: { $0.role == "AXCheckBox" && $0.string("AXDescription") == rest[1] }) {
+                        _ = box.press()
+                        try await Task.sleep(nanoseconds: 600_000_000)
+                        let now = inspector.firstDescendant(depth: 14, matching: { $0.role == "AXCheckBox" && $0.string("AXDescription") == rest[1] })
+                        lines.append("pressed \(rest[1]): now \((now?.attribute("AXValue") as? NSNumber)?.intValue ?? -1)")
+                    }
+                } else { lines.append("no inspector") }
+                if let earlier, earlier.string("AXDescription") != "Audio Inspector" { _ = earlier.press(); try await Task.sleep(nanoseconds: 300_000_000) }
+                if !wasOpen { _ = toggle?.press() }
+            case "inspector":
+                // What the inspector is showing: its tabs and the first texts in it.
+                let quick = FinalCut.panelsToSkip.union(["AXScrollArea"])
+                guard let tab = fcp.window.firstDescendant(depth: 18, skipping: quick, matching: { $0.role == "AXCheckBox" && $0.string("AXDescription").hasSuffix(" Inspector") }) else { lines.append("no inspector tabs"); break }
+                var top = tab
+                for _ in 0..<3 { if let up = top.element("AXParent"), up.role != "AXWindow", up.role != "AXSplitGroup" { top = up } }
+                var count = 0
+                func list(_ element: AXUIElement, _ depth: Int) {
+                    guard depth < 14, count < 60 else { return }
+                    let role = element.role
+                    let text = [element.string("AXDescription"), element.string("AXTitle"), (element.attribute("AXValue") as? String) ?? ""].filter { !$0.isEmpty }.joined(separator: " | ")
+                    if !text.isEmpty { count += 1; lines.append("\(String(repeating: " ", count: depth))\(role) \(text.prefix(90))") }
+                    for child in element.children { list(child, depth + 1) }
+                }
+                list(top, 0)
+            case "deltitles":
+                // Removes every caption title drawn in the named project's timeline. For clearing a scratch project.
+                guard rest.count == 1, fcp.projectName == rest[0] else { lines.append("refused: timeline shows \(fcp.projectName)"); break }
+                let titles = fcp.captions()
+                guard !titles.isEmpty, fcp.select(titles.map(\.element)) else { lines.append("no captions selected (\(titles.count) drawn)"); break }
+                try await Task.sleep(nanoseconds: 300_000_000)
+                let chosen = fcp.selected
+                guard chosen.count == titles.count, chosen.allSatisfy({ TimelineItem($0).isCaption }) else { lines.append("selection is not the captions: \(chosen.count) of \(titles.count)"); break }
+                try await fcp.choose(["Edit", "Delete"])
+                try await Task.sleep(nanoseconds: 500_000_000)
+                lines.append("deleted \(titles.count) captions, \(fcp.captions().count) left")
             case "guardmenu":
                 // Chooses a menu command only while the named project is the open timeline.
                 guard rest.count > 1, fcp.projectName == rest[0] else { lines.append("refused: timeline shows \(fcp.projectName)"); break }

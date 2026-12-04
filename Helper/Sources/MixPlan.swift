@@ -47,6 +47,16 @@ enum BalanceScope: String {
     }
 }
 
+/// A stretch of speech inside a clip that is still short of the speech level with the clip's volume at +12 dB.
+struct QuietStretch {
+    /// Its place among the clip's stretches.
+    var index: Int
+    var stretch: Stretch
+    var levels: ClipLevels
+    /// Decibels it is short by at +12 dB.
+    var shortfall: Double
+}
+
 /// What the balancer decided for one clip.
 struct MixDecision {
     enum Kind: String { case speech, ambience, music, effect, muted, silent, skipped }
@@ -65,6 +75,11 @@ struct MixDecision {
     var note = ""
     /// When the clip has quiet parts and loud parts: the volume each run of it gets. Empty for a clip on one volume.
     var rides = [Ride]()
+    /// What the rides were planned from, kept so that they can be planned again with a Gain effect on the clip.
+    var stretches = [Stretch]()
+    var stretchLevels = [ClipLevels?]()
+    /// Stretches of speech that need more than Final Cut's +12 dB of volume.
+    var quiet = [QuietStretch]()
     /// For checking the work: each stretch as "start-end loud wanted", in seconds, dBFS and dB of volume.
     var stretchNotes = [String]()
     /// True when the rides are to be written to the clip. False when the clip already has them from an earlier run.
@@ -178,10 +193,15 @@ enum MixPlanner {
     /// Gives the parts of an uneven clip their own volumes. `levels` holds one measurement per stretch, taken as if
     /// the stretch were a clip cut out on its own, and each stretch is decided by the same rules as a clip.
     /// Returns the decision with its rides filled in, or nil when one volume serves the whole clip.
-    static func ride(_ decision: MixDecision, stretches: [Stretch], levels: [ClipLevels?], targets: MixTargets) -> MixDecision? {
+    ///
+    /// `extra` gives, by stretch, decibels wanted beyond the +12 dB that clip volume allows. The largest becomes a Gain
+    /// effect on the whole clip, and every stretch's volume comes down by that much, so only the quiet ones gain.
+    static func ride(_ decision: MixDecision, stretches: [Stretch], levels: [ClipLevels?], targets: MixTargets, extra: [Int: Int] = [:]) -> MixDecision? {
         let clip = decision.clip
         guard decision.kind == .speech, !clip.retimed, clip.volume > -90, !clip.keyframed || clip.ridden, stretches.count == levels.count, stretches.count > 1 else { return nil }
         var volumes = [Double](), current = [Double]()
+        var decisions = [MixDecision?]()
+        let lift = extra.values.max() ?? 0
         // Sound that is not speech, the room between two sentences, has no level to reach. It only has a limit.
         var limits = [Double?]()
         for (stretch, measured) in zip(stretches, levels) {
@@ -194,8 +214,9 @@ enum MixPlanner {
             piece.curve = nil
             piece.volume = 0
             current.append(now)
-            guard let measured else { volumes.append(now); limits.append(nil); continue }
+            guard let measured else { volumes.append(now); limits.append(nil); decisions.append(nil); continue }
             let decided = self.decide(piece, levels: measured, seconds: stretch.seconds, targets: targets)
+            decisions.append(decided)
             volumes.append(decided.volumeAfter)
             let existing = clip.gain ?? 0
             // What is in the stretch decides how loud it may get at most, when it has no level of its own to reach.
@@ -215,6 +236,14 @@ enum MixPlanner {
                 volumes[volumes.count - 1] = now
             }
             limits.append(limit)
+        }
+        // With a Gain effect lifting the whole clip, every volume and every limit comes down by as much,
+        // and a stretch that wanted more keeps what it was given beyond that.
+        if lift > 0 {
+            for index in stretches.indices {
+                volumes[index] += Double((extra[index] ?? 0) - lift)
+                if let limit = limits[index] { limits[index] = limit - Double(lift) }
+            }
         }
         // Such a stretch goes along with the speech around it, so the room does not swell and sink between sentences.
         // It keeps a volume of its own only where going along would make it too loud.
@@ -236,7 +265,7 @@ enum MixPlanner {
         if clip.ridden {
             // The line is written again only when the new one would differ from the one the clip has. A decibel here or
             // there is not worth it, and after a cut it would put a step at the cut.
-            fresh = kept.contains { index in
+            fresh = lift > 0 || kept.contains { index in
                 let planned = rides.first { $0.start <= stretches[index].start && stretches[index].end <= $0.end }?.volume ?? volumes[index]
                 return abs(planned - current[index]) >= RidePlanner.together
             }
@@ -254,10 +283,19 @@ enum MixPlanner {
         result.change = 0
         result.shortfall = 0
         result.note = ""
+        result.gain = lift
+        result.stretches = stretches
+        result.stretchLevels = levels
+        // Stretches of real speech still short of the level at +12 dB: candidates for a Gain effect on the clip.
+        result.quiet = lift > 0 ? [] : stretches.indices.compactMap { index in
+            guard limits[index] == nil, stretches[index].seconds >= RidePlanner.brief, let decided = decisions[index], decided.shortfall > 1,
+                  let measured = levels[index] else { return nil }
+            return QuietStretch(index: index, stretch: stretches[index], levels: measured, shortfall: decided.shortfall)
+        }
         // Counted as speech here: what sounds like it and lasts longer than a word or two.
         result.stretchOffsets = zip(stretches, levels).compactMap { stretch, measured in
             guard let measured, measured.soundsLikeSpeech, stretch.seconds >= RidePlanner.brief, let ride = rides.first(where: { $0.start <= stretch.start && stretch.end <= $0.end }) else { return nil }
-            return measured.loud + ride.volume + (clip.gain ?? 0) - targets.speech
+            return measured.loud + ride.volume + (clip.gain ?? 0) + Double(lift) - targets.speech
         }
         return result
     }
@@ -276,6 +314,7 @@ enum MixPlanner {
             untouched.rideIsNew = false
             untouched.stretchOffsets = []
             untouched.stretchNotes = []
+            untouched.quiet = []
             return untouched
         }
     }
@@ -289,6 +328,18 @@ enum MixPlanner {
     /// Whether speech recognition heard steady, confident talking: at least 1.2 words a second.
     static func isNarration(words: Int, confidence: Double, seconds: Double) -> Bool {
         seconds > 0 && Double(words) / seconds >= 1.2 && confidence >= 0.6
+    }
+
+    /// Extra gain for one quiet stretch of a clip, decided as for a clip of its own that sits at +12 dB.
+    static func gain(for quiet: QuietStretch, in clip: MixClip, words: Int, confidence: Double, targets: MixTargets) -> Int {
+        var piece = clip
+        piece.keyframed = false
+        piece.curve = nil
+        piece.volume = 0
+        var decision = MixDecision(clip: piece, kind: .speech, levels: quiet.levels)
+        decision.change = 12
+        decision.shortfall = quiet.shortfall
+        return gain(for: decision, words: words, confidence: confidence, seconds: quiet.stretch.seconds, targets: targets)
     }
 
     /// Extra gain, in decibels on top of any Gain effect already there, for a quiet clip whose volume is at Final Cut's limit.

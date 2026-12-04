@@ -29,16 +29,18 @@ Voices and music have a command each, and neither changes what the other one set
 
 Open the project and choose **Final Cut Pro → Services → Balance Project Audio** or **Balance Project Music**. Nothing needs to be selected. Leave Final Cut alone while it works. A message at the bottom of the screen shows progress, and a long video takes several minutes. Choosing the command again stops it and puts the timeline's zoom, scroll position and panels back.
 
-Both commands measure the actual sound of every clip, so footage from different microphones is handled clip by clip. A stereo clip is measured one channel at a time, so its peaks are the ones Final Cut's meters show.
+If Final Cut has a window open that blocks its menus, such as Media Import after a phone or camera is plugged in, the command says which window it is and changes nothing. Close the window and choose the command again.
+
+Both commands measure the actual sound of every clip, so footage from different microphones is handled clip by clip. A stereo clip is measured one channel at a time, so its peaks are the ones Final Cut's meters show. A recording with a single channel is measured the way Final Cut plays it: on both sides, each 6 dB lower than in the file.
 
 ### Balance Project Audio: the voices
 
 - **Speech** is brought to one level, with peaks around −6 to −3 dB on Final Cut's meters and nothing that lasts above −1 dB. The crests of taps, bumps and hard consonants, a hundredth of a second in a whole clip, are let through and clipped: that cannot be heard, and holding a whole clip down for them would leave its speech far too quiet.
 - **A clip with quiet parts and loud parts is evened out inside.** One volume cannot serve such a clip: set for the loud part, the quiet part stays quiet. So the clip is split at its pauses, each stretch of speech is measured and set as if it were a clip of its own, and the clip's volume moves from one stretch to the next inside the pause between them. You see this as keyframes on the clip's volume line. They stay with the pieces when you cut the clip later.
-- **Quiet speech already at Final Cut's +12 dB limit** gets a Gain effect, but only where speech recognition hears real words and the background noise would stay low.
+- **Quiet speech already at Final Cut's +12 dB limit** gets a Gain effect, but only where speech recognition hears real words and the background noise would stay low. Inside a clip that is evened out, one Gain effect lifts the whole clip and the volume line comes down by the same amount everywhere else, so only the quiet stretches end up louder.
 - **A voice-over** recorded as a sound file is a voice, not music. A sound file with the pauses of talking is checked with speech recognition, and when it hears steady, clear words the clip is balanced as speech. Give a clip the Music role to make sure it is always treated as music.
 - **Clips without speech** are never raised. Loud ones are lowered. Room tone between two sentences follows the speech around it, so it does not swell and sink.
-- **Loudness** is switched off on clips that have it, so their measured level is the real one. Voice Isolation is left on.
+- **Loudness** is switched off on clips that have it, so their measured level is the real one. Voice Isolation is left on. A clip whose Loudness cannot be switched off is left as it is, and the report names it.
 
 ### Balance Project Music: the music
 
@@ -91,14 +93,14 @@ Each sentence becomes one title. A sentence longer than about 40 characters is s
 
 **Command–Z** removes the captions a keypress added. The clip stays selected, the playhead moves to its first frame, and your clipboard is put back as it was.
 
-A clip that already has SF Outline captions is left alone, so a second keypress cannot stack duplicates. Delete its captions first to caption it again.
+A clip that already has its SF Outline captions is left alone, so a second keypress cannot stack duplicates. Delete its captions first to caption it again. The helper goes by the words and where they stand, so a voice-over connected to a captioned clip, or a clip under a captioned voice-over, still gets captions of its own.
 
 The same command is in the menu at **Final Cut Pro → Services → Generate Quoted Captions**. If your Final Cut command set already uses **Command–Shift–J** for another command, remove that binding in **Final Cut Pro → Command Sets → Customize**, or use the Services menu.
 
 ## Requirements and limits
 
 - A Mac with Apple silicon and macOS 26 or later. Tested with Final Cut Pro 13.0 on macOS 27.2. Speech is recognized with the on-device model built into macOS. The first use of a language downloads that model once.
-- English is the default language. To change it, run `defaults write com.channelramble.sf-outline-captions.quotes language fr-FR` with a locale macOS can transcribe.
+- English is the default language. To change it, run `defaults write com.channelramble.sf-outline-captions.quotes language fr-FR` with a locale macOS can transcribe. The audio balance uses the same setting to tell a voice-over from music and to find quiet speech. Set it before balancing footage in another language: with the wrong one, a voice-over is taken for music and turned down, and quiet speech gets no Gain.
 - The helper reads the English names of Final Cut's menu commands.
 - Final Cut's window must be on the desktop you are looking at while a command runs.
 - To caption a clip, it must play at normal speed and be an ordinary video or audio clip. For a compound, multicam or synchronized clip, open it and caption the clip inside.
@@ -122,7 +124,7 @@ The settings domain keeps its old name, `com.channelramble.sf-outline-captions.q
 
 **Audio balance.** The balancer reads the whole timeline by copying it (`MixTimeline.swift`), measures each clip's stretch of its media file (`MixLevels.swift`), decides a change per clip (`MixPlan.swift`), and applies it through Final Cut's own commands: **Modify → Adjust Volume**, the Gain effect, and the Audio inspector (`MixDriver.swift`). Final Cut only lets another app select clips it is currently drawing, so the balancer zooms and scrolls the timeline as it goes and puts the view back afterwards. `MixWorkflow.swift` runs and undoes a balance, `MixUndo.swift` keeps each project's undo record, and `MixReport.swift` writes the report. `MixRides.swift` finds the stretches of speech inside a clip and `MixCurve.swift` reads and writes a clip's volume line. Final Cut has no command that sets a volume line, but it will paste one: the balancer copies the clip, rewrites the copy's volume, and uses **Edit → Paste Attributes** with only Volume ticked to put it back on the same clip.
 
-Loudness is the level of a clip's louder moments: the 90th percentile of 50 ms measurements of the sound between 120 Hz and about 8 kHz. The two channels of a stereo file are added as power, and peaks are taken from the louder channel. Mixing the channels together before measuring, as versions before 2.3 did, reads two matching channels 3 dB too high and reads out-of-phase channels as silence.
+Loudness is the level of a clip's louder moments: the 90th percentile of 50 ms measurements of the sound between 120 Hz and about 8 kHz. The two channels of a stereo file are added as power, and peaks are taken from the louder channel. Final Cut plays a one-channel file on both sides at half strength, so such a file's peaks count 6 dB lower than they are in the file and its loudness 3 dB lower (measured on an export). Mixing the channels together before measuring, as versions before 2.3 did, reads two matching channels 3 dB too high and reads out-of-phase channels as silence.
 
 Audio is read at the file's own sample rate and measured as it is read, so peaks are the real ones, two readings of a clip agree, and a long clip takes no more memory than a short one.
 

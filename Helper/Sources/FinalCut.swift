@@ -131,6 +131,20 @@ struct FinalCut {
         return item
     }
 
+    /// The window or sheet that is stopping Final Cut's menus from working, named the way Final Cut names it.
+    /// With one open, for example Media Import, which opens by itself when a phone is plugged in, the Edit menu is switched off.
+    var blockingWindow: String? {
+        for window in application.attribute("AXWindows") as? [AXUIElement] ?? [] {
+            let subrole = window.string("AXSubrole"), title = window.string("AXTitle")
+            if subrole == "AXDialog" || subrole == "AXSystemDialog" { return title.isEmpty ? "a dialog" : "its “\(title)” window" }
+            if let sheet = window.children.first(where: { $0.role == "AXSheet" }) {
+                let name = sheet.string("AXTitle")
+                return name.isEmpty ? "a sheet" : "its “\(name)” sheet"
+            }
+        }
+        return nil
+    }
+
     /// Chooses a menu command, waiting briefly while Final Cut validates its menus.
     func choose(_ path: [String]) async throws {
         for _ in 0..<20 {
@@ -140,6 +154,8 @@ struct FinalCut {
             }
             try await Task.sleep(nanoseconds: 100_000_000)
         }
+        // Say what is in the way when something is. "Click the clip" would send the editor looking in the wrong place.
+        if let blocking = blockingWindow { throw CaptionError("Final Cut has \(blocking) open, so it would not run “\(path.last ?? "")”. Close it, then try again.") }
         throw CaptionError("Final Cut would not run “\(path.last ?? "")”. Click the clip in the timeline and try again.")
     }
 

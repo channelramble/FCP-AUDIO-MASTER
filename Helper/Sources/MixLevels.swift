@@ -42,6 +42,26 @@ struct ClipLevels {
     var soundsLikeSpeech: Bool { (loud - floor >= 9 || count < 10) && loud > -48 }
 }
 
+extension ClipLevels {
+    /// These levels as Final Cut plays a file that has one channel: on both sides, each at half strength.
+    ///
+    /// Measured on an export of a stereo project: a one-channel clip arrives 6.02 dB lower in each channel than it is in
+    /// its file, a clip with two matching channels arrives unchanged. So the peaks are 6 dB lower than the file's, and
+    /// the loudness, which adds the two sides, 3 dB lower.
+    var playedFromOneChannel: ClipLevels {
+        let half = 20 * log10(0.5), both = 10 * log10(0.5)
+        var played = self
+        played.peak += half
+        played.trimmedPeak += half
+        played.sustainedPeak = sustainedPeak.map { $0 + half }
+        played.loud += both
+        played.floor += both
+        played.voice = voice.map { $0 + both }
+        played.windows = windows.map { $0 + Float(both) }
+        return played
+    }
+}
+
 /// Measures sound as it arrives, one frame at a time, so a long clip never has to be held in memory.
 struct LevelAccumulator {
     /// The filters and running totals of one channel.
@@ -219,16 +239,19 @@ enum LevelMeter {
     /// The audio is read at the file's own sample rate. Asking the system to change the rate gives slightly
     /// different samples on every read, and a different peak with them.
     /// A stereo file keeps its two channels apart. Anything else is mixed to one channel.
+    /// A file with a single channel is reported the way Final Cut plays it (`ClipLevels.playedFromOneChannel`).
     static func levels(of url: URL, from start: Double, duration: Double) async -> ClipLevels? {
         let asset = AVURLAsset(url: url)
         guard let tracks = try? await asset.loadTracks(withMediaType: .audio), !tracks.isEmpty,
               let reader = try? AVAssetReader(asset: asset) else { return nil }
         // Mixing two channels into one adds them. Two matching channels then read 3 dB high and clip, one-sided sound
         // reads 3 dB low, and channels that are out of phase read as silence. So a stereo file is measured per channel.
-        var stereo = false
+        // One channel in one track: Final Cut plays it on both sides at half strength.
+        var stereo = false, single = false
         if tracks.count == 1, let formats = try? await tracks[0].load(.formatDescriptions), formats.count == 1,
            let description = CMAudioFormatDescriptionGetStreamBasicDescription(formats[0]) {
             stereo = description.pointee.mChannelsPerFrame == 2
+            single = description.pointee.mChannelsPerFrame == 1
         }
         let count = stereo ? 2 : 1
         let settings: [String: Any] = [
@@ -263,8 +286,12 @@ enum LevelMeter {
         // Reading waits on the system's decoder. Swift runs tasks on one thread per processor core, and when every
         // one of those threads waits here the decoder never answers: the whole run stops. So wait on another thread.
         nonisolated(unsafe) let source = reader, samples = output
+        let one = single
         return await withCheckedContinuation { continuation in
-            DispatchQueue.global(qos: .userInitiated).async { continuation.resume(returning: drain(source, samples, channels: count)) }
+            DispatchQueue.global(qos: .userInitiated).async {
+                let levels = drain(source, samples, channels: count)
+                continuation.resume(returning: one ? levels?.playedFromOneChannel : levels)
+            }
         }
     }
 
