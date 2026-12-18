@@ -877,6 +877,175 @@ import AppKit
                 for name in rest.dropFirst(2) + [rest[0]] {
                     lines.append("\(name) = \(String(describing: find(name)?.attribute("AXValue")))")
                 }
+            case "dial":
+                // Sets Loudness (Amount and Uniformity), the clip's volume and an existing Gain effect on listed clips, one at a
+                // time, through the Audio inspector, which must be showing. For balancing a project by hand.
+                // Arguments: file, project, total frames, frames a second.
+                // Input lines: start timecode \t label \t amount \t uniformity \t volume \t gain. An empty field is left as it
+                // is, "off" as the amount unticks Loudness. It stops when the project changes or Final Cut comes to the front.
+                guard rest.count >= 4, fcp.projectName == rest[1], let total = Double(rest[2]), let rate = Double(rest[3]) else { lines.append("# refused: timeline shows \(fcp.projectName)"); break }
+                var parent = fcp.area.element("AXParent")
+                while let current = parent, current.role != "AXScrollArea" { parent = current.element("AXParent") }
+                guard let scroll = parent else { lines.append("# no scroll area"); break }
+                let bar = scroll.element("AXHorizontalScrollBar")
+                var view = CGSize.zero, whole = CGSize.zero
+                if let extent = scroll.attribute("AXSize") { AXValueGetValue(extent as! AXValue, .cgSize, &view) }
+                if let extent = fcp.area.attribute("AXSize") { AXValueGetValue(extent as! AXValue, .cgSize, &whole) }
+                func frames(_ timecode: String) -> Double {
+                    let t = TimelineItem.fields(timecode)
+                    return t.count == 4 ? Double((t[0] * 60 + t[1]) * 60 + t[2]) * rate + Double(t[3]) : 0
+                }
+                guard let inspector = fcp.window.firstDescendant(depth: 20, skipping: FinalCut.panelsToSkip, matching: {
+                    $0.role == "AXScrollArea" && $0.string("AXDescription") == "inspector"
+                }) else { lines.append("# inspector not showing"); break }
+                var containers = [inspector]
+                while containers.count < 5, let up = containers.last?.element("AXParent"), up.role != "AXWindow" { containers.append(up) }
+                func control(_ wanted: String) -> AXUIElement? {
+                    for container in containers where !container.role.isEmpty {
+                        if let found = container.firstDescendant(depth: 12, skipping: FinalCut.panelsToSkip, matching: { $0.string("AXDescription") == wanted }) { return found }
+                    }
+                    return nil
+                }
+                // Several sections have an "amount slider". The one for Loudness is the first after the Loudness check box.
+                func after(_ anchor: String, _ wanted: String) -> AXUIElement? {
+                    var seen = false, found: AXUIElement?
+                    func walk(_ element: AXUIElement, _ depth: Int) {
+                        guard depth < 14, found == nil else { return }
+                        let description = element.string("AXDescription")
+                        if description == anchor { seen = true } else if seen, description == wanted { found = element; return }
+                        else if seen, description.hasSuffix("check box"), description != anchor { seen = false }
+                        for child in element.children { walk(child, depth + 1) }
+                    }
+                    for container in containers where !container.role.isEmpty && found == nil { seen = false; walk(container, 0) }
+                    return found
+                }
+                func number(_ element: AXUIElement?) -> Double? {
+                    guard let value = element?.attribute("AXValue") else { return nil }
+                    if let number = value as? NSNumber { return number.doubleValue }
+                    let text = (value as? String ?? "").replacingOccurrences(of: "−", with: "-").filter { "0123456789.-".contains($0) }
+                    return Double(text)
+                }
+                // Homes a slider in on the value its text field shows.
+                func turn(_ slider: () -> AXUIElement?, shown: () -> Double?, to wanted: Double, tolerance: Double) async throws -> Double? {
+                    guard let first = slider() else { return nil }
+                    if let now = shown(), abs(now - wanted) <= tolerance { return now }
+                    var low = number(first.element("AXMinValue").map { $0 }) ?? ((first.attribute("AXMinValue") as? NSNumber)?.doubleValue ?? 0)
+                    var high = (first.attribute("AXMaxValue") as? NSNumber)?.doubleValue ?? 1
+                    low = (first.attribute("AXMinValue") as? NSNumber)?.doubleValue ?? low
+                    // The ends first: a percentage slider at its top is exactly 100, which halving never reaches.
+                    for (edge, value) in [(high, 100.0), (low, 0.0)] where abs(wanted - value) < 0.01 {
+                        if slider()?.set("AXValue", edge as CFNumber) == true {
+                            try await Task.sleep(nanoseconds: 250_000_000)
+                            if let now = shown(), abs(now - wanted) <= 0.01 { return now }
+                        }
+                    }
+                    for _ in 0..<18 {
+                        let middle = (low + high) / 2
+                        guard slider()?.set("AXValue", middle as CFNumber) == true else { break }
+                        try await Task.sleep(nanoseconds: 220_000_000)
+                        guard let now = shown() else { break }
+                        if abs(now - wanted) <= tolerance { return now }
+                        if now < wanted { low = middle } else { high = middle }
+                    }
+                    return shown()
+                }
+                func locate(_ label: String, _ start: String) -> AXUIElement? {
+                    var found: AXUIElement?
+                    func collect(_ parent: AXUIElement) {
+                        for child in parent.children where found == nil {
+                            let role = child.role
+                            if role == "AXLayoutItem" {
+                                if child.string("AXDescription") == label, TimelineItem(child).start == start { found = child; return }
+                                collect(child)
+                            } else if role == "AXGroup" { collect(child) }
+                        }
+                    }
+                    collect(fcp.area)
+                    if found != nil { return found }
+                    // A clip that follows a transition is drawn starting up to half the transition earlier. Take the clip
+                    // of that name that starts nearest, within two thirds of a second, when there is only one such.
+                    var near = [(Double, AXUIElement)]()
+                    func gather(_ parent: AXUIElement) {
+                        for child in parent.children {
+                            let role = child.role
+                            if role == "AXLayoutItem" {
+                                if child.string("AXDescription") == label {
+                                    let distance = abs(frames(TimelineItem(child).start) - frames(start))
+                                    if distance <= rate * 0.67, !TimelineItem(child).start.isEmpty { near.append((distance, child)) }
+                                }
+                                gather(child)
+                            } else if role == "AXGroup" { gather(child) }
+                        }
+                    }
+                    gather(fcp.area)
+                    near.sort { $0.0 < $1.0 }
+                    if let first = near.first, near.count == 1 || near[1].0 > first.0 + 1 { return first.1 }
+                    return nil
+                }
+                let original = bar?.attribute("AXValue")
+                let before = fcp.selected
+                for line in (try String(contentsOfFile: rest[0], encoding: .utf8)).split(separator: "\n") {
+                    let parts = line.components(separatedBy: "\t") + ["", "", "", "", ""]
+                    guard parts[0].contains(":") else { continue }
+                    guard (try? FinalCut())?.projectName == rest[1] else { lines.append("# stopped: project changed"); break }
+                    guard NSWorkspace.shared.frontmostApplication?.processIdentifier != fcp.process.processIdentifier else { lines.append("# stopped: Final Cut came to the front"); break }
+                    let centre = frames(parts[0]) / total * Double(whole.width)
+                    var element = locate(parts[1], parts[0])
+                    for offset in [0.5, 0.2, 0.8] where element == nil {
+                        guard let bar else { break }
+                        let value = max(0, min(1, (centre - Double(view.width) * offset) / max(Double(whole.width - view.width), 1)))
+                        _ = bar.set("AXValue", value as CFNumber)
+                        try await Task.sleep(nanoseconds: 700_000_000)
+                        element = locate(parts[1], parts[0])
+                    }
+                    guard let element, fcp.select([element]) else { lines.append("\(parts[0])\t\(parts[1])\tnot found"); continue }
+                    try await Task.sleep(nanoseconds: 450_000_000)
+                    guard fcp.selected.count == 1 else { lines.append("\(parts[0])\t\(parts[1])\tnot selected"); continue }
+                    var notes = [String]()
+                    if !parts[2].isEmpty || !parts[3].isEmpty {
+                        guard let box = control("loudness check box") else { lines.append("\(parts[0])\t\(parts[1])\tno loudness control"); continue }
+                        let was = (box.attribute("AXValue") as? NSNumber)?.intValue ?? -1
+                        let wantOn = parts[2] != "off"
+                        if (was == 1) != wantOn { _ = box.press(); try await Task.sleep(nanoseconds: 700_000_000) }
+                        notes.append("loudness \(was)→\((control("loudness check box")?.attribute("AXValue") as? NSNumber)?.intValue ?? -1)")
+                        if wantOn {
+                            if let wanted = Double(parts[3]) {
+                                let had = number(after("loudness check box", "uniformity scrubber"))
+                                let now = try await turn({ after("loudness check box", "uniformity slider") }, shown: { number(after("loudness check box", "uniformity scrubber")) }, to: wanted, tolerance: 0.6)
+                                notes.append("uniformity \(had.map { String(format: "%.0f", $0) } ?? "?")→\(now.map { String(format: "%.1f", $0) } ?? "?")")
+                            }
+                            if let wanted = Double(parts[2]) {
+                                let had = number(after("loudness check box", "amount scrubber"))
+                                let now = try await turn({ after("loudness check box", "amount slider") }, shown: { number(after("loudness check box", "amount scrubber")) }, to: wanted, tolerance: 0.6)
+                                notes.append("amount \(had.map { String(format: "%.0f", $0) } ?? "?")→\(now.map { String(format: "%.1f", $0) } ?? "?")")
+                            }
+                        }
+                    }
+                    if let wanted = Double(parts[4]) {
+                        let had = number(control("volume scrubber"))
+                        if let had, abs((wanted - had).rounded() - (wanted - had)) < 0.05, abs(wanted - had) <= 24 {
+                            let steps = Int((wanted - had).rounded())
+                            for _ in 0..<abs(steps) {
+                                try await fcp.choose(["Modify", "Adjust Volume", steps > 0 ? "Up (+1 dB)" : "Down (-1 dB)"])
+                                try await Task.sleep(nanoseconds: 130_000_000)
+                            }
+                            try await Task.sleep(nanoseconds: 200_000_000)
+                        } else {
+                            _ = try await turn({ control("volume slider") }, shown: { number(control("volume scrubber")) }, to: wanted, tolerance: 0.06)
+                        }
+                        notes.append("volume \(had.map { String(format: "%.1f", $0) } ?? "?")→\(number(control("volume scrubber")).map { String(format: "%.1f", $0) } ?? "?")")
+                    }
+                    if let wanted = Double(parts[5]), control("gain check box") != nil {
+                        if control("gain [db] slider") == nil { _ = control("toggle parameters")?.press(); try await Task.sleep(nanoseconds: 500_000_000) }
+                        let had = number(control("gain [db] scrubber"))
+                        _ = control("gain [db] slider")?.set("AXValue", ((wanted + 96) / 120) as CFNumber)
+                        try await Task.sleep(nanoseconds: 350_000_000)
+                        notes.append("gain \(had.map { String(format: "%.1f", $0) } ?? "?")→\(number(control("gain [db] scrubber")).map { String(format: "%.1f", $0) } ?? "?")")
+                    }
+                    lines.append("\(parts[0])\t\(parts[1])\t" + notes.joined(separator: ", "))
+                }
+                _ = fcp.select(before)
+                if let original, let bar { _ = bar.set("AXValue", original) }
             case "visit":
                 // Jumps the timeline view straight to each listed clip and sets its Gain effect amount.
                 // Arguments: file, project, total frames. Input lines: gain dB \t start timecode \t label \t apply|set

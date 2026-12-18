@@ -504,6 +504,14 @@ import Foundation
         expect(!MixTimeline.switchedOff(settings(4263984)), "a ticked Loudness is on")
         expect(!MixTimeline.switchedOff(nil) && !MixTimeline.switchedOff(Data("<x/>".utf8)), "an effect with no settings counts as on")
 
+        // A clip's Loudness settings, as Final Cut stores them: the threshold holds 100 minus the Amount.
+        func loudness(_ threshold: String, _ ratio: String) -> Data { Data("<ozml><parameter name=\"Compressor\" id=\"1\"><flags>4263984</flags><parameter name=\"Threshold [dB]\" id=\"1\"><flags>16</flags><curve type=\"1\" default=\"60\" value=\"\(threshold)\" round=\"0\"></curve></parameter><parameter name=\"Ratio\" id=\"2\"><flags>16</flags><curve type=\"1\" default=\"17\" value=\"\(ratio)\" round=\"0\"></curve></parameter></parameter></ozml>".utf8) }
+        let dialled = MixTimeline.loudnessSettings(loudness("57", "85"))
+        expect(dialled?.amount == 43 && dialled?.uniformity == 100, "Loudness at Amount 43, Uniformity 100 is read back")
+        let half = MixTimeline.loudnessSettings(loudness("100", "68.496877978833908"))
+        expect(half?.amount == 0 && abs((half?.uniformity ?? 0) - 50) < 0.1, "Loudness at Amount 0, Uniformity 50 is read back")
+        expect(MixTimeline.loudnessSettings(nil) == nil && MixTimeline.loudnessSettings(Data("<x/>".utf8)) == nil, "no settings, no Loudness values")
+
         // The levels typed into the screen a voices balance starts with.
         expect(BalanceLevels().speech == -5.5 && BalanceLevels().limit == -4, "the screen starts at -5.5 and -4")
         expect(BalanceLevels.parse("-5.5") == -5.5 && BalanceLevels.parse(" −4 dB ") == -4 && BalanceLevels.parse("5,5") == -5.5, "levels are read however they are typed")

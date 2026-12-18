@@ -1,0 +1,294 @@
+name	start	loud	floor	peak	trimmed	sustained	media	media start	amount	uniformity	level in
+CAL voice-m6	0.000	-21.0	-52.1	-12.0	-13.3	-13.7	cal-voice-m6.mov	0.000			
+CAL voice-m12	6.000	-27.0	-58.0	-18.0	-19.3	-19.7	cal-voice-m12.mov	0.000			
+CAL voice-m18	12.000	-33.0	-64.1	-24.1	-25.3	-25.7	cal-voice-m18.mov	0.000			
+CAL voice-m24	18.000	-39.0	-70.0	-30.1	-31.3	-31.7	cal-voice-m24.mov	0.000			
+CAL voice-m30	24.000	-45.0	-76.0	-36.0	-37.3	-37.7	cal-voice-m30.mov	0.000			
+CAL voice-m36	30.000	-51.0	-82.0	-42.0	-43.3	-43.7	cal-voice-m36.mov	0.000			
+CAL voice-s18	36.000	-27.0	-58.0	-18.1	-19.3	-19.7	cal-voice-s18.mov	0.000			
+CAL click-m18	42.000	-33.0	-64.0	-5.9	-25.3	-25.7	cal-click-m18.mov	0.000			
+CAL click-m30	48.000	-45.0	-76.0	-5.7	-37.3	-37.7	cal-click-m30.mov	0.000			
+CAL steps step 0	54.100	-66.2	-66.2	-66.2	-66.2	-66.2	cal-steps.mov	0.100			-60
+CAL steps step 1	54.600	-63.1	-63.2	-63.1	-63.1	-63.1	cal-steps.mov	0.600			-57
+CAL steps step 2	55.100	-60.2	-60.2	-59.9	-59.9	-59.9	cal-steps.mov	1.100			-54
+CAL steps step 3	55.600	-57.2	-57.2	-57.1	-57.1	-57.1	cal-steps.mov	1.600			-51
+CAL steps step 4	56.100	-54.2	-54.2	-54.1	-54.1	-54.1	cal-steps.mov	2.100			-48
+CAL steps step 5	56.600	-51.2	-51.2	-51.0	-51.0	-51.0	cal-steps.mov	2.600			-45
+CAL steps step 6	57.100	-48.2	-48.2	-48.0	-48.0	-48.0	cal-steps.mov	3.100			-42
+CAL steps step 7	57.600	-45.2	-45.2	-45.0	-45.0	-45.1	cal-steps.mov	3.600			-39
+CAL steps step 8	58.100	-42.2	-42.2	-42.0	-42.0	-42.0	cal-steps.mov	4.100			-36
+CAL steps step 9	58.600	-39.2	-39.2	-39.0	-39.0	-39.0	cal-steps.mov	4.600			-33
+CAL steps step 10	59.100	-36.2	-36.2	-36.0	-36.0	-36.0	cal-steps.mov	5.100			-30
+CAL steps step 11	59.600	-33.2	-33.2	-33.0	-33.0	-33.0	cal-steps.mov	5.600			-27
+CAL steps step 12	60.100	-30.2	-30.2	-30.0	-30.0	-30.0	cal-steps.mov	6.100			-24
+CAL steps step 13	60.600	-27.2	-27.2	-27.0	-27.0	-27.0	cal-steps.mov	6.600			-21
+CAL steps step 14	61.100	-24.2	-24.2	-24.0	-24.0	-24.0	cal-steps.mov	7.100			-18
+CAL steps step 15	61.600	-21.2	-21.2	-21.0	-21.0	-21.0	cal-steps.mov	7.600			-15
+CAL steps step 16	62.100	-18.2	-18.2	-18.0	-18.0	-18.0	cal-steps.mov	8.100			-12
+CAL steps step 17	62.600	-15.2	-15.2	-15.0	-15.0	-15.0	cal-steps.mov	8.600			-9
+CAL steps step 18	63.100	-12.2	-12.2	-12.0	-12.0	-12.0	cal-steps.mov	9.100			-6
+CAL steps step 19	63.600	-9.2	-9.2	-9.0	-9.0	-9.0	cal-steps.mov	9.600			-3
+CAL steps step 20	64.100	-6.2	-6.2	-6.0	-6.0	-6.0	cal-steps.mov	10.100			0
+CAL voice-m6 a0 u100	64.500	-18.5	-49.5	-9.5	-10.8	-11.2	cal-voice-m6.mov	0.000	0	100	
+CAL voice-m12 a0 u100	70.500	-24.5	-55.5	-15.5	-16.8	-17.1	cal-voice-m12.mov	0.000	0	100	
+CAL voice-m18 a0 u100	76.500	-30.5	-61.5	-21.5	-22.8	-23.1	cal-voice-m18.mov	0.000	0	100	
+CAL voice-m24 a0 u100	82.500	-36.5	-67.4	-27.4	-28.8	-29.1	cal-voice-m24.mov	0.000	0	100	
+CAL voice-m30 a0 u100	88.500	-42.5	-73.5	-33.5	-34.8	-35.1	cal-voice-m30.mov	0.000	0	100	
+CAL voice-m36 a0 u100	94.500	-48.4	-79.5	-39.5	-40.8	-41.1	cal-voice-m36.mov	0.000	0	100	
+CAL voice-m6 a10 u100	100.500	-15.7	-46.8	-7.7	-8.6	-8.8	cal-voice-m6.mov	0.000	10	100	
+CAL voice-m12 a10 u100	106.500	-20.8	-51.7	-11.8	-13.1	-13.5	cal-voice-m12.mov	0.000	10	100	
+CAL voice-m18 a10 u100	112.500	-26.8	-57.8	-17.8	-19.1	-19.4	cal-voice-m18.mov	0.000	10	100	
+CAL voice-m24 a10 u100	118.500	-32.8	-63.8	-23.8	-25.1	-25.5	cal-voice-m24.mov	0.000	10	100	
+CAL voice-m30 a10 u100	124.500	-38.8	-69.8	-29.8	-31.1	-31.4	cal-voice-m30.mov	0.000	10	100	
+CAL voice-m36 a10 u100	130.500	-44.8	-75.9	-35.7	-37.1	-37.5	cal-voice-m36.mov	0.000	10	100	
+CAL voice-m6 a20 u100	136.500	-14.2	-45.1	-7.0	-7.5	-7.7	cal-voice-m6.mov	0.000	20	100	
+CAL voice-m12 a20 u100	142.500	-17.1	-48.1	-8.9	-9.8	-10.1	cal-voice-m12.mov	0.000	20	100	
+CAL voice-m18 a20 u100	148.500	-22.5	-53.6	-13.6	-14.8	-15.2	cal-voice-m18.mov	0.000	20	100	
+CAL voice-m24 a20 u100	154.500	-28.5	-59.6	-19.5	-20.8	-21.2	cal-voice-m24.mov	0.000	20	100	
+CAL voice-m30 a20 u100	160.500	-34.5	-65.6	-25.6	-26.8	-27.2	cal-voice-m30.mov	0.000	20	100	
+CAL voice-m36 a20 u100	166.500	-40.5	-71.5	-31.6	-32.8	-33.2	cal-voice-m36.mov	0.000	20	100	
+CAL voice-m6 a30 u100	172.500	-13.5	-44.0	-6.6	-7.0	-7.1	cal-voice-m6.mov	0.000	30	100	
+CAL voice-m12 a30 u100	178.500	-15.1	-45.9	-7.6	-8.3	-8.5	cal-voice-m12.mov	0.000	30	100	
+CAL voice-m18 a30 u100	184.500	-18.4	-49.3	-9.9	-10.9	-11.2	cal-voice-m18.mov	0.000	30	100	
+CAL voice-m24 a30 u100	190.500	-24.0	-55.1	-15.1	-16.3	-16.7	cal-voice-m24.mov	0.000	30	100	
+CAL voice-m30 a30 u100	196.500	-30.0	-61.0	-21.1	-22.3	-22.7	cal-voice-m30.mov	0.000	30	100	
+CAL voice-m36 a30 u100	202.500	-36.0	-67.1	-27.1	-28.3	-28.7	cal-voice-m36.mov	0.000	30	100	
+CAL voice-m6 a40 u100	208.500	-12.9	-43.5	-6.4	-6.7	-6.8	cal-voice-m6.mov	0.000	40	100	
+CAL voice-m12 a40 u100	214.500	-14.1	-44.6	-7.1	-7.5	-7.6	cal-voice-m12.mov	0.000	40	100	
+CAL voice-m18 a40 u100	220.500	-15.8	-46.8	-8.2	-9.0	-9.2	cal-voice-m18.mov	0.000	40	100	
+CAL voice-m24 a40 u100	226.500	-19.5	-50.5	-10.8	-11.9	-12.3	cal-voice-m24.mov	0.000	40	100	
+CAL voice-m30 a40 u100	232.500	-25.3	-56.4	-16.4	-17.7	-18.0	cal-voice-m30.mov	0.000	40	100	
+CAL voice-m36 a40 u100	238.500	-31.4	-62.4	-22.4	-23.7	-24.1	cal-voice-m36.mov	0.000	40	100	
+CAL voice-m6 a50 u100	244.500	-12.5	-43.2	-6.3	-6.6	-6.6	cal-voice-m6.mov	0.000	50	100	
+CAL voice-m12 a50 u100	250.500	-13.3	-43.8	-6.8	-7.1	-7.2	cal-voice-m12.mov	0.000	50	100	
+CAL voice-m18 a50 u100	256.500	-14.6	-45.2	-7.5	-8.0	-8.1	cal-voice-m18.mov	0.000	50	100	
+CAL voice-m24 a50 u100	262.500	-16.5	-47.6	-8.8	-9.6	-9.8	cal-voice-m24.mov	0.000	50	100	
+CAL voice-m30 a50 u100	268.500	-20.7	-51.8	-11.8	-13.0	-13.4	cal-voice-m30.mov	0.000	50	100	
+CAL voice-m36 a50 u100	274.500	-26.6	-57.7	-17.6	-18.9	-19.3	cal-voice-m36.mov	0.000	50	100	
+CAL voice-m6 a60 u100	280.500	-12.4	-43.0	-6.3	-6.5	-6.5	cal-voice-m6.mov	0.000	60	100	
+CAL voice-m12 a60 u100	286.500	-12.9	-43.5	-6.6	-6.9	-6.9	cal-voice-m12.mov	0.000	60	100	
+CAL voice-m18 a60 u100	292.500	-13.7	-44.3	-7.1	-7.5	-7.5	cal-voice-m18.mov	0.000	60	100	
+CAL voice-m24 a60 u100	298.500	-15.0	-45.7	-7.9	-8.4	-8.5	cal-voice-m24.mov	0.000	60	100	
+CAL voice-m30 a60 u100	304.500	-17.2	-48.2	-9.4	-10.2	-10.4	cal-voice-m30.mov	0.000	60	100	
+CAL voice-m36 a60 u100	310.500	-21.9	-52.9	-12.9	-14.2	-14.5	cal-voice-m36.mov	0.000	60	100	
+CAL voice-m6 a70 u100	316.500	-12.3	-42.9	-6.2	-6.4	-6.5	cal-voice-m6.mov	0.000	70	100	
+CAL voice-m12 a70 u100	322.500	-12.7	-43.3	-6.5	-6.7	-6.8	cal-voice-m12.mov	0.000	70	100	
+CAL voice-m18 a70 u100	328.500	-13.2	-43.8	-6.8	-7.1	-7.2	cal-voice-m18.mov	0.000	70	100	
+CAL voice-m24 a70 u100	334.500	-14.1	-44.7	-7.4	-7.8	-7.9	cal-voice-m24.mov	0.000	70	100	
+CAL voice-m30 a70 u100	340.500	-15.4	-46.2	-8.3	-8.8	-9.0	cal-voice-m30.mov	0.000	70	100	
+CAL voice-m36 a70 u100	346.500	-17.9	-49.0	-10.0	-10.9	-11.1	cal-voice-m36.mov	0.000	70	100	
+CAL voice-m6 a80 u100	352.500	-12.2	-43.0	-6.2	-6.4	-6.4	cal-voice-m6.mov	0.000	80	100	
+CAL voice-m12 a80 u100	358.500	-12.5	-43.2	-6.4	-6.6	-6.7	cal-voice-m12.mov	0.000	80	100	
+CAL voice-m18 a80 u100	364.500	-12.9	-43.5	-6.7	-7.0	-7.0	cal-voice-m18.mov	0.000	80	100	
+CAL voice-m24 a80 u100	370.500	-13.5	-44.2	-7.1	-7.4	-7.5	cal-voice-m24.mov	0.000	80	100	
+CAL voice-m30 a80 u100	376.500	-14.5	-45.0	-7.7	-8.1	-8.2	cal-voice-m30.mov	0.000	80	100	
+CAL voice-m36 a80 u100	382.500	-15.9	-46.8	-8.7	-9.3	-9.4	cal-voice-m36.mov	0.000	80	100	
+CAL voice-m6 a90 u100	388.500	-12.2	-42.9	-6.1	-6.3	-6.4	cal-voice-m6.mov	0.000	90	100	
+CAL voice-m12 a90 u100	394.500	-12.5	-43.2	-6.4	-6.6	-6.6	cal-voice-m12.mov	0.000	90	100	
+CAL voice-m18 a90 u100	400.500	-12.8	-43.5	-6.7	-6.9	-6.9	cal-voice-m18.mov	0.000	90	100	
+CAL voice-m24 a90 u100	406.500	-13.2	-43.8	-7.0	-7.2	-7.3	cal-voice-m24.mov	0.000	90	100	
+CAL voice-m30 a90 u100	412.500	-13.8	-44.4	-7.4	-7.7	-7.8	cal-voice-m30.mov	0.000	90	100	
+CAL voice-m36 a90 u100	418.500	-14.9	-45.4	-8.0	-8.4	-8.5	cal-voice-m36.mov	0.000	90	100	
+CAL voice-m6 a100 u100	424.500	-12.2	-42.9	-6.2	-6.3	-6.4	cal-voice-m6.mov	0.000	100	100	
+CAL voice-m12 a100 u100	430.500	-12.4	-43.0	-6.4	-6.6	-6.6	cal-voice-m12.mov	0.000	100	100	
+CAL voice-m18 a100 u100	436.500	-12.6	-43.3	-6.6	-6.8	-6.9	cal-voice-m18.mov	0.000	100	100	
+CAL voice-m24 a100 u100	442.500	-13.0	-43.7	-6.8	-7.1	-7.2	cal-voice-m24.mov	0.000	100	100	
+CAL voice-m30 a100 u100	448.500	-13.4	-44.0	-7.2	-7.4	-7.5	cal-voice-m30.mov	0.000	100	100	
+CAL voice-m36 a100 u100	454.500	-14.1	-44.7	-7.7	-7.9	-8.0	cal-voice-m36.mov	0.000	100	100	
+CAL voice-m12 a0 u0	460.500	-27.0	-58.0	-18.1	-19.3	-19.7	cal-voice-m12.mov	0.000	0	0	
+CAL voice-m24 a0 u0	466.500	-39.0	-70.0	-30.0	-31.3	-31.7	cal-voice-m24.mov	0.000	0	0	
+CAL voice-m36 a0 u0	472.500	-51.0	-82.1	-42.1	-43.3	-43.7	cal-voice-m36.mov	0.000	0	0	
+CAL voice-m12 a50 u0	478.500	-27.0	-58.1	-18.0	-19.3	-19.7	cal-voice-m12.mov	0.000	50	0	
+CAL voice-m24 a50 u0	484.500	-39.0	-70.0	-30.1	-31.3	-31.7	cal-voice-m24.mov	0.000	50	0	
+CAL voice-m36 a50 u0	490.500	-51.0	-82.0	-42.0	-43.3	-43.7	cal-voice-m36.mov	0.000	50	0	
+CAL voice-m12 a100 u0	496.500	-27.0	-58.1	-18.1	-19.3	-19.7	cal-voice-m12.mov	0.000	100	0	
+CAL voice-m24 a100 u0	502.500	-39.0	-70.1	-30.1	-31.3	-31.7	cal-voice-m24.mov	0.000	100	0	
+CAL voice-m36 a100 u0	508.500	-51.0	-82.0	-42.1	-43.3	-43.7	cal-voice-m36.mov	0.000	100	0	
+CAL voice-m12 a0 u50	514.500	-24.4	-55.4	-15.4	-16.7	-17.1	cal-voice-m12.mov	0.000	0	50	
+CAL voice-m24 a0 u50	520.500	-36.4	-67.4	-27.4	-28.7	-29.1	cal-voice-m24.mov	0.000	0	50	
+CAL voice-m36 a0 u50	526.500	-48.4	-79.4	-39.4	-40.7	-41.1	cal-voice-m36.mov	0.000	0	50	
+CAL voice-m12 a50 u50	532.500	-13.8	-44.4	-7.2	-7.6	-7.7	cal-voice-m12.mov	0.000	50	50	
+CAL voice-m24 a50 u50	538.500	-17.3	-48.3	-9.6	-10.4	-10.6	cal-voice-m24.mov	0.000	50	50	
+CAL voice-m36 a50 u50	544.500	-27.4	-58.3	-18.4	-19.7	-20.1	cal-voice-m36.mov	0.000	50	50	
+CAL voice-m12 a100 u50	550.500	-13.0	-43.7	-6.8	-7.1	-7.1	cal-voice-m12.mov	0.000	100	50	
+CAL voice-m24 a100 u50	556.500	-14.0	-44.5	-7.7	-8.0	-8.1	cal-voice-m24.mov	0.000	100	50	
+CAL voice-m36 a100 u50	562.500	-15.4	-46.0	-8.9	-9.2	-9.3	cal-voice-m36.mov	0.000	100	50	
+CAL click-m18 a0 u100	568.500	-30.6	-61.5	-5.8	-22.8	-23.2	cal-click-m18.mov	0.000	0	100	
+CAL click-m30 a0 u100	574.500	-42.6	-73.5	-5.6	-34.8	-35.1	cal-click-m30.mov	0.000	0	100	
+CAL click-m18 a30 u100	580.500	-18.6	-49.7	-5.1	-11.0	-11.3	cal-click-m18.mov	0.000	30	100	
+CAL click-m30 a30 u100	586.500	-30.2	-61.8	-5.1	-22.4	-22.8	cal-click-m30.mov	0.000	30	100	
+CAL click-m18 a60 u100	592.500	-13.9	-49.5	-5.0	-7.4	-7.5	cal-click-m18.mov	0.000	60	100	
+CAL click-m30 a60 u100	598.500	-17.5	-54.6	-5.0	-10.2	-10.5	cal-click-m30.mov	0.000	60	100	
+CAL click-m18 a100 u100	604.500	-12.7	-48.9	-5.1	-6.8	-6.9	cal-click-m18.mov	0.000	100	100	
+CAL click-m30 a100 u100	610.500	-13.5	-50.3	-5.1	-7.4	-7.5	cal-click-m30.mov	0.000	100	100	
+CAL voice-s18 a0 u100	616.500	-24.4	-55.5	-15.5	-16.7	-17.1	cal-voice-s18.mov	0.000	0	100	
+CAL voice-s18 a50 u100	622.500	-8.5	-39.2	-1.5	-2.0	-2.1	cal-voice-s18.mov	0.000	50	100	
+CAL voice-s18 a100 u100	628.500	-6.6	-37.3	-0.5	-0.8	-0.8	cal-voice-s18.mov	0.000	100	100	
+CAL steps a0 u100 step 0	634.600	-63.6	-63.6	-63.5	-63.5	-63.5	cal-steps.mov	0.100	0	100	-60
+CAL steps a0 u100 step 1	635.100	-60.6	-60.6	-60.5	-60.5	-60.5	cal-steps.mov	0.600	0	100	-57
+CAL steps a0 u100 step 2	635.600	-57.6	-57.6	-57.4	-57.4	-57.4	cal-steps.mov	1.100	0	100	-54
+CAL steps a0 u100 step 3	636.100	-54.6	-54.6	-54.5	-54.5	-54.5	cal-steps.mov	1.600	0	100	-51
+CAL steps a0 u100 step 4	636.600	-51.6	-51.6	-51.5	-51.5	-51.5	cal-steps.mov	2.100	0	100	-48
+CAL steps a0 u100 step 5	637.100	-48.6	-48.6	-48.4	-48.4	-48.4	cal-steps.mov	2.600	0	100	-45
+CAL steps a0 u100 step 6	637.600	-45.6	-45.6	-45.4	-45.4	-45.4	cal-steps.mov	3.100	0	100	-42
+CAL steps a0 u100 step 7	638.100	-42.6	-42.6	-42.5	-42.5	-42.5	cal-steps.mov	3.600	0	100	-39
+CAL steps a0 u100 step 8	638.600	-39.6	-39.6	-39.5	-39.5	-39.5	cal-steps.mov	4.100	0	100	-36
+CAL steps a0 u100 step 9	639.100	-36.6	-36.6	-36.5	-36.5	-36.5	cal-steps.mov	4.600	0	100	-33
+CAL steps a0 u100 step 10	639.600	-33.6	-33.6	-33.5	-33.5	-33.5	cal-steps.mov	5.100	0	100	-30
+CAL steps a0 u100 step 11	640.100	-30.6	-30.6	-30.5	-30.5	-30.5	cal-steps.mov	5.600	0	100	-27
+CAL steps a0 u100 step 12	640.600	-27.6	-27.6	-27.5	-27.5	-27.5	cal-steps.mov	6.100	0	100	-24
+CAL steps a0 u100 step 13	641.100	-24.6	-24.6	-24.5	-24.5	-24.5	cal-steps.mov	6.600	0	100	-21
+CAL steps a0 u100 step 14	641.600	-21.6	-21.6	-21.5	-21.5	-21.5	cal-steps.mov	7.100	0	100	-18
+CAL steps a0 u100 step 15	642.100	-18.6	-18.6	-18.5	-18.5	-18.5	cal-steps.mov	7.600	0	100	-15
+CAL steps a0 u100 step 16	642.600	-15.6	-15.6	-15.5	-15.5	-15.5	cal-steps.mov	8.100	0	100	-12
+CAL steps a0 u100 step 17	643.100	-12.6	-12.6	-12.5	-12.5	-12.5	cal-steps.mov	8.600	0	100	-9
+CAL steps a0 u100 step 18	643.600	-9.6	-9.6	-9.5	-9.5	-9.5	cal-steps.mov	9.100	0	100	-6
+CAL steps a0 u100 step 19	644.100	-7.6	-7.6	-7.5	-7.5	-7.5	cal-steps.mov	9.600	0	100	-3
+CAL steps a0 u100 step 20	644.600	-6.4	-6.4	-6.3	-6.3	-6.3	cal-steps.mov	10.100	0	100	0
+CAL steps a25 u100 step 0	645.100	-53.5	-53.5	-53.4	-53.4	-53.4	cal-steps.mov	0.100	25	100	-60
+CAL steps a25 u100 step 1	645.600	-50.4	-50.4	-50.3	-50.3	-50.3	cal-steps.mov	0.600	25	100	-57
+CAL steps a25 u100 step 2	646.100	-47.4	-47.4	-47.3	-47.3	-47.3	cal-steps.mov	1.100	25	100	-54
+CAL steps a25 u100 step 3	646.600	-44.5	-44.5	-44.3	-44.3	-44.3	cal-steps.mov	1.600	25	100	-51
+CAL steps a25 u100 step 4	647.100	-41.5	-41.5	-41.3	-41.3	-41.3	cal-steps.mov	2.100	25	100	-48
+CAL steps a25 u100 step 5	647.600	-38.4	-38.4	-38.3	-38.3	-38.3	cal-steps.mov	2.600	25	100	-45
+CAL steps a25 u100 step 6	648.100	-35.4	-35.5	-35.3	-35.3	-35.3	cal-steps.mov	3.100	25	100	-42
+CAL steps a25 u100 step 7	648.600	-32.4	-32.4	-32.3	-32.3	-32.3	cal-steps.mov	3.600	25	100	-39
+CAL steps a25 u100 step 8	649.100	-29.4	-29.5	-29.3	-29.3	-29.3	cal-steps.mov	4.100	25	100	-36
+CAL steps a25 u100 step 9	649.600	-26.4	-26.4	-26.3	-26.3	-26.3	cal-steps.mov	4.600	25	100	-33
+CAL steps a25 u100 step 10	650.100	-23.4	-23.4	-23.3	-23.3	-23.3	cal-steps.mov	5.100	25	100	-30
+CAL steps a25 u100 step 11	650.600	-20.4	-20.4	-20.3	-20.3	-20.3	cal-steps.mov	5.600	25	100	-27
+CAL steps a25 u100 step 12	651.100	-17.4	-17.4	-17.3	-17.3	-17.3	cal-steps.mov	6.100	25	100	-24
+CAL steps a25 u100 step 13	651.600	-14.4	-14.4	-14.3	-14.3	-14.3	cal-steps.mov	6.600	25	100	-21
+CAL steps a25 u100 step 14	652.100	-11.5	-11.5	-11.4	-11.4	-11.4	cal-steps.mov	7.100	25	100	-18
+CAL steps a25 u100 step 15	652.600	-9.6	-9.6	-9.4	-9.4	-9.4	cal-steps.mov	7.600	25	100	-15
+CAL steps a25 u100 step 16	653.100	-8.3	-8.3	-8.1	-8.2	-8.2	cal-steps.mov	8.100	25	100	-12
+CAL steps a25 u100 step 17	653.600	-7.5	-7.5	-7.3	-7.4	-7.4	cal-steps.mov	8.600	25	100	-9
+CAL steps a25 u100 step 18	654.100	-6.9	-6.9	-6.8	-6.8	-6.8	cal-steps.mov	9.100	25	100	-6
+CAL steps a25 u100 step 19	654.600	-6.5	-6.5	-6.3	-6.3	-6.4	cal-steps.mov	9.600	25	100	-3
+CAL steps a25 u100 step 20	655.100	-6.2	-6.2	-6.0	-6.0	-6.0	cal-steps.mov	10.100	25	100	0
+CAL steps a50 u100 step 0	655.600	-41.8	-41.8	-41.7	-41.7	-41.7	cal-steps.mov	0.100	50	100	-60
+CAL steps a50 u100 step 1	656.100	-38.8	-38.8	-38.7	-38.7	-38.7	cal-steps.mov	0.600	50	100	-57
+CAL steps a50 u100 step 2	656.600	-35.8	-35.8	-35.6	-35.6	-35.7	cal-steps.mov	1.100	50	100	-54
+CAL steps a50 u100 step 3	657.100	-32.8	-32.8	-32.7	-32.7	-32.7	cal-steps.mov	1.600	50	100	-51
+CAL steps a50 u100 step 4	657.600	-29.8	-29.8	-29.6	-29.6	-29.7	cal-steps.mov	2.100	50	100	-48
+CAL steps a50 u100 step 5	658.100	-26.8	-26.8	-26.6	-26.6	-26.7	cal-steps.mov	2.600	50	100	-45
+CAL steps a50 u100 step 6	658.600	-23.8	-23.8	-23.6	-23.6	-23.6	cal-steps.mov	3.100	50	100	-42
+CAL steps a50 u100 step 7	659.100	-20.8	-20.8	-20.6	-20.6	-20.7	cal-steps.mov	3.600	50	100	-39
+CAL steps a50 u100 step 8	659.600	-17.8	-17.8	-17.6	-17.6	-17.7	cal-steps.mov	4.100	50	100	-36
+CAL steps a50 u100 step 9	660.100	-14.8	-14.8	-14.6	-14.6	-14.7	cal-steps.mov	4.600	50	100	-33
+CAL steps a50 u100 step 10	660.600	-11.9	-11.9	-11.8	-11.8	-11.8	cal-steps.mov	5.100	50	100	-30
+CAL steps a50 u100 step 11	661.100	-10.1	-10.1	-10.0	-10.0	-10.0	cal-steps.mov	5.600	50	100	-27
+CAL steps a50 u100 step 12	661.600	-9.0	-9.0	-8.8	-8.8	-8.9	cal-steps.mov	6.100	50	100	-24
+CAL steps a50 u100 step 13	662.100	-8.2	-8.2	-8.1	-8.1	-8.1	cal-steps.mov	6.600	50	100	-21
+CAL steps a50 u100 step 14	662.600	-7.7	-7.7	-7.5	-7.5	-7.5	cal-steps.mov	7.100	50	100	-18
+CAL steps a50 u100 step 15	663.100	-7.3	-7.3	-7.1	-7.1	-7.1	cal-steps.mov	7.600	50	100	-15
+CAL steps a50 u100 step 16	663.600	-6.9	-6.9	-6.8	-6.8	-6.8	cal-steps.mov	8.100	50	100	-12
+CAL steps a50 u100 step 17	664.100	-6.7	-6.7	-6.5	-6.5	-6.6	cal-steps.mov	8.600	50	100	-9
+CAL steps a50 u100 step 18	664.600	-6.5	-6.5	-6.3	-6.3	-6.4	cal-steps.mov	9.100	50	100	-6
+CAL steps a50 u100 step 19	665.100	-6.3	-6.3	-6.1	-6.2	-6.2	cal-steps.mov	9.600	50	100	-3
+CAL steps a50 u100 step 20	665.600	-6.2	-6.2	-6.0	-6.0	-6.0	cal-steps.mov	10.100	50	100	0
+CAL steps a75 u100 step 0	666.100	-29.8	-29.8	-29.7	-29.7	-29.7	cal-steps.mov	0.100	75	100	-60
+CAL steps a75 u100 step 1	666.600	-26.8	-26.8	-26.7	-26.7	-26.7	cal-steps.mov	0.600	75	100	-57
+CAL steps a75 u100 step 2	667.100	-23.8	-23.8	-23.6	-23.6	-23.7	cal-steps.mov	1.100	75	100	-54
+CAL steps a75 u100 step 3	667.600	-20.8	-20.8	-20.7	-20.7	-20.7	cal-steps.mov	1.600	75	100	-51
+CAL steps a75 u100 step 4	668.100	-17.8	-17.8	-17.6	-17.6	-17.7	cal-steps.mov	2.100	75	100	-48
+CAL steps a75 u100 step 5	668.600	-14.8	-14.8	-14.6	-14.6	-14.7	cal-steps.mov	2.600	75	100	-45
+CAL steps a75 u100 step 6	669.100	-12.1	-12.1	-11.8	-11.8	-12.0	cal-steps.mov	3.100	75	100	-42
+CAL steps a75 u100 step 7	669.600	-10.4	-10.4	-10.2	-10.2	-10.3	cal-steps.mov	3.600	75	100	-39
+CAL steps a75 u100 step 8	670.100	-9.4	-9.4	-9.1	-9.1	-9.3	cal-steps.mov	4.100	75	100	-36
+CAL steps a75 u100 step 9	670.600	-8.6	-8.6	-8.4	-8.4	-8.5	cal-steps.mov	4.600	75	100	-33
+CAL steps a75 u100 step 10	671.100	-8.1	-8.1	-7.9	-7.9	-8.0	cal-steps.mov	5.100	75	100	-30
+CAL steps a75 u100 step 11	671.600	-7.7	-7.7	-7.6	-7.6	-7.6	cal-steps.mov	5.600	75	100	-27
+CAL steps a75 u100 step 12	672.100	-7.4	-7.4	-7.2	-7.2	-7.3	cal-steps.mov	6.100	75	100	-24
+CAL steps a75 u100 step 13	672.600	-7.2	-7.2	-7.0	-7.0	-7.0	cal-steps.mov	6.600	75	100	-21
+CAL steps a75 u100 step 14	673.100	-7.0	-7.0	-6.8	-6.8	-6.8	cal-steps.mov	7.100	75	100	-18
+CAL steps a75 u100 step 15	673.600	-6.8	-6.8	-6.6	-6.6	-6.7	cal-steps.mov	7.600	75	100	-15
+CAL steps a75 u100 step 16	674.100	-6.6	-6.7	-6.5	-6.5	-6.5	cal-steps.mov	8.100	75	100	-12
+CAL steps a75 u100 step 17	674.600	-6.5	-6.5	-6.3	-6.4	-6.4	cal-steps.mov	8.600	75	100	-9
+CAL steps a75 u100 step 18	675.100	-6.4	-6.4	-6.2	-6.2	-6.3	cal-steps.mov	9.100	75	100	-6
+CAL steps a75 u100 step 19	675.600	-6.3	-6.3	-6.1	-6.1	-6.1	cal-steps.mov	9.600	75	100	-3
+CAL steps a75 u100 step 20	676.100	-6.2	-6.2	-6.0	-6.0	-6.0	cal-steps.mov	10.100	75	100	0
+CAL steps a100 u100 step 0	676.600	-17.8	-17.8	-17.6	-17.6	-17.7	cal-steps.mov	0.100	100	100	-60
+CAL steps a100 u100 step 1	677.100	-14.9	-14.9	-14.7	-14.7	-14.8	cal-steps.mov	0.600	100	100	-57
+CAL steps a100 u100 step 2	677.600	-12.2	-12.2	-11.9	-12.0	-12.1	cal-steps.mov	1.100	100	100	-54
+CAL steps a100 u100 step 3	678.100	-10.6	-10.7	-10.5	-10.5	-10.6	cal-steps.mov	1.600	100	100	-51
+CAL steps a100 u100 step 4	678.600	-9.7	-9.7	-9.5	-9.5	-9.6	cal-steps.mov	2.100	100	100	-48
+CAL steps a100 u100 step 5	679.100	-8.9	-8.9	-8.7	-8.7	-8.8	cal-steps.mov	2.600	100	100	-45
+CAL steps a100 u100 step 6	679.600	-8.5	-8.5	-8.2	-8.2	-8.4	cal-steps.mov	3.100	100	100	-42
+CAL steps a100 u100 step 7	680.100	-8.0	-8.1	-7.8	-7.8	-7.9	cal-steps.mov	3.600	100	100	-39
+CAL steps a100 u100 step 8	680.600	-7.8	-7.8	-7.6	-7.6	-7.7	cal-steps.mov	4.100	100	100	-36
+CAL steps a100 u100 step 9	681.100	-7.6	-7.6	-7.3	-7.3	-7.5	cal-steps.mov	4.600	100	100	-33
+CAL steps a100 u100 step 10	681.600	-7.4	-7.4	-7.1	-7.1	-7.3	cal-steps.mov	5.100	100	100	-30
+CAL steps a100 u100 step 11	682.100	-7.2	-7.2	-7.1	-7.1	-7.1	cal-steps.mov	5.600	100	100	-27
+CAL steps a100 u100 step 12	682.600	-7.1	-7.1	-6.8	-6.9	-7.0	cal-steps.mov	6.100	100	100	-24
+CAL steps a100 u100 step 13	683.100	-6.9	-6.9	-6.8	-6.8	-6.8	cal-steps.mov	6.600	100	100	-21
+CAL steps a100 u100 step 14	683.600	-6.8	-6.8	-6.6	-6.6	-6.7	cal-steps.mov	7.100	100	100	-18
+CAL steps a100 u100 step 15	684.100	-6.7	-6.7	-6.5	-6.5	-6.6	cal-steps.mov	7.600	100	100	-15
+CAL steps a100 u100 step 16	684.600	-6.6	-6.6	-6.4	-6.4	-6.5	cal-steps.mov	8.100	100	100	-12
+CAL steps a100 u100 step 17	685.100	-6.5	-6.5	-6.3	-6.3	-6.3	cal-steps.mov	8.600	100	100	-9
+CAL steps a100 u100 step 18	685.600	-6.4	-6.4	-6.2	-6.2	-6.2	cal-steps.mov	9.100	100	100	-6
+CAL steps a100 u100 step 19	686.100	-6.3	-6.3	-6.1	-6.1	-6.1	cal-steps.mov	9.600	100	100	-3
+CAL steps a100 u100 step 20	686.600	-6.2	-6.2	-6.0	-6.0	-6.0	cal-steps.mov	10.100	100	100	0
+CAL steps a50 u0 step 0	687.100	-66.2	-66.2	-66.2	-66.2	-66.2	cal-steps.mov	0.100	50	0	-60
+CAL steps a50 u0 step 1	687.600	-63.1	-63.1	-63.1	-63.1	-63.1	cal-steps.mov	0.600	50	0	-57
+CAL steps a50 u0 step 2	688.100	-60.2	-60.2	-59.9	-59.9	-59.9	cal-steps.mov	1.100	50	0	-54
+CAL steps a50 u0 step 3	688.600	-57.2	-57.2	-57.1	-57.1	-57.1	cal-steps.mov	1.600	50	0	-51
+CAL steps a50 u0 step 4	689.100	-54.2	-54.2	-54.1	-54.1	-54.1	cal-steps.mov	2.100	50	0	-48
+CAL steps a50 u0 step 5	689.600	-51.2	-51.2	-51.0	-51.0	-51.0	cal-steps.mov	2.600	50	0	-45
+CAL steps a50 u0 step 6	690.100	-48.2	-48.2	-48.0	-48.0	-48.0	cal-steps.mov	3.100	50	0	-42
+CAL steps a50 u0 step 7	690.600	-45.2	-45.2	-45.0	-45.0	-45.1	cal-steps.mov	3.600	50	0	-39
+CAL steps a50 u0 step 8	691.100	-42.2	-42.2	-42.0	-42.0	-42.0	cal-steps.mov	4.100	50	0	-36
+CAL steps a50 u0 step 9	691.600	-39.2	-39.2	-39.0	-39.0	-39.0	cal-steps.mov	4.600	50	0	-33
+CAL steps a50 u0 step 10	692.100	-36.2	-36.2	-36.0	-36.0	-36.0	cal-steps.mov	5.100	50	0	-30
+CAL steps a50 u0 step 11	692.600	-33.2	-33.2	-33.0	-33.0	-33.0	cal-steps.mov	5.600	50	0	-27
+CAL steps a50 u0 step 12	693.100	-30.2	-30.2	-30.0	-30.0	-30.0	cal-steps.mov	6.100	50	0	-24
+CAL steps a50 u0 step 13	693.600	-27.2	-27.2	-27.0	-27.0	-27.0	cal-steps.mov	6.600	50	0	-21
+CAL steps a50 u0 step 14	694.100	-24.2	-24.2	-24.0	-24.0	-24.0	cal-steps.mov	7.100	50	0	-18
+CAL steps a50 u0 step 15	694.600	-21.2	-21.2	-21.0	-21.0	-21.0	cal-steps.mov	7.600	50	0	-15
+CAL steps a50 u0 step 16	695.100	-18.2	-18.2	-18.0	-18.0	-18.0	cal-steps.mov	8.100	50	0	-12
+CAL steps a50 u0 step 17	695.600	-15.2	-15.2	-15.0	-15.0	-15.0	cal-steps.mov	8.600	50	0	-9
+CAL steps a50 u0 step 18	696.100	-12.2	-12.2	-12.0	-12.0	-12.0	cal-steps.mov	9.100	50	0	-6
+CAL steps a50 u0 step 19	696.600	-9.3	-9.3	-9.1	-9.1	-9.1	cal-steps.mov	9.600	50	0	-3
+CAL steps a50 u0 step 20	697.100	-7.4	-7.4	-7.3	-7.3	-7.3	cal-steps.mov	10.100	50	0	0
+CAL steps a50 u50 step 0	697.600	-42.6	-42.6	-42.4	-42.4	-42.5	cal-steps.mov	0.100	50	50	-60
+CAL steps a50 u50 step 1	698.100	-39.5	-39.5	-39.4	-39.4	-39.4	cal-steps.mov	0.600	50	50	-57
+CAL steps a50 u50 step 2	698.600	-36.5	-36.5	-36.4	-36.4	-36.4	cal-steps.mov	1.100	50	50	-54
+CAL steps a50 u50 step 3	699.100	-33.5	-33.6	-33.4	-33.4	-33.4	cal-steps.mov	1.600	50	50	-51
+CAL steps a50 u50 step 4	699.600	-30.5	-30.5	-30.4	-30.4	-30.4	cal-steps.mov	2.100	50	50	-48
+CAL steps a50 u50 step 5	700.100	-27.5	-27.5	-27.3	-27.4	-27.4	cal-steps.mov	2.600	50	50	-45
+CAL steps a50 u50 step 6	700.600	-24.5	-24.5	-24.3	-24.4	-24.4	cal-steps.mov	3.100	50	50	-42
+CAL steps a50 u50 step 7	701.100	-21.5	-21.5	-21.4	-21.4	-21.4	cal-steps.mov	3.600	50	50	-39
+CAL steps a50 u50 step 8	701.600	-18.5	-18.5	-18.3	-18.4	-18.4	cal-steps.mov	4.100	50	50	-36
+CAL steps a50 u50 step 9	702.100	-15.5	-15.5	-15.3	-15.4	-15.4	cal-steps.mov	4.600	50	50	-33
+CAL steps a50 u50 step 10	702.600	-12.8	-12.8	-12.6	-12.6	-12.6	cal-steps.mov	5.100	50	50	-30
+CAL steps a50 u50 step 11	703.100	-11.0	-11.0	-10.8	-10.8	-10.8	cal-steps.mov	5.600	50	50	-27
+CAL steps a50 u50 step 12	703.600	-9.8	-9.8	-9.6	-9.6	-9.7	cal-steps.mov	6.100	50	50	-24
+CAL steps a50 u50 step 13	704.100	-8.9	-8.9	-8.8	-8.8	-8.8	cal-steps.mov	6.600	50	50	-21
+CAL steps a50 u50 step 14	704.600	-8.3	-8.3	-8.1	-8.1	-8.2	cal-steps.mov	7.100	50	50	-18
+CAL steps a50 u50 step 15	705.100	-7.8	-7.8	-7.6	-7.6	-7.6	cal-steps.mov	7.600	50	50	-15
+CAL steps a50 u50 step 16	705.600	-7.4	-7.4	-7.2	-7.2	-7.2	cal-steps.mov	8.100	50	50	-12
+CAL steps a50 u50 step 17	706.100	-7.0	-7.0	-6.8	-6.8	-6.9	cal-steps.mov	8.600	50	50	-9
+CAL steps a50 u50 step 18	706.600	-6.7	-6.7	-6.5	-6.5	-6.6	cal-steps.mov	9.100	50	50	-6
+CAL steps a50 u50 step 19	707.100	-6.4	-6.4	-6.2	-6.3	-6.3	cal-steps.mov	9.600	50	50	-3
+CAL steps a50 u50 step 20	707.600	-6.2	-6.2	-6.0	-6.0	-6.0	cal-steps.mov	10.100	50	50	0
+CAL steps a0 u0 step 0	708.100	-66.2	-66.2	-66.2	-66.2	-66.2	cal-steps.mov	0.100	0	0	-60
+CAL steps a0 u0 step 1	708.600	-63.1	-63.1	-63.1	-63.1	-63.1	cal-steps.mov	0.600	0	0	-57
+CAL steps a0 u0 step 2	709.100	-60.2	-60.2	-59.9	-59.9	-59.9	cal-steps.mov	1.100	0	0	-54
+CAL steps a0 u0 step 3	709.600	-57.2	-57.2	-57.1	-57.1	-57.1	cal-steps.mov	1.600	0	0	-51
+CAL steps a0 u0 step 4	710.100	-54.2	-54.2	-54.1	-54.1	-54.1	cal-steps.mov	2.100	0	0	-48
+CAL steps a0 u0 step 5	710.600	-51.2	-51.2	-51.0	-51.0	-51.0	cal-steps.mov	2.600	0	0	-45
+CAL steps a0 u0 step 6	711.100	-48.2	-48.2	-48.0	-48.0	-48.0	cal-steps.mov	3.100	0	0	-42
+CAL steps a0 u0 step 7	711.600	-45.2	-45.2	-45.0	-45.0	-45.1	cal-steps.mov	3.600	0	0	-39
+CAL steps a0 u0 step 8	712.100	-42.2	-42.2	-42.0	-42.0	-42.0	cal-steps.mov	4.100	0	0	-36
+CAL steps a0 u0 step 9	712.600	-39.2	-39.2	-39.0	-39.0	-39.0	cal-steps.mov	4.600	0	0	-33
+CAL steps a0 u0 step 10	713.100	-36.2	-36.2	-36.0	-36.0	-36.0	cal-steps.mov	5.100	0	0	-30
+CAL steps a0 u0 step 11	713.600	-33.2	-33.2	-33.0	-33.0	-33.0	cal-steps.mov	5.600	0	0	-27
+CAL steps a0 u0 step 12	714.100	-30.2	-30.2	-30.0	-30.0	-30.0	cal-steps.mov	6.100	0	0	-24
+CAL steps a0 u0 step 13	714.600	-27.2	-27.2	-27.0	-27.0	-27.0	cal-steps.mov	6.600	0	0	-21
+CAL steps a0 u0 step 14	715.100	-24.2	-24.2	-24.0	-24.0	-24.0	cal-steps.mov	7.100	0	0	-18
+CAL steps a0 u0 step 15	715.600	-21.2	-21.2	-21.0	-21.0	-21.0	cal-steps.mov	7.600	0	0	-15
+CAL steps a0 u0 step 16	716.100	-18.2	-18.2	-18.0	-18.0	-18.0	cal-steps.mov	8.100	0	0	-12
+CAL steps a0 u0 step 17	716.600	-15.2	-15.2	-15.0	-15.0	-15.0	cal-steps.mov	8.600	0	0	-9
+CAL steps a0 u0 step 18	717.100	-12.2	-12.2	-12.0	-12.0	-12.0	cal-steps.mov	9.100	0	0	-6
+CAL steps a0 u0 step 19	717.600	-9.3	-9.3	-9.1	-9.1	-9.1	cal-steps.mov	9.600	0	0	-3
+CAL steps a0 u0 step 20	718.100	-7.4	-7.4	-7.3	-7.3	-7.3	cal-steps.mov	10.100	0	0	0

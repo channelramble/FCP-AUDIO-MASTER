@@ -43,6 +43,10 @@ struct MixClip {
     /// Amount of an existing Gain effect, in decibels.
     var gain: Double?
     var loudness = false
+    /// The Loudness enhancement's Amount, 0 to 100, whether it is ticked or not. Nil when the clip never had Loudness.
+    var loudnessAmount: Double?
+    /// The Loudness enhancement's Uniformity, 0 to 100.
+    var loudnessUniformity: Double?
     var voiceIsolation = false
     var retimed = false
     /// A sound file with no picture: music, or a sound effect.
@@ -136,6 +140,26 @@ extension MixTimeline {
     /// Modify › Enhance Audio puts Loudness, Noise Removal and Hum Removal on a clip and leaves them there, ticked or
     /// not. Unticked, the flags of the effect's outermost parameter carry the bit 0x8000. Going by the effect's presence
     /// alone, such a clip was reported as "Loudness off" on every run, and each run counted it as a change.
+    /// The Amount and Uniformity of a Loudness enhancement, from its settings.
+    ///
+    /// Loudness is a compressor. Its Threshold parameter holds 100 minus the Amount, which is a threshold of minus half
+    /// the Amount in dB. Its Ratio parameter holds 0 for a Uniformity of 0, 68.5 for 50 and 85 for 100
+    /// (measured on Final Cut Pro 13.0 by importing clips with known settings).
+    static func loudnessSettings(_ settings: Data?) -> (amount: Double, uniformity: Double)? {
+        guard let settings, let xml = String(data: settings, encoding: .utf8) else { return nil }
+        func value(_ name: String) -> Double? {
+            guard let parameter = xml.range(of: "<parameter name=\"\(name)\""),
+                  let curve = xml.range(of: "<curve ", range: parameter.upperBound..<xml.endIndex),
+                  let key = xml.range(of: " value=\"", range: curve.upperBound..<xml.endIndex),
+                  let end = xml.range(of: "\"", range: key.upperBound..<xml.endIndex) else { return nil }
+            return Double(xml[key.upperBound..<end.lowerBound])
+        }
+        guard let threshold = value("Threshold [dB]"), let ratio = value("Ratio") else { return nil }
+        // Between the three measured points the ratio is taken to move in straight lines.
+        let uniformity = ratio <= 68.5 ? ratio / 68.5 * 50 : 50 + (ratio - 68.5) / (85 - 68.5) * 50
+        return (max(0, min(100, 100 - threshold)), max(0, min(100, uniformity)))
+    }
+
     static func switchedOff(_ settings: Data?) -> Bool {
         guard let settings, let xml = String(data: settings, encoding: .utf8),
               let parameter = xml.range(of: "<parameter name="),
@@ -367,12 +391,18 @@ private struct Reader {
             default: break
             }
         }
+        clip.loudnessAmount = loudnessFound?.amount
+        clip.loudnessUniformity = loudnessFound?.uniformity
         clips.append(clip)
     }
 
+    /// The Loudness settings of the clip last looked at by `enhancements`.
+    private var loudnessFound: (amount: Double, uniformity: Double)?
+
     /// Names of the audio enhancements switched on for a clip. Final Cut stores Loudness as a compressor.
-    private func enhancements(of clip: Int) -> Set<String> {
+    private mutating func enhancements(of clip: Int) -> Set<String> {
         var names = Set<String>()
+        loudnessFound = nil
         var seen = Set<Int>()
         var queue: [(Int, Int)] = [(clip, 0)]
         let skipped: Set<String> = ["$class", "media", "persistedAnchoredObject", "metadata", "videoEffects", "savedAnalyzingAudioEffects", "effects"]
@@ -381,6 +411,9 @@ private struct Reader {
             let item = archive.fields(index)
             for effect in archive.members(item["intrinsicEffects"]?.uid) {
                 if let name = archive.string(effect, "displayName"), !MixTimeline.switchedOff(archive.field(effect, "channelData")?.data) { names.insert(name) }
+                if archive.string(effect, "displayName") == "Compressor", let settings = MixTimeline.loudnessSettings(archive.field(effect, "channelData")?.data) {
+                    loudnessFound = settings
+                }
             }
             for (key, value) in item where !skipped.contains(key) {
                 // Items attached to the clip itself are separate clips and titles.
