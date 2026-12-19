@@ -74,6 +74,8 @@ final class CaptionService: NSObject, NSApplicationDelegate {
     private var asking = false
     /// The levels for a voices balance started from the command line.
     private var levels = BalanceLevels()
+    /// The Voice Isolation Amount for an echo run started from the command line. Nil asks on screen.
+    private var echoAmount: Int?
     /// How long the helper stays running with nothing to do, once it has served a command.
     private static let linger: TimeInterval = 900
 
@@ -108,6 +110,10 @@ final class CaptionService: NSObject, NSApplicationDelegate {
                 arguments.removeSubrange(index...(index + 1))
             }
         }
+        if let index = arguments.firstIndex(of: "--echo-amount"), index + 1 < arguments.count, let value = EchoDialog.parse(arguments[index + 1]) {
+            echoAmount = value
+            arguments.removeSubrange(index...(index + 1))
+        }
         if let index = arguments.firstIndex(of: "--again") {
             again = true
             arguments.remove(at: index)
@@ -127,6 +133,13 @@ final class CaptionService: NSObject, NSApplicationDelegate {
             startBalance(undo: false, rehearsal: URL(fileURLWithPath: arguments[1], isDirectory: true), scope: .music)
         case "--undo-balance":
             startBalance(undo: true, rehearsal: nil)
+        case "--reduce-echo":
+            startEcho(rehearsal: nil)
+        case "--echo-plan" where arguments.count > 1:
+            startEcho(rehearsal: URL(fileURLWithPath: arguments[1], isDirectory: true))
+        case "--ask-echo" where arguments.count > 1:
+            report(EchoDialog.picture(to: URL(fileURLWithPath: arguments[1])) ? "Saved a picture of the screen." : "Could not draw the screen.", final: true)
+            quit(after: 0.1)
         case "--ask":
             // Shows the screen a voices balance starts with and says what was chosen. For checking the screen itself.
             if arguments.count > 1 {
@@ -197,6 +210,12 @@ final class CaptionService: NSObject, NSApplicationDelegate {
         }
         guard !asking else { return }
         running = userData
+        // Echo has its own run. It asks for its Amount once it has measured the room.
+        if userData == "echo" {
+            echoAmount = nil
+            startEcho(rehearsal: nil)
+            return
+        }
         // Voices and music have a command each, so that balancing one never moves the other.
         guard userData != "undo", userData != "music" else {
             startBalance(undo: userData == "undo", rehearsal: nil, scope: userData == "music" ? .music : .voices)
@@ -242,6 +261,29 @@ final class CaptionService: NSObject, NSApplicationDelegate {
             }
             // No sound at the end: the message on screen says it. The user asked for the sound to go (2026-12-04).
             job = nil
+            quit(after: fromService ? Self.linger : 6)
+        }
+    }
+
+    /// Takes the room's echo off the open project's dialogue with Voice Isolation.
+    private func startEcho(rehearsal: URL?) {
+        guard job == nil else { return }
+        exit?.invalidate()
+        job = Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                var echo = EchoReduction()
+                echo.status = { [weak self] in self?.report($0, final: false) }
+                echo.rehearsal = rehearsal
+                echo.onlyProject = onlyProject
+                echo.amount = echoAmount
+                report("Reducing echo…", final: false)
+                report(try await echo.run(), final: true)
+            } catch {
+                report(error is CancellationError ? "Stopped. Changes made so far are kept. Services › Undo Audio Balance puts them back." : error.localizedDescription, final: true)
+            }
+            job = nil
+            running = nil
             quit(after: fromService ? Self.linger : 6)
         }
     }

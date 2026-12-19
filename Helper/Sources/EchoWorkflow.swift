@@ -1,0 +1,385 @@
+import AppKit
+
+/// What listening to a project's dialogue recordings found.
+struct EchoFinding {
+    /// The middle fall a tenth of a second after a phrase, in dB. Nil when too few phrase endings were found to say.
+    var fall: Double?
+    /// Phrase endings the figure rests on.
+    var endings = 0
+    /// The Voice Isolation Amount that would bring the fall to a dry recording's. Zero when none is needed.
+    var suggested = 0
+    /// Clips of dialogue the Amount would go on.
+    var clips = 0
+    /// Recordings that measure dry on their own and are left alone.
+    var dry = [String]()
+
+    /// What the recordings were judged to be.
+    var verdict = EchoPlanner.Verdict.unknown
+
+    /// One line for the screen.
+    var summary: String {
+        guard let fall else { return "Too few pauses in the dialogue to measure the room. Pick an Amount by ear: 50 is mild, 75 strong." }
+        let measured = String(format: "A tenth of a second after a phrase the sound is %.0f dB down. A dry room is %.0f down.", -fall, -EchoPlanner.dry)
+        switch verdict {
+        case .background: return String(format: "After a phrase the sound stays %.0f dB down. That is steady background sound, not echo, and Voice Isolation would take the background away with it. Type an Amount only if you want that.", -fall)
+        case .dry: return measured + " These recordings do not sound echoey."
+        default: return measured
+        }
+    }
+}
+
+/// Takes the room's echo off the dialogue of the open project, with Final Cut's Voice Isolation on every clip of dialogue.
+///
+/// The user moved (2026-12-19): "it sounds echoy compared to my older setup". Voice Isolation is Apple's Sound
+/// Isolation audio unit, a mix of the treated and the untreated sound. How much a recording needs is measured from
+/// the way its sound dies away after a phrase (`EchoMeter`), over all the dialogue recordings of the project together.
+@MainActor
+struct EchoReduction {
+    var status: (String) -> Void = { _ in }
+    /// When set, only measures and plans, writes its report here and changes nothing.
+    var rehearsal: URL?
+    var onlyProject: String?
+    var language = UserDefaults.standard.string(forKey: "language") ?? "en-US"
+    /// The Amount to use without asking. Nil asks, with the measured suggestion filled in.
+    var amount: Int?
+    /// Shows the screen that asks for the Amount. Nil from it means the user cancelled.
+    var ask: @MainActor (EchoFinding) async -> Int? = { EchoDialog.ask($0) }
+
+    /// One clip's part in the plan.
+    struct Line {
+        var clip: MixClip
+        /// Why the clip is left alone. Empty when it gets the Amount.
+        var note = ""
+        var change = false
+    }
+
+    func run() async throws -> String {
+        var balance = AudioBalance()
+        balance.status = { status($0.replacingOccurrences(of: "Balancing audio", with: "Reducing echo")) }
+        balance.onlyProject = onlyProject
+        balance.language = language
+        let fcp = try balance.openProject()
+        let saved = ClipboardSnapshot()
+        defer { saved.restore() }
+        let editor = fcp.process.processIdentifier
+        let selection = fcp.selected
+
+        status("Reducing echo: reading “\(fcp.projectName)”…")
+        let focused = rehearsal == nil ? nil : fcp.application.element("AXFocusedUIElement")
+        let copied = try await MixDriver.copyTimeline(fcp)
+        if let focused { _ = focused.set("AXFocused", kCFBooleanTrue) }
+        var timeline = try MixTimeline(clipboard: copied)
+        guard !timeline.clips.isEmpty else { throw CaptionError("This timeline has no clips with sound.") }
+        let measured = try await balance.measure(timeline, editor: editor)
+        try await balance.findNarration(in: &timeline, levels: measured.levels, editor: editor)
+        let frameSeconds = timeline.frameSeconds
+        let dialogue = timeline.clips.filter { LoudnessPlanner.isDialogue($0, levels: measured.levels[$0.id], seconds: Double($0.frames) * frameSeconds) }
+        guard !dialogue.isEmpty else { throw CaptionError("This timeline has no dialogue to work on.") }
+
+        // Each recording is listened to once, whole: the pauses that show the room are mostly cut out of the timeline.
+        var urls = [String: URL]()
+        for clip in dialogue {
+            let key = clip.mediaKey ?? clip.id
+            if urls[key] == nil, let url = clip.media?.url(editor: editor) { urls[key] = url }
+        }
+        var readings = [String: EchoReading]()
+        var heard = 0
+        try await withThrowingTaskGroup(of: (String, EchoReading).self) { group in
+            var waiting = Array(urls)
+            func add() {
+                let (key, url) = waiting.removeLast()
+                group.addTask {
+                    try Task.checkCancellation()
+                    return (key, await EchoMeter.reading(of: url))
+                }
+            }
+            for _ in 0..<min(4, waiting.count) { add() }
+            for try await (key, reading) in group {
+                readings[key] = reading
+                heard += 1
+                if heard % 5 == 0 { status("Reducing echo: listening to the room, \(heard) of \(urls.count) recordings…") }
+                if !waiting.isEmpty { add() }
+            }
+        }
+
+        // Which clips are talk. A recording that is mostly speech is. One with little or none may be a product shot
+        // with its own sounds, which Voice Isolation would take away: there the words decide.
+        var lines = [Line]()
+        var listened = 0
+        for clip in dialogue {
+            var line = Line(clip: clip)
+            let reading = readings[clip.mediaKey ?? clip.id] ?? EchoReading()
+            if !clip.narration, !EchoPlanner.isTalk(reading) {
+                try Task.checkCancellation()
+                listened += 1
+                if listened % 5 == 1 { status("Reducing echo: listening for words…") }
+                let seconds = min(Double(clip.frames) * frameSeconds, 30), from = clip.sourceStart
+                var spoken = false
+                if let url = urls[clip.mediaKey ?? clip.id], let words = try? await Transcriber.words(in: url, from: from, to: from + seconds, language: language) {
+                    let inside = CaptionBuilder.words(words, from: from, to: from + seconds)
+                    let confidence = inside.isEmpty ? 0 : inside.map(\.confidence).reduce(0, +) / Double(inside.count)
+                    spoken = MixPlanner.isNarration(words: inside.count, confidence: confidence, seconds: seconds)
+                }
+                if !spoken { line.note = "no speech heard, left alone" }
+            }
+            lines.append(line)
+        }
+        // A recording that measures dry on its own is left alone: another room, or another microphone.
+        var dry = Set<String>()
+        for (key, reading) in readings where reading.endings.count >= EchoPlanner.fewest * 2 && EchoPlanner.verdict(reading) == .dry { dry.insert(key) }
+        var pooled = EchoReading()
+        let talking = Set(lines.filter { $0.note.isEmpty }.map { $0.clip.mediaKey ?? $0.clip.id })
+        for key in talking where !dry.contains(key) { pooled = pooled + (readings[key] ?? EchoReading()) }
+        var everything = EchoReading()
+        for key in talking { everything = everything + (readings[key] ?? EchoReading()) }
+        // With every recording dry there is nothing to pool, and the figure shown is that of them all.
+        let basis = pooled.endings.isEmpty ? everything : pooled
+        if !pooled.endings.isEmpty {
+            for index in lines.indices where lines[index].note.isEmpty && dry.contains(lines[index].clip.mediaKey ?? lines[index].clip.id) {
+                lines[index].note = "this recording is dry already, left alone"
+            }
+        }
+
+        // Voice Isolation the editor set by hand is theirs. What this command set earlier is its own to change.
+        let earlier = MixUndoRecord.load(project: fcp.projectName)
+        let ours = Set((earlier?.entries ?? []).filter { $0.isolated == true }.map(\.id))
+        for index in lines.indices where lines[index].note.isEmpty {
+            let clip = lines[index].clip
+            if clip.voiceIsolation, !ours.contains(clip.id) { lines[index].note = String(format: "Voice Isolation already on at %.0f, left as set", clip.isolationAmount ?? 0) }
+        }
+
+        var finding = EchoFinding(fall: basis.fall, endings: basis.endings.count)
+        finding.verdict = EchoPlanner.verdict(basis)
+        if case .echo(let amount) = finding.verdict { finding.suggested = amount }
+        finding.clips = lines.filter { $0.note.isEmpty }.count
+        finding.dry = lines.filter { $0.note.hasPrefix("this recording is dry") }.map(\.clip.name)
+
+        let chosen: Int
+        if let amount { chosen = amount }
+        else if rehearsal != nil { chosen = finding.suggested }
+        else {
+            status("Reducing echo: choose the Amount…")
+            guard let answer = await ask(finding) else { return "Cancelled. Nothing was changed." }
+            chosen = answer
+        }
+        let wanted = max(0, min(100, chosen))
+        // Amount 0 takes Voice Isolation off again, on the clips this command put it on.
+        for index in lines.indices where lines[index].note.isEmpty {
+            let clip = lines[index].clip
+            if wanted == 0 { lines[index].change = clip.voiceIsolation && ours.contains(clip.id) }
+            else { lines[index].change = !clip.voiceIsolation || abs((clip.isolationAmount ?? -9) - Double(wanted)) > 2 }
+        }
+        let changes = lines.filter(\.change)
+
+        func report(_ notes: [String], failed: Set<String>, origin: Int, dropFrame: Bool) -> String {
+            EchoReport.text(project: fcp.projectName, finding: finding, amount: wanted, lines: lines, failed: failed, notes: notes, offline: measured.offline,
+                            rate: timeline.rate, origin: origin, dropFrame: dropFrame)
+        }
+        if let rehearsal {
+            let viewer = try? MixDriver(fcp: fcp, rate: timeline.rate, totalFrames: timeline.totalFrames)
+            viewer?.known = timeline.clips.map { balance.target($0, 0) }
+            viewer?.peekOrigin(with: timeline.clips.map { balance.target($0, 0) })
+            try FileManager.default.createDirectory(at: rehearsal, withIntermediateDirectories: true)
+            try report(["Rehearsal only. Nothing in the project was changed."], failed: [], origin: viewer?.origin ?? 0, dropFrame: viewer?.dropFrame ?? false)
+                .write(to: rehearsal.appendingPathComponent("echo-plan.txt"), atomically: true, encoding: .utf8)
+            try copied.write(to: rehearsal.appendingPathComponent("timeline.archive"))
+            return "Rehearsed: \(changes.count) of \(MixReport.count(lines.count, "dialogue clip")) would get Voice Isolation \(wanted)"
+        }
+        guard !changes.isEmpty else {
+            return wanted == 0 ? "No clip has Voice Isolation from this command. Nothing changed." : "Every dialogue clip already has Voice Isolation \(wanted). Nothing changed."
+        }
+
+        var notes = [String]()
+        let driver = try MixDriver(fcp: fcp, rate: timeline.rate, totalFrames: timeline.totalFrames)
+        driver.progress = status
+        driver.known = timeline.clips.map { balance.target($0, 0) }
+        var undo = MixUndoRecord(project: fcp.projectName, date: Date(), entries: earlier?.entries ?? [])
+        var left = changes.map(\.clip)
+        do {
+            // Listening took a while. Make sure the editor is still on this project before anything is changed.
+            try driver.checkProject()
+            if UserDefaults.standard.object(forKey: "balanceSnapshot") == nil || UserDefaults.standard.bool(forKey: "balanceSnapshot") {
+                await driver.closeInspector()
+                _ = fcp.area.set("AXFocused", kCFBooleanTrue)
+                if (try? await fcp.choose(["Edit", "Snapshot Project"])) != nil {
+                    notes.append("A snapshot of the project as it was is in the same event.")
+                    try await Task.sleep(nanoseconds: 1_500_000_000)
+                }
+            }
+            // How each clip was goes on record before it is touched, so Undo Audio Balance can put it back.
+            for clip in left {
+                if !undo.entries.contains(where: { $0.id == clip.id }) {
+                    undo.entries.append(MixUndoEntry(id: clip.id, name: clip.name, volume: clip.volume, gain: clip.gain, loudness: clip.loudness,
+                                                     amount: clip.loudnessAmount, uniformity: clip.loudnessUniformity))
+                }
+                guard let index = undo.entries.firstIndex(where: { $0.id == clip.id }), undo.entries[index].isolated != true else { continue }
+                undo.entries[index].isolation = clip.voiceIsolation
+                undo.entries[index].isolationAmount = clip.isolationAmount
+                undo.entries[index].isolated = true
+            }
+            guard undo.save() else { throw CaptionError("Could not save the undo record, so nothing was changed.") }
+
+            for round in 0..<3 where !left.isEmpty {
+                try await driver.zoom(toPointsPerFrame: round == 0 ? 0.5 : round == 1 ? 2 : 4)
+                if round == 0 { try await driver.calibrate(with: left.map { balance.target($0, 0) }) }
+                let current = Dictionary(timeline.clips.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+                _ = try await driver.setIsolation(left.sorted { $0.start < $1.start }.map { clip in
+                    MixDriver.IsolationTarget(clip: balance.target(clip, 0), on: wanted > 0, amount: wanted > 0 ? Double(wanted) : nil, shows: current[clip.id]?.isolationAmount)
+                })
+                status("Reducing echo: checking…")
+                timeline = try MixTimeline(clipboard: try await driver.snapshot())
+                let now = Dictionary(timeline.clips.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+                left = left.filter { clip in
+                    guard let after = now[clip.id] else { return true }
+                    if wanted == 0 { return after.voiceIsolation }
+                    return !after.voiceIsolation || abs((after.isolationAmount ?? -9) - Double(wanted)) > 1
+                }
+            }
+            if !left.isEmpty {
+                notes.append("Voice Isolation could not be set on \(MixReport.count(left.count, "clip")): " + left.prefix(6).map(\.name).joined(separator: ", ") + ". Run the command again to try \(left.count == 1 ? "it" : "them").")
+            }
+        } catch {
+            await driver.restoreView(selecting: selection)
+            throw error
+        }
+        let failed = Set(left.map(\.id))
+        let text = report(notes, failed: failed, origin: driver.origin ?? 0, dropFrame: driver.dropFrame)
+        let folder = FileManager.default.urls(for: .moviesDirectory, in: .userDomainMask)[0].appendingPathComponent("Audio Balance Reports", isDirectory: true)
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let stamp = DateFormatter()
+        stamp.dateFormat = "yyyy-MM-dd HHmm"
+        let file = folder.appendingPathComponent("\(fcp.projectName.replacingOccurrences(of: "/", with: "-")) \(stamp.string(from: Date())) echo.txt")
+        try? text.write(to: file, atomically: true, encoding: .utf8)
+        if UserDefaults.standard.object(forKey: "openReport") == nil || UserDefaults.standard.bool(forKey: "openReport") {
+            let open = NSWorkspace.OpenConfiguration()
+            open.activates = false
+            NSWorkspace.shared.open(file, configuration: open, completionHandler: nil)
+        }
+        await driver.restoreView(selecting: selection)
+        let done = changes.count - left.count
+        if wanted == 0 { return "Took Voice Isolation off \(MixReport.count(done, "clip"))." }
+        return "Reduced echo on \(MixReport.count(done, "clip")) with Voice Isolation \(wanted). Report is in Movies › Audio Balance Reports"
+    }
+}
+
+extension EchoPlanner {
+    /// Whether a recording is mostly someone talking, going by its levels alone: speech for a quarter of its length
+    /// and three seconds or more. A product shot with a few noises in it is not, and then the words decide.
+    static func isTalk(_ reading: EchoReading) -> Bool {
+        reading.speech >= 3 && reading.seconds > 0 && reading.speech / reading.seconds >= 0.25
+    }
+}
+
+/// The report of an echo run.
+enum EchoReport {
+    static func text(project: String, finding: EchoFinding, amount: Int, lines: [EchoReduction.Line], failed: Set<String>, notes: [String], offline: [String],
+                     rate: Int, origin: Int, dropFrame: Bool) -> String {
+        var out = ["REDUCE PROJECT ECHO: \(project)", ""]
+        out += notes
+        if !notes.isEmpty { out.append("") }
+        if let fall = finding.fall {
+            out.append(String(format: "The room: a tenth of a second after a phrase ends, the sound is %.0f dB down (from %d phrase endings).", -fall, finding.endings))
+            out.append(String(format: "A recording that does not sound echoey is about %.0f dB down by then.", -EchoPlanner.dry))
+            switch finding.verdict {
+            case .echo(let suggested): out.append("That is \(Int((fall - EchoPlanner.dry).rounded())) dB short, which Voice Isolation at \(suggested) makes up.")
+            case .background: out.append("But the level does not go on falling after that: steady background sound holds it up, not a room's echo. No Amount was suggested.")
+            default: out.append("So these recordings need no Voice Isolation.")
+            }
+        } else {
+            out.append("The room could not be measured: the dialogue recordings hold too few pauses after a phrase (\(finding.endings) found).")
+        }
+        out.append("")
+        let changed = lines.filter { $0.change && !failed.contains($0.clip.id) }
+        if amount == 0 {
+            out.append("Voice Isolation taken off: \(MixReport.count(changed.count, "clip")).")
+        } else {
+            out.append("Voice Isolation \(amount): set on \(MixReport.count(changed.count, "clip")) of dialogue.")
+            let already = lines.filter { $0.note.isEmpty && !$0.change }.count
+            if already > 0 { out.append("Already there: \(MixReport.count(already, "clip")).") }
+            if let fall = finding.fall { out.append(String(format: "Expect the sound about %.0f dB down a tenth of a second after a phrase.", -EchoPlanner.expected(fall, amount: amount))) }
+            out.append("Voice Isolation is in each clip's Audio inspector, under Audio Enhancements. Lower the Amount there if a voice sounds thin or clipped.")
+        }
+        if !failed.isEmpty { out.append("NOT SET: \(MixReport.count(failed.count, "clip")). Run the command again.") }
+        var reasons = [String: [EchoReduction.Line]]()
+        for line in lines where !line.note.isEmpty { reasons[line.note, default: []].append(line) }
+        if !reasons.isEmpty {
+            out += ["", "LEFT ALONE"]
+            for (reason, group) in reasons.sorted(by: { $0.value.count > $1.value.count }) {
+                out.append("\(MixReport.count(group.count, "clip")): \(reason)")
+                for line in group.prefix(40) { out.append("  \(MixReport.timecode(frame: line.clip.start, rate: rate, origin: origin, dropFrame: dropFrame))  \(line.clip.name)") }
+                if group.count > 40 { out.append("  and \(group.count - 40) more") }
+            }
+        }
+        if !offline.isEmpty { out += ["", "Media not found for: " + offline.joined(separator: ", ")] }
+        out += ["", "Services › Undo Audio Balance puts every clip back as it was. Reduce Project Echo with Amount 0 takes only the Voice Isolation off again.", ""]
+        if !changed.isEmpty {
+            out.append("EVERY CHANGE")
+            for line in changed.sorted(by: { $0.clip.start < $1.clip.start }) {
+                let was = line.clip.voiceIsolation ? String(format: "was %.0f", line.clip.isolationAmount ?? 0) : "was off"
+                out.append("  \(MixReport.timecode(frame: line.clip.start, rate: rate, origin: origin, dropFrame: dropFrame))  \(line.clip.name): Voice Isolation \(amount == 0 ? "off" : String(amount)) (\(was))")
+            }
+        }
+        return out.joined(separator: "\n") + "\n"
+    }
+}
+
+/// The screen an echo run asks its Amount on, after it has measured the room.
+@MainActor
+enum EchoDialog {
+    /// A typed Amount: a whole number from 0 to 100.
+    static func parse(_ text: String) -> Int? {
+        let cleaned = text.replacingOccurrences(of: "%", with: "").replacingOccurrences(of: ",", with: ".").trimmingCharacters(in: .whitespaces)
+        guard let value = Double(cleaned), value.isFinite, value >= 0, value <= 100 else { return nil }
+        return Int(value.rounded())
+    }
+
+    static func ask(_ finding: EchoFinding) -> Int? {
+        let previous = NSWorkspace.shared.frontmostApplication
+        NSApp.setActivationPolicy(.accessory)
+        defer {
+            NSApp.setActivationPolicy(.prohibited)
+            _ = previous?.activate(options: [])
+        }
+        var message: String?
+        var typed = String(finding.suggested)
+        while true {
+            let (alert, field) = screen(finding, typed: typed, message: message)
+            NSApp.activate(ignoringOtherApps: true)
+            guard alert.runModal() == .alertFirstButtonReturn else { return nil }
+            typed = field.stringValue
+            if let amount = parse(typed) { return amount }
+            message = "Type the Amount as a number from 0 to 100."
+        }
+    }
+
+    private static func screen(_ finding: EchoFinding, typed: String, message: String?) -> (NSAlert, NSTextField) {
+        let alert = NSAlert()
+        alert.messageText = "Reduce Project Echo"
+        alert.informativeText = message ?? (finding.summary + "\n\nVoice Isolation goes on \(MixReport.count(finding.clips, "clip")) of dialogue. 0 takes it off again.")
+        alert.addButton(withTitle: "Reduce Echo")
+        alert.addButton(withTitle: "Cancel")
+        let field = NSTextField(string: typed)
+        field.alignment = .right
+        field.font = .monospacedDigitSystemFont(ofSize: 13, weight: .regular)
+        field.widthAnchor.constraint(equalToConstant: 64).isActive = true
+        let label = NSTextField(labelWithString: "Voice Isolation amount:")
+        label.alignment = .right
+        let grid = NSGridView(views: [[label, field]])
+        grid.columnSpacing = 6
+        grid.setFrameSize(grid.fittingSize)
+        alert.accessoryView = grid
+        alert.window.initialFirstResponder = field
+        return (alert, field)
+    }
+
+    /// Saves a picture of the screen without showing it.
+    static func picture(to url: URL) -> Bool {
+        let (alert, _) = screen(EchoFinding(fall: -28, endings: 17, suggested: 70, clips: 42, verdict: .echo(70)), typed: "70", message: nil)
+        alert.window.appearance = NSAppearance(named: .aqua)
+        alert.layout()
+        guard let view = alert.window.contentView, let image = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return false }
+        view.cacheDisplay(in: view.bounds, to: image)
+        guard let data = image.representation(using: .png, properties: [:]) else { return false }
+        return (try? data.write(to: url)) != nil
+    }
+}

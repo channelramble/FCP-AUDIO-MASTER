@@ -67,8 +67,10 @@ struct FinalCut {
     /// all of it, which took minutes: the helper seemed to hang where it should have said "Open a project".
     private static func find(in root: AXUIElement, depth: Int, _ match: (AXUIElement) -> Bool) -> AXUIElement? {
         if match(root) { return root }
-        guard depth > 0, !panelsToSkip.contains(root.role) else { return nil }
-        if root.role == "AXScrollArea", root.string("AXDescription") == "organizer" { return nil }
+        let role = root.role
+        // Menus are never where the timeline is, and listing a menu's items makes Final Cut validate every one of them.
+        guard depth > 0, !panelsToSkip.contains(role), role != "AXMenuBar", role != "AXMenu", role != "AXApplication" else { return nil }
+        if role == "AXScrollArea", root.string("AXDescription") == "organizer" { return nil }
         for child in root.children {
             if let found = find(in: child, depth: depth - 1, match) { return found }
         }
@@ -83,7 +85,13 @@ struct FinalCut {
         self.process = process
         application = AXUIElementCreateApplication(process.processIdentifier)
         AXUIElementSetMessagingTimeout(application, 3)
-        let windows = application.attribute("AXWindows") as? [AXUIElement] ?? []
+        // While the Mac's screen is locked, Final Cut's windows answer as if each were the whole app: its windows and its
+        // menu bar, again and again without end. A search through that never comes back (found 2026-12-19, a rehearsal
+        // started after the screen had locked ran for ten minutes without a word).
+        if (CGSessionCopyCurrentDictionary() as? [String: Any])?["CGSSessionScreenIsLocked"] as? Bool == true {
+            throw CaptionError("The Mac's screen is locked. Unlock it, then try again.")
+        }
+        let windows = (application.attribute("AXWindows") as? [AXUIElement] ?? []).filter { $0.role == "AXWindow" }
         // macOS reports no windows for an app whose windows are all on another desktop.
         guard !windows.isEmpty else { throw CaptionError("Final Cut's window is on another desktop. Bring it onto this one and try again.") }
         // The timeline can be on a second display.

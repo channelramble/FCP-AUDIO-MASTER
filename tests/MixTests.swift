@@ -557,6 +557,50 @@ import Foundation
         expect(BalanceLevels.parse("loud") == nil && BalanceLevels.parse("") == nil, "words are not a level")
         expect(BalanceLevels(speech: -3, limit: -4).problem != nil && BalanceLevels(speech: -5.5, limit: -4).problem == nil, "speech cannot sit above the limiter")
 
+        // Echo: how fast the sound dies away after a phrase. Bursts of noise stand in for phrases, each followed by a
+        // pause, in a room that adds a tail 15 dB under the voice with a given decay time, or with a steady hiss.
+        func phrases(tail seconds: Double, hiss: Double = 0) -> [Float] {
+            let rate = 48_000.0
+            var seed: UInt64 = 42
+            func noise() -> Double { seed = seed &* 6364136223846793005 &+ 1442695040888963407; return Double(Int64(bitPattern: seed >> 11) % 2_000_001) / 1_000_000 - 1 }
+            var dry = [Double](repeating: 0, count: Int(rate * 24))
+            // A band of noise around 1 kHz, 0.6 s on, 0.6 s off.
+            var low = 0.0, lower = 0.0
+            for index in dry.indices where Int(Double(index) / rate / 0.6) % 2 == 0 {
+                low += 0.25 * (noise() - low); lower += 0.02 * (low - lower)
+                dry[index] = 0.5 * (low - lower)
+            }
+            var out = dry
+            if seconds > 0 {
+                // A tail that starts 15 dB under the voice and falls 60 dB in the given time: a leaky sum of what came before.
+                let keep: Double = pow(10.0, -3.0 / (seconds * rate)), start: Double = pow(10.0, -15.0 / 20.0)
+                var energy = 0.0
+                for index in dry.indices {
+                    energy = energy * keep * keep + dry[index] * dry[index] * (1 - keep * keep)
+                    out[index] += start * energy.squareRoot() * noise() * 1.7
+                }
+            }
+            return out.map { Float($0 + hiss * noise()) }
+        }
+        let dryRoom = EchoMeter.reading(EchoMeter.levels(phrases(tail: 0), rate: 48_000))
+        let echoRoom = EchoMeter.reading(EchoMeter.levels(phrases(tail: 0.6), rate: 48_000))
+        let shop = EchoMeter.reading(EchoMeter.levels(phrases(tail: 0, hiss: 0.014), rate: 48_000))
+        expect(dryRoom.endings.count >= 15 && echoRoom.endings.count >= 15, "every phrase ending is found (\(dryRoom.endings.count), \(echoRoom.endings.count))")
+        expect(dryRoom.fall != nil && dryRoom.fall! < -45 && EchoPlanner.verdict(dryRoom) == .dry, "a dry recording falls fast and needs nothing (\(dryRoom.fall ?? 0))")
+        expect(echoRoom.fall != nil && (-34 ... -20).contains(echoRoom.fall!), "an echoey room holds the level up (\(echoRoom.fall ?? 0))")
+        if case .echo(let amount) = EchoPlanner.verdict(echoRoom) { expect((45...80).contains(amount), "and gets a strong Amount (\(amount))") } else { expect(false, "an echoey room is called echo (\(EchoPlanner.verdict(echoRoom)))") }
+        expect(EchoPlanner.verdict(shop) == .background, "steady background sound is not echo (\(shop.fall ?? 0), slide \(shop.slide ?? 0))")
+        expect(EchoPlanner.verdict(EchoReading()) == .unknown && EchoReading().fall == nil, "no phrase endings, no verdict")
+        expect(abs(dryRoom.speech - 12) < 2 && EchoPlanner.isTalk(dryRoom) && !EchoPlanner.isTalk(EchoReading(endings: [], speech: 2, seconds: 60)), "a recording that is mostly speech is talk")
+        // The Amount follows from the shortfall: a quarter of the sound left in takes 12 dB off the room.
+        expect(EchoPlanner.amount(for: -38) == 0 && EchoPlanner.amount(for: -36) == 0 && EchoPlanner.amount(for: -28) == 70 && EchoPlanner.amount(for: -32) == 50, "Amounts for a dry, a nearly dry, the user's new and a mildly echoey room")
+        expect(EchoPlanner.amount(for: -10) == EchoPlanner.most, "the Amount stops at \(EchoPlanner.most)")
+        expect(abs(EchoPlanner.expected(-28, amount: 75) + 37.6) < 1 && EchoPlanner.expected(-28, amount: 0) == -28, "what to expect afterwards")
+        // Voice Isolation as Final Cut stores it.
+        let isolation = "<parameter name=\"AUSoundIsolation\" id=\"1\"><flags>4263984</flags><parameter name=\"Parameters\" id=\"2\"><parameter name=\"Wet/Dry Mix\" id=\"0\"><flags>16</flags><curve type=\"1\" default=\"100\" value=\"75\" round=\"0\"><min>-100</min></curve></parameter></parameter></parameter>"
+        expect(MixTimeline.isolationAmount(Data(isolation.utf8)) == 75 && MixTimeline.isolationAmount(Data("<parameter name=\"Compressor\"/>".utf8)) == nil, "the Voice Isolation Amount is read from its settings")
+        expect(EchoDialog.parse("70") == 70 && EchoDialog.parse(" 62.6 % ") == 63 && EchoDialog.parse("0") == 0 && EchoDialog.parse("101") == nil && EchoDialog.parse("lots") == nil, "the Amount is read as typed")
+
         // Timecode to frames, including drop-frame.
         expect(MixDriver.frame(of: "00:27:13:36", rate: 60) == 98016, "60 fps timecode")
         expect(MixDriver.frame(of: "00:01:00;02", rate: 30) == 1800, "drop-frame minute")

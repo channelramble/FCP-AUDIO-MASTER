@@ -141,11 +141,12 @@ import AppKit
             report(fcp.window, "w", 0)
             return
         }
-        if ["appmenus", "appmenu", "frontopenany"].contains(arguments[1]), let process = FinalCut.running {
+        if ["appmenus", "appmenu", "frontopenany", "frontdup"].contains(arguments[1]), let process = FinalCut.running {
             // Menu commands and opening a project when no project is open, so there is no timeline to hold on to.
             //   appmenus <menu> [submenu …]        lists the items under a menu path
             //   appmenu <menu> [submenu …] <item>  chooses one
             //   frontopenany <project>             opens a project shown in the browser, with Final Cut in front for a moment
+            //   frontdup <project> <new name>      duplicates a project shown in the browser under a new name, the same way
             let application = AXUIElementCreateApplication(process.processIdentifier)
             AXUIElementSetMessagingTimeout(application, 4)
             func menu(_ path: [String]) -> AXUIElement? {
@@ -182,6 +183,42 @@ import AppKit
             _ = parent.set("AXFocused", kCFBooleanTrue)
             _ = parent.set("AXSelectedChildren", [group] as CFArray)
             try? await Task.sleep(nanoseconds: 500_000_000)
+            if arguments[1] == "frontdup" {
+                defer { _ = previous?.activate(options: []) }
+                guard arguments.count > 3 else { lines.append("no new name"); return }
+                let already = parent.children.contains { $0.string("AXDescription") == arguments[3] }
+                guard !already else { lines.append("\(arguments[3]) exists already"); return }
+                guard let item = menu(["Edit", "Duplicate Project As…"]), (item.attribute("AXEnabled") as? NSNumber)?.boolValue == true else { lines.append("Duplicate Project As… is not offered"); return }
+                lines.append("chose Edit > Duplicate Project As…: \(item.press())")
+                var sheet: AXUIElement?
+                for _ in 0..<20 where sheet == nil {
+                    try? await Task.sleep(nanoseconds: 200_000_000)
+                    for window in application.attribute("AXWindows") as? [AXUIElement] ?? [] where sheet == nil {
+                        if window.string("AXSubrole") == "AXDialog" { sheet = window } else { sheet = window.children.first { $0.role == "AXSheet" } }
+                    }
+                }
+                guard let sheet else { lines.append("no sheet came up"); return }
+                var fields = [AXUIElement](), buttons = [AXUIElement]()
+                func walk(_ element: AXUIElement, _ depth: Int) {
+                    guard depth < 10 else { return }
+                    if element.role == "AXTextField" { fields.append(element) }
+                    if element.role == "AXButton" { buttons.append(element) }
+                    for child in element.children { walk(child, depth + 1) }
+                }
+                walk(sheet, 0)
+                lines.append("fields: \(fields.map { $0.string("AXValue") }) buttons: \(buttons.map { $0.string("AXTitle") })")
+                guard let name = fields.first(where: { $0.string("AXValue").hasPrefix(arguments[2]) }), let ok = buttons.first(where: { $0.string("AXTitle") == "OK" }) else {
+                    lines.append("sheet not as expected, cancelled: \(buttons.first { $0.string("AXTitle") == "Cancel" }?.press() == true)"); return
+                }
+                _ = name.set("AXFocused", kCFBooleanTrue)
+                lines.append("name set: \(name.set("AXValue", arguments[3] as CFString)), now \(name.string("AXValue"))")
+                try? await Task.sleep(nanoseconds: 300_000_000)
+                guard name.string("AXValue") == arguments[3] else { lines.append("name did not take, cancelled: \(buttons.first { $0.string("AXTitle") == "Cancel" }?.press() == true)"); return }
+                lines.append("pressed OK: \(ok.press())")
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                lines.append("in the browser now: \(parent.children.map { $0.string("AXDescription") }.filter { $0 == arguments[2] || $0 == arguments[3] })")
+                return
+            }
             if let item = menu(["Clip", "Open Clip"]), (item.attribute("AXEnabled") as? NSNumber)?.boolValue == true { lines.append("chose Clip > Open Clip: \(item.press())") } else { lines.append("Open Clip is not offered") }
             try? await Task.sleep(nanoseconds: 2_000_000_000)
             _ = previous?.activate(options: [])

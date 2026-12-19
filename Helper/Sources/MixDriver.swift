@@ -655,6 +655,56 @@ final class MixDriver {
         return done
     }
 
+    // MARK: Voice Isolation
+
+    /// What Voice Isolation should be on one clip. `shows` is the Amount the clip carries now, when it carries one.
+    struct IsolationTarget {
+        var clip: ClipTarget
+        var on = true
+        var amount: Double?
+        var shows: Double?
+    }
+
+    /// The Voice Isolation check box of the Audio inspector, as accessibility describes it.
+    static let isolationBox = "voice isolation check box"
+
+    /// Sets the Voice Isolation enhancement on each clip through the Audio inspector: its check box and Amount.
+    /// Returns the ids of the clips whose controls then read as asked. The caller reads the timeline again to be sure.
+    func setIsolation(_ targets: [IsolationTarget]) async throws -> Set<String> {
+        guard !targets.isEmpty else { return [] }
+        var done = Set<String>()
+        let box = Self.isolationBox
+        for (index, target) in targets.enumerated() {
+            progress("Reducing echo: Voice Isolation, clip \(index + 1) of \(targets.count)…")
+            guard try await select(target.clip) else { continue }
+            try await pause(250)
+            try await openAudioInspector()
+            guard control(box) != nil else { continue }
+            func amountShown() -> Double? { number(control("amount scrubber", after: box)) }
+            // The inspector takes a moment to follow the selection (see `setLoudness`).
+            if let shows = target.shows {
+                for _ in 0..<10 {
+                    if let now = amountShown(), abs(now - shows) <= 0.6 { break }
+                    try await pause(150)
+                }
+            }
+            func ticked() -> Bool { (control(box)?.attribute("AXValue") as? NSNumber)?.intValue == 1 }
+            if ticked() != target.on {
+                _ = control(box)?.press()
+                try await pause(600)
+            }
+            guard ticked() == target.on else { continue }
+            var fine = true
+            if target.on, let amount = target.amount {
+                let now = try await turn({ self.control("amount slider", after: box) }, shown: amountShown, to: amount, within: 0.5)
+                fine = now.map { abs($0 - amount) <= 0.6 } == true
+            }
+            if fine { done.insert(target.clip.id) }
+        }
+        _ = fcp.select([])
+        return done
+    }
+
     /// Sets a clip's volume to an exact value through the inspector. Used when undoing, where whole steps are not enough.
     func setVolume(_ targets: [(ClipTarget, Double)]) async throws -> Set<String> {
         guard !targets.isEmpty else { return [] }

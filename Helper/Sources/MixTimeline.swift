@@ -48,6 +48,8 @@ struct MixClip {
     /// The Loudness enhancement's Uniformity, 0 to 100.
     var loudnessUniformity: Double?
     var voiceIsolation = false
+    /// The Amount of Voice Isolation, 0 to 100, when the clip carries the enhancement (ticked or not).
+    var isolationAmount: Double?
     var retimed = false
     /// A sound file with no picture: music, or a sound effect.
     var audioOnly = false
@@ -158,6 +160,18 @@ extension MixTimeline {
         // Between the three measured points the ratio is taken to move in straight lines.
         let uniformity = ratio <= 68.5 ? ratio / 68.5 * 50 : 50 + (ratio - 68.5) / (85 - 68.5) * 50
         return (max(0, min(100, 100 - threshold)), max(0, min(100, uniformity)))
+    }
+
+    /// The Amount of a Voice Isolation enhancement, from its settings. Final Cut stores it as the mix of the system's
+    /// Sound Isolation audio unit: 75 means a quarter of the untreated sound is left in.
+    static func isolationAmount(_ settings: Data?) -> Double? {
+        guard let settings, let xml = String(data: settings, encoding: .utf8),
+              let parameter = xml.range(of: "<parameter name=\"Wet/Dry Mix\""),
+              let curve = xml.range(of: "<curve ", range: parameter.upperBound..<xml.endIndex),
+              let key = xml.range(of: " value=\"", range: curve.upperBound..<xml.endIndex),
+              let end = xml.range(of: "\"", range: key.upperBound..<xml.endIndex),
+              let value = Double(xml[key.upperBound..<end.lowerBound]) else { return nil }
+        return max(0, min(100, value))
     }
 
     static func switchedOff(_ settings: Data?) -> Bool {
@@ -393,16 +407,19 @@ private struct Reader {
         }
         clip.loudnessAmount = loudnessFound?.amount
         clip.loudnessUniformity = loudnessFound?.uniformity
+        clip.isolationAmount = isolationFound
         clips.append(clip)
     }
 
     /// The Loudness settings of the clip last looked at by `enhancements`.
     private var loudnessFound: (amount: Double, uniformity: Double)?
+    private var isolationFound: Double?
 
     /// Names of the audio enhancements switched on for a clip. Final Cut stores Loudness as a compressor.
     private mutating func enhancements(of clip: Int) -> Set<String> {
         var names = Set<String>()
         loudnessFound = nil
+        isolationFound = nil
         var seen = Set<Int>()
         var queue: [(Int, Int)] = [(clip, 0)]
         let skipped: Set<String> = ["$class", "media", "persistedAnchoredObject", "metadata", "videoEffects", "savedAnalyzingAudioEffects", "effects"]
@@ -413,6 +430,9 @@ private struct Reader {
                 if let name = archive.string(effect, "displayName"), !MixTimeline.switchedOff(archive.field(effect, "channelData")?.data) { names.insert(name) }
                 if archive.string(effect, "displayName") == "Compressor", let settings = MixTimeline.loudnessSettings(archive.field(effect, "channelData")?.data) {
                     loudnessFound = settings
+                }
+                if archive.string(effect, "displayName") == "AUSoundIsolation", let amount = MixTimeline.isolationAmount(archive.field(effect, "channelData")?.data) {
+                    isolationFound = amount
                 }
             }
             for (key, value) in item where !skipped.contains(key) {

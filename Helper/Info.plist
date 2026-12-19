@@ -106,6 +106,27 @@
 			<key>NSMenuItem</key>
 			<dict>
 				<key>default</key>
+				<string>Reduce Project Echo</string>
+			</dict>
+			<key>NSMessage</key>
+			<string>balanceAudio</string>
+			<key>NSUserData</key>
+			<string>echo</string>
+		</dict>
+		<dict>
+			<key>NSPortName</key>
+			<string>FCPAudioMaster</string>
+			<key>NSRequiredContext</key>
+			<dict>
+				<key>NSApplicationIdentifier</key>
+				<array>
+					<string>com.apple.FinalCutApp</string>
+					<string>com.apple.FinalCut</string>
+				</array>
+			</dict>
+			<key>NSMenuItem</key>
+			<dict>
+				<key>default</key>
 				<string>Undo Audio Balance</string>
 			</dict>
 			<key>NSMessage</key>

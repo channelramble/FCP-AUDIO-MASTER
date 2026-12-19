@@ -12,6 +12,11 @@ struct MixUndoEntry: Codable {
     var uniformity: Double?
     /// True when a balance set this clip's Loudness, so Undo knows to put it back as it was.
     var dialled: Bool?
+    /// Voice Isolation as the clip had it before Reduce Project Echo set it: on or off, and its Amount when the clip
+    /// carried the enhancement. `isolated` marks a clip that command changed, so Undo knows to put it back.
+    var isolation: Bool?
+    var isolationAmount: Double?
+    var isolated: Bool?
     /// The balancer gave this clip volume keyframes. It had one flat volume before, and Undo puts that back.
     var rides: Bool?
     /// The clip's media file, for a clip given keyframes. A piece cut from the clip later is found by it.

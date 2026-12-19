@@ -16,7 +16,7 @@ struct AudioBalance {
     var levels = BalanceLevels()
 
     /// The open timeline, checked against `onlyProject` in the same step that reads it.
-    private func openProject() throws -> FinalCut {
+    func openProject() throws -> FinalCut {
         let fcp = try FinalCut()
         guard !fcp.projectName.isEmpty else { throw CaptionError("Open the project you want to balance, then try again.") }
         if let onlyProject, fcp.projectName != onlyProject {
@@ -27,7 +27,7 @@ struct AudioBalance {
 
     // MARK: Measuring
 
-    private func measure(_ timeline: MixTimeline, editor: pid_t) async throws -> (levels: [String: ClipLevels], offline: [String]) {
+    func measure(_ timeline: MixTimeline, editor: pid_t) async throws -> (levels: [String: ClipLevels], offline: [String]) {
         var urls = [String: URL?]()
         var jobs = [(id: String, url: URL, start: Double, duration: Double)]()
         var offline = Set<String>()
@@ -63,7 +63,7 @@ struct AudioBalance {
     }
 
     /// Marks the sound files that are someone talking. Without this a voice-over would be set as low as music.
-    private func findNarration(in timeline: inout MixTimeline, levels: [String: ClipLevels], editor: pid_t) async throws {
+    func findNarration(in timeline: inout MixTimeline, levels: [String: ClipLevels], editor: pid_t) async throws {
         for index in timeline.clips.indices {
             let clip = timeline.clips[index]
             let seconds = Double(clip.frames) * timeline.frameSeconds
@@ -146,7 +146,7 @@ struct AudioBalance {
         }
     }
 
-    private func target(_ clip: MixClip, _ value: Int) -> ClipTarget {
+    func target(_ clip: MixClip, _ value: Int) -> ClipTarget {
         ClipTarget(id: clip.id, name: clip.name, start: clip.start - clip.startPad, frames: clip.frames, value: value)
     }
 
@@ -586,7 +586,7 @@ struct AudioBalance {
         var timeline = try MixTimeline(clipboard: try await MixDriver.copyTimeline(fcp))
         let driver = try MixDriver(fcp: fcp, rate: timeline.rate, totalFrames: timeline.totalFrames)
         driver.known = timeline.clips.map { target($0, 0) }
-        driver.progress = { status($0.replacingOccurrences(of: "Balancing audio", with: "Undoing audio balance")) }
+        driver.progress = { status($0.replacingOccurrences(of: "Balancing audio", with: "Undoing audio balance").replacingOccurrences(of: "Reducing echo", with: "Undoing audio balance")) }
         let before = Dictionary(record.entries.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         // Volume keyframes the balancer made are its own to take off. A clip it evened out may have been cut since:
         // the pieces are new clips, known by their media file, and each gets the flat volume the clip had.
@@ -615,7 +615,15 @@ struct AudioBalance {
             func off(_ clip: MixClip) -> Bool {
                 if clip.keyframed { return flatVolume(clip) != nil }
                 guard let entry = before[clip.id] else { return false }
-                return abs(clip.volume - entry.volume) > 0.15 || abs((clip.gain ?? 0) - (entry.gain ?? 0)) > 0.6 || (entry.loudness && !clip.loudness) || loudnessOff(clip)
+                return abs(clip.volume - entry.volume) > 0.15 || abs((clip.gain ?? 0) - (entry.gain ?? 0)) > 0.6 || (entry.loudness && !clip.loudness) || loudnessOff(clip) || isolationOff(clip)
+            }
+            /// Voice Isolation that Reduce Project Echo set and that is not as it was before.
+            func isolationOff(_ clip: MixClip) -> Bool {
+                guard let entry = before[clip.id], entry.isolated == true else { return false }
+                let was = entry.isolation ?? false
+                if clip.voiceIsolation != was { return true }
+                guard was, let amount = entry.isolationAmount else { return false }
+                return abs((clip.isolationAmount ?? -9) - amount) > 1
             }
             /// Loudness that a balance set and that is not as it was before.
             func loudnessOff(_ clip: MixClip) -> Bool {
@@ -655,13 +663,18 @@ struct AudioBalance {
                     let entry = before[clip.id]!
                     return MixDriver.LoudnessTarget(clip: target(clip, 0), on: entry.loudness, amount: entry.loudness ? entry.amount : nil, uniformity: entry.loudness ? entry.uniformity : nil, shows: clip.loudnessAmount)
                 }
-                if exact.isEmpty && gains.isEmpty && loud.isEmpty && flattened.isEmpty && dialled.isEmpty { break }
+                let isolated = timeline.clips.filter(isolationOff).map { clip -> MixDriver.IsolationTarget in
+                    let entry = before[clip.id]!
+                    return MixDriver.IsolationTarget(clip: target(clip, 0), on: entry.isolation ?? false, amount: entry.isolation == true ? entry.isolationAmount : nil, shows: clip.isolationAmount)
+                }
+                if exact.isEmpty && gains.isEmpty && loud.isEmpty && flattened.isEmpty && dialled.isEmpty && isolated.isEmpty { break }
                 try await driver.zoom(toPointsPerFrame: points)
                 if !flattened.isEmpty { _ = try await driver.applyVolumes(flattened) }
                 if !exact.isEmpty { _ = try await driver.setVolume(exact) }
                 if !gains.isEmpty { _ = try await driver.applyGain(gains, existing: Set(gains.map(\.id))) }
                 if !loud.isEmpty { _ = try await driver.switchLoudness(loud.map { target($0, 0) }, on: true) }
                 if !dialled.isEmpty { _ = try await driver.setLoudness(dialled) }
+                if !isolated.isEmpty { _ = try await driver.setIsolation(isolated) }
                 // Read the timeline again. Only clips that are really back count.
                 status("Undoing audio balance: checking…")
                 timeline = try MixTimeline(clipboard: try await driver.snapshot())
