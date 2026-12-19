@@ -66,8 +66,18 @@ final class MixDriver {
     /// Stops the run if the editor switched to another project.
     func checkProject() throws {
         try Task.checkCancellation()
-        guard (try? FinalCut())?.projectName == project else {
-            throw CaptionError("The open project changed, so the audio balance stopped. Changes made so far are kept.")
+        try Self.check(project)
+    }
+
+    /// Throws unless Final Cut still shows the named project. When Final Cut cannot be read at all, as when the Mac's
+    /// screen has locked in the middle of a run, the message says that and not that the project changed.
+    static func check(_ project: String) throws {
+        let now: FinalCut
+        do { now = try FinalCut() } catch {
+            throw CaptionError("\(error.localizedDescription) The run stopped there. Changes made so far are kept.")
+        }
+        guard now.projectName == project else {
+            throw CaptionError("The open project changed, so the run stopped. Changes made so far are kept.")
         }
     }
 
@@ -104,9 +114,7 @@ final class MixDriver {
         let before = fcp.selected
         for attempt in 0..<4 {
             try Task.checkCancellation()
-            guard (try? FinalCut())?.projectName == fcp.projectName else {
-                throw CaptionError("The open project changed, so the audio balance stopped. Changes made so far are kept.")
-            }
+            try check(fcp.projectName)
             _ = fcp.area.set("AXFocused", kCFBooleanTrue)
             var data: Data?
             var failure: Error?

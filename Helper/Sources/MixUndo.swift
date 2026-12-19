@@ -17,6 +17,15 @@ struct MixUndoEntry: Codable {
     var isolation: Bool?
     var isolationAmount: Double?
     var isolated: Bool?
+    /// The Amount that command set, and the stretch of which recording the clip covered then. A piece cut from the
+    /// clip later is a new clip to Final Cut: it is known by lying inside that stretch and still carrying that Amount.
+    var isolationSet: Double?
+    var isolationMedia: String?
+    var isolationStart: Double?
+    var isolationSeconds: Double?
+    /// The entry was made by Reduce Project Echo alone. Its volume, Gain and Loudness are only what the clip happened
+    /// to have then: Undo leaves them be, and a balance that comes later records them afresh.
+    var echoOnly: Bool?
     /// The balancer gave this clip volume keyframes. It had one flat volume before, and Undo puts that back.
     var rides: Bool?
     /// The clip's media file, for a clip given keyframes. A piece cut from the clip later is found by it.
@@ -47,6 +56,17 @@ struct MixUndoRecord: Codable {
     var entries: [MixUndoEntry]
     /// Written by version 2.5.0 only, and no longer used: each entry now says which stretch of which file it covered.
     var riddenMedia: [String]?
+
+    /// The entry of a clip that Reduce Project Echo set, for a clip with no entry of its own that still carries the
+    /// Amount it set: a piece cut from that clip since.
+    func isolationParent(media: String?, sourceStart: Double, seconds: Double, amount: Double?) -> MixUndoEntry? {
+        guard let media, let amount else { return nil }
+        return entries.first { entry in
+            guard entry.isolated == true, entry.isolationMedia == media, let set = entry.isolationSet, abs(set - amount) <= 1,
+                  let from = entry.isolationStart, let length = entry.isolationSeconds else { return false }
+            return sourceStart >= from - 0.05 && sourceStart + seconds <= from + length + 0.05
+        }
+    }
 
     /// The entry of the evened-out clip that a keyframed clip is, or is a piece of. Nil when the keyframes are not
     /// the balancer's: then they are the editor's own, and are left alone.

@@ -13,6 +13,9 @@ struct EchoReading {
     var speech = 0.0
     /// Seconds listened to.
     var seconds = 0.0
+    /// Seconds of sound within 30 dB of the recording's loud moments. In a recording of someone talking that is most
+    /// of it. Against the floor alone, a recording with stretches of digital silence would count every noise as speech.
+    var talk = 0.0
 
     static let steps = [0.10, 0.15, 0.20]
 
@@ -35,7 +38,7 @@ struct EchoReading {
         return sorted.count % 2 == 1 ? sorted[sorted.count / 2] : (sorted[sorted.count / 2 - 1] + sorted[sorted.count / 2]) / 2
     }
 
-    static func + (a: EchoReading, b: EchoReading) -> EchoReading { EchoReading(endings: a.endings + b.endings, speech: a.speech + b.speech, seconds: a.seconds + b.seconds) }
+    static func + (a: EchoReading, b: EchoReading) -> EchoReading { EchoReading(endings: a.endings + b.endings, speech: a.speech + b.speech, seconds: a.seconds + b.seconds, talk: a.talk + b.talk) }
 }
 
 enum EchoMeter {
@@ -105,6 +108,8 @@ enum EchoMeter {
         let floor = sorted[sorted.count / 20]
         let speech = sorted.filter { $0 > floor + 15 }
         var result = EchoReading(endings: [], speech: Double(speech.count) * hop, seconds: Double(levels.count) * hop)
+        let top = sorted[sorted.count * 19 / 20]
+        result.talk = Double(sorted.filter { $0 > floor + 15 && $0 > top - 30 }.count) * hop
         guard speech.count >= 100 else { return result }
         let loud = speech[speech.count / 2]
         let gap = Int(pause / hop)
@@ -187,8 +192,11 @@ enum EchoPlanner {
     static let dry = -44.0
     /// A shortfall under this is left alone.
     static let least = 3.0
-    /// The most Voice Isolation suggested without being asked.
-    static let most = 70
+    /// From this shortfall on the middle preset is suggested, under it the light one.
+    static let clear = 6.0
+    /// The Amounts suggested. The user listened to copies of a project from a room 10 dB short at 25, 45 and 70, heard
+    /// little between them and chose 45 (2026-12-19). 70 is offered on the screen and never suggested.
+    static let light = 25, middle = 45
 
     /// How many dB further down the sound is 0.15 s after a phrase, with Voice Isolation at an Amount.
     static func gain(amount: Int) -> Double { amount < 15 ? 0 : 13.3 * log10(Double(amount)) - 15.1 }
@@ -216,12 +224,12 @@ enum EchoPlanner {
         return slide < steady ? .background : .echo(wanted)
     }
 
-    /// The Amount for a fall after 150 ms, in steps of 5. Zero when the recording is dry enough.
+    /// The Amount suggested for a fall after 150 ms: none for a dry recording, the light preset for a room a little
+    /// short of dry, the middle one from there on.
     static func amount(for fall: Double) -> Int {
         let short = fall - dry
         guard short >= least else { return 0 }
-        let amount = pow(10, (short + 15.1) / 13.3)
-        return min(most, max(15, Int((amount / 5).rounded()) * 5))
+        return short < clear ? light : middle
     }
 
     /// The fall to expect after Voice Isolation at an Amount.

@@ -588,19 +588,25 @@ import Foundation
         expect(dryRoom.endings.count >= 15 && echoRoom.endings.count >= 15, "every phrase ending is found (\(dryRoom.endings.count), \(echoRoom.endings.count))")
         expect(dryRoom.fall != nil && dryRoom.fall! < -50 && EchoPlanner.verdict(dryRoom) == .dry, "a dry recording falls fast and needs nothing (\(dryRoom.fall ?? 0))")
         expect(echoRoom.fall != nil && (-40 ... -22).contains(echoRoom.fall!), "an echoey room holds the level up (\(echoRoom.fall ?? 0))")
-        if case .echo(let amount) = EchoPlanner.verdict(echoRoom) { expect((25...70).contains(amount), "and gets a real Amount (\(amount))") } else { expect(false, "an echoey room is called echo (\(EchoPlanner.verdict(echoRoom)))") }
+        if case .echo(let amount) = EchoPlanner.verdict(echoRoom) { expect(amount == 25 || amount == 45, "and gets a preset (\(amount))") } else { expect(false, "an echoey room is called echo (\(EchoPlanner.verdict(echoRoom)))") }
         expect(EchoPlanner.verdict(shop) == .background, "steady background sound is not echo (\(shop.fall ?? 0), slide \(shop.slide ?? 0))")
         expect(EchoPlanner.verdict(EchoReading()) == .unknown && EchoReading().fall == nil, "no phrase endings, no verdict")
-        expect(abs(dryRoom.speech - 12) < 2 && EchoPlanner.isTalk(dryRoom) && !EchoPlanner.isTalk(EchoReading(endings: [], speech: 2, seconds: 60)), "a recording that is mostly speech is talk")
+        expect(abs(dryRoom.talk - 12) < 2.5 && EchoPlanner.isTalk(dryRoom) && !EchoPlanner.isTalk(EchoReading(endings: [], speech: 40, seconds: 60, talk: 2)), "a recording that is mostly speech is talk (\(dryRoom.talk))")
         // The Amount follows from the shortfall: a quarter of the sound left in takes 12 dB off the room.
-        expect(EchoPlanner.amount(for: -46) == 0 && EchoPlanner.amount(for: -42) == 0 && EchoPlanner.amount(for: -37.2) == 45 && EchoPlanner.amount(for: -34.5) == 70 && EchoPlanner.amount(for: -40.5) == 25, "Amounts for a dry, a nearly dry, a middling, the user's new and a mildly echoey room")
-        expect(EchoPlanner.amount(for: -10) == EchoPlanner.most, "the Amount stops at \(EchoPlanner.most)")
+        expect(EchoPlanner.amount(for: -46) == 0 && EchoPlanner.amount(for: -42) == 0 && EchoPlanner.amount(for: -40.5) == 25 && EchoPlanner.amount(for: -37.2) == 45 && EchoPlanner.amount(for: -34.5) == 45 && EchoPlanner.amount(for: -10) == 45, "none for a dry or nearly dry room, light for a mildly echoey one, medium from there on")
+        expect(EchoDialog.presets.map(\.amount) == [25, 45, 70] && EchoDialog.opening(45).preset == 1 && EchoDialog.opening(25).preset == 0 && EchoDialog.opening(0).preset == nil && EchoDialog.opening(0).typed == "" && EchoDialog.opening(30).typed == "30", "the screen opens on the suggested preset, or on an empty Custom field")
         expect(abs(EchoPlanner.gain(amount: 25) - 3.5) < 0.2 && abs(EchoPlanner.gain(amount: 45) - 6.8) < 0.2 && abs(EchoPlanner.gain(amount: 70) - 9.5) < 0.2 && EchoPlanner.gain(amount: 0) == 0, "what Voice Isolation takes off, as measured through Final Cut")
         expect(abs(EchoPlanner.expected(-34.5, amount: 70) + 44) < 0.5 && EchoPlanner.expected(-34, amount: 0) == -34, "what to expect afterwards")
         // The Amount the inspector shows against the mix Final Cut stores, as measured.
         for (amount, mix) in [(0.0, 0.0), (5, 5), (10, 16.9518), (20, 41.9518), (30, 56.5759), (50, 75), (70, 87.1357), (90, 96.1999), (100, 100)] {
             expect(abs(MixTimeline.isolationMix(amount: amount) - mix) < 0.01 && abs(MixTimeline.isolationAmount(mix: mix) - amount) < 0.01, "Amount \(amount) is a mix of \(mix)")
         }
+        // A piece cut from a clip the echo command set is known by its recording, its place in it and the Amount it carries.
+        var echoEntry = MixUndoEntry(id: "a", name: "A", volume: 0, gain: nil, loudness: false)
+        echoEntry.isolated = true; echoEntry.isolation = false; echoEntry.isolationSet = 45; echoEntry.isolationMedia = "m"; echoEntry.isolationStart = 10; echoEntry.isolationSeconds = 8; echoEntry.echoOnly = true
+        let echoRecord = MixUndoRecord(project: "p", date: Date(), entries: [echoEntry])
+        expect(echoRecord.isolationParent(media: "m", sourceStart: 12, seconds: 3, amount: 45)?.id == "a", "a piece inside the stretch, with the Amount, is the command's")
+        expect(echoRecord.isolationParent(media: "m", sourceStart: 12, seconds: 3, amount: 30) == nil && echoRecord.isolationParent(media: "m", sourceStart: 17, seconds: 3, amount: 45) == nil && echoRecord.isolationParent(media: "x", sourceStart: 12, seconds: 3, amount: 45) == nil, "another Amount, another stretch or another recording is not")
         // Voice Isolation as Final Cut stores it.
         let isolation = "<parameter name=\"AUSoundIsolation\" id=\"1\"><flags>4263984</flags><parameter name=\"Parameters\" id=\"2\"><parameter name=\"Wet/Dry Mix\" id=\"0\"><flags>16</flags><curve type=\"1\" default=\"100\" value=\"75\" round=\"0\"><min>-100</min></curve></parameter></parameter></parameter>"
         expect(MixTimeline.isolationAmount(Data(isolation.utf8)) == 50 && MixTimeline.isolationAmount(Data("<parameter name=\"Compressor\"/>".utf8)) == nil, "the Voice Isolation Amount is read from its settings")

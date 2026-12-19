@@ -246,8 +246,8 @@ import AppKit
             return
         }
         if arguments[1] == "appbutton", arguments.count > 2 {
-            // Reads, and with a button title presses, a dialog of another app: appbutton <app name> [button]. For the
-            // helper's own screen that asks for the levels.
+            // Reads, and with a button title presses, a dialog of another app: appbutton <app name> [button]. A radio
+            // button's title chooses it, and "type:<text>" fills the text fields. For the helper's own screens.
             for app in NSWorkspace.shared.runningApplications where (app.localizedName ?? "") == arguments[2] {
                 let element = AXUIElementCreateApplication(app.processIdentifier)
                 AXUIElementSetMessagingTimeout(element, 3)
@@ -257,6 +257,14 @@ import AppKit
                         guard depth < 8 else { return }
                         let role = item.role
                         if role == "AXStaticText" || role == "AXTextField" { lines.append("\(role): \((item.attribute("AXValue") as? String) ?? "")") }
+                        if role == "AXRadioButton" {
+                            lines.append("radio: \(item.string("AXTitle")) = \((item.attribute("AXValue") as? NSNumber)?.intValue ?? -1)")
+                            if arguments.count > 3, item.string("AXTitle") == arguments[3] { lines.append("chose \(arguments[3]): \(item.press())") }
+                        }
+                        if role == "AXTextField", arguments.count > 3, arguments[3].hasPrefix("type:") {
+                            _ = item.set("AXFocused", kCFBooleanTrue)
+                            lines.append("typed: \(item.set("AXValue", String(arguments[3].dropFirst(5)) as CFString))")
+                        }
                         if role == "AXButton" {
                             lines.append("button: \(item.string("AXTitle"))")
                             if arguments.count > 3, item.string("AXTitle") == arguments[3], !pressed { pressed = item.press(); lines.append("pressed \(arguments[3]): \(pressed)") }

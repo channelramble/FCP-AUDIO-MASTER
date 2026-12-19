@@ -18,7 +18,7 @@ struct EchoFinding {
 
     /// One line for the screen.
     var summary: String {
-        guard let fall else { return "Too few pauses in the dialogue to measure the room. Pick an Amount by ear: 25 is mild, 45 middling, 70 strong." }
+        guard let fall else { return "Too few pauses in the dialogue to measure the room. Pick by ear." }
         let measured = String(format: "Just after a phrase ends the sound is %.0f dB down. In a dry room it is %.0f down.", -fall, -EchoPlanner.dry)
         switch verdict {
         case .background: return String(format: "After a phrase the sound stays %.0f dB down. That is steady background sound, not echo, and Voice Isolation would take the background away with it. Type an Amount only if you want that.", -fall)
@@ -128,28 +128,41 @@ struct EchoReduction {
             }
             lines.append(line)
         }
-        // A recording that measures dry on its own is left alone: another room, or another microphone.
-        var dry = Set<String>()
-        for (key, reading) in readings where reading.endings.count >= EchoPlanner.fewest * 2 && EchoPlanner.verdict(reading) == .dry { dry.insert(key) }
+        // A recording that on its own measures dry is left alone: another room, or another microphone. So is one whose
+        // level is held up by steady background sound: a street scene in a project of room talk keeps its street.
+        var apart = [String: EchoPlanner.Verdict]()
+        for (key, reading) in readings where reading.endings.count >= EchoPlanner.fewest * 2 {
+            let verdict = EchoPlanner.verdict(reading)
+            if verdict == .dry || verdict == .background { apart[key] = verdict }
+        }
         var pooled = EchoReading()
         let talking = Set(lines.filter { $0.note.isEmpty }.map { $0.clip.mediaKey ?? $0.clip.id })
-        for key in talking where !dry.contains(key) { pooled = pooled + (readings[key] ?? EchoReading()) }
+        for key in talking where apart[key] == nil { pooled = pooled + (readings[key] ?? EchoReading()) }
         var everything = EchoReading()
         for key in talking { everything = everything + (readings[key] ?? EchoReading()) }
-        // With every recording dry there is nothing to pool, and the figure shown is that of them all.
+        // With every recording set apart there is nothing to pool, and the figure shown is that of them all.
         let basis = pooled.endings.isEmpty ? everything : pooled
         if !pooled.endings.isEmpty {
-            for index in lines.indices where lines[index].note.isEmpty && dry.contains(lines[index].clip.mediaKey ?? lines[index].clip.id) {
-                lines[index].note = "this recording is dry already, left alone"
+            for index in lines.indices where lines[index].note.isEmpty {
+                switch apart[lines[index].clip.mediaKey ?? lines[index].clip.id] {
+                case .dry: lines[index].note = "this recording is dry already, left alone"
+                case .background: lines[index].note = "this recording has background sound, not echo, left alone"
+                default: break
+                }
             }
         }
 
-        // Voice Isolation the editor set by hand is theirs. What this command set earlier is its own to change.
+        // Voice Isolation the editor set by hand is theirs. What this command set earlier is its own to change, and
+        // so is a piece cut since from a clip it set, which still carries the Amount it was given.
         let earlier = MixUndoRecord.load(project: fcp.projectName)
-        let ours = Set((earlier?.entries ?? []).filter { $0.isolated == true }.map(\.id))
+        func ours(_ clip: MixClip) -> MixUndoEntry? {
+            if let entry = earlier?.entries.first(where: { $0.id == clip.id }) { return entry.isolated == true ? entry : nil }
+            guard clip.voiceIsolation else { return nil }
+            return earlier?.isolationParent(media: clip.mediaKey, sourceStart: clip.sourceStart, seconds: Double(clip.frames) * frameSeconds, amount: clip.isolationAmount)
+        }
         for index in lines.indices where lines[index].note.isEmpty {
             let clip = lines[index].clip
-            if clip.voiceIsolation, !ours.contains(clip.id) { lines[index].note = String(format: "Voice Isolation already on at %.0f, left as set", clip.isolationAmount ?? 0) }
+            if clip.voiceIsolation, ours(clip) == nil { lines[index].note = String(format: "Voice Isolation already on at %.0f, left as set", clip.isolationAmount ?? 0) }
         }
 
         var finding = EchoFinding(fall: basis.fall, endings: basis.endings.count)
@@ -165,13 +178,29 @@ struct EchoReduction {
             status("Reducing echo: choose the Amount…")
             guard let answer = await ask(finding) else { return "Cancelled. Nothing was changed." }
             chosen = answer
+            // The screen may have been up for a while. The plan stands only if the clips it names are as they were.
+            status("Reducing echo: reading “\(fcp.projectName)” again…")
+            let fresh = try MixTimeline(clipboard: try await MixDriver.copyTimeline(fcp))
+            let now = Dictionary(fresh.clips.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            let same = fresh.clips.count == timeline.clips.count && lines.allSatisfy { line in
+                guard let clip = now[line.clip.id] else { return false }
+                return clip.start == line.clip.start && clip.frames == line.clip.frames && clip.voiceIsolation == line.clip.voiceIsolation
+            }
+            guard same else { throw CaptionError("The timeline was edited while the screen was up, so nothing was changed. Choose Reduce Project Echo again.") }
+            timeline = fresh
         }
         let wanted = max(0, min(100, chosen))
-        // Amount 0 takes Voice Isolation off again, on the clips this command put it on.
-        for index in lines.indices where lines[index].note.isEmpty {
-            let clip = lines[index].clip
-            if wanted == 0 { lines[index].change = clip.voiceIsolation && ours.contains(clip.id) }
-            else { lines[index].change = !clip.voiceIsolation || abs((clip.isolationAmount ?? -9) - Double(wanted)) > 2 }
+        if wanted == 0 {
+            // Amount 0 takes Voice Isolation off again wherever this command put it on, whatever the clip is now:
+            // turned down since, muted, or no longer counted as dialogue.
+            for index in lines.indices { lines[index].change = lines[index].clip.voiceIsolation && ours(lines[index].clip) != nil }
+            let listed = Set(lines.map(\.clip.id))
+            for clip in timeline.clips where !listed.contains(clip.id) && clip.voiceIsolation && ours(clip) != nil { lines.append(Line(clip: clip, change: true)) }
+        } else {
+            for index in lines.indices where lines[index].note.isEmpty {
+                let clip = lines[index].clip
+                lines[index].change = !clip.voiceIsolation || abs((clip.isolationAmount ?? -9) - Double(wanted)) > 2
+            }
         }
         let changes = lines.filter(\.change)
 
@@ -213,13 +242,27 @@ struct EchoReduction {
             // How each clip was goes on record before it is touched, so Undo Audio Balance can put it back.
             for clip in left {
                 if !undo.entries.contains(where: { $0.id == clip.id }) {
-                    undo.entries.append(MixUndoEntry(id: clip.id, name: clip.name, volume: clip.volume, gain: clip.gain, loudness: clip.loudness,
-                                                     amount: clip.loudnessAmount, uniformity: clip.loudnessUniformity))
+                    var entry = MixUndoEntry(id: clip.id, name: clip.name, volume: clip.volume, gain: clip.gain, loudness: clip.loudness,
+                                             amount: clip.loudnessAmount, uniformity: clip.loudnessUniformity)
+                    entry.echoOnly = true
+                    // A piece cut from a clip this command set: what it goes back to is what that clip had.
+                    if let parent = ours(clip) {
+                        entry.isolation = parent.isolation
+                        entry.isolationAmount = parent.isolationAmount
+                        entry.isolated = true
+                    }
+                    undo.entries.append(entry)
                 }
-                guard let index = undo.entries.firstIndex(where: { $0.id == clip.id }), undo.entries[index].isolated != true else { continue }
-                undo.entries[index].isolation = clip.voiceIsolation
-                undo.entries[index].isolationAmount = clip.isolationAmount
-                undo.entries[index].isolated = true
+                guard let index = undo.entries.firstIndex(where: { $0.id == clip.id }) else { continue }
+                if undo.entries[index].isolated != true {
+                    undo.entries[index].isolation = clip.voiceIsolation
+                    undo.entries[index].isolationAmount = clip.isolationAmount
+                    undo.entries[index].isolated = true
+                }
+                undo.entries[index].isolationSet = wanted > 0 ? Double(wanted) : nil
+                undo.entries[index].isolationMedia = clip.mediaKey
+                undo.entries[index].isolationStart = clip.sourceStart
+                undo.entries[index].isolationSeconds = Double(clip.frames) * frameSeconds
             }
             guard undo.save() else { throw CaptionError("Could not save the undo record, so nothing was changed.") }
 
@@ -239,6 +282,21 @@ struct EchoReduction {
                     return !after.voiceIsolation || abs((after.isolationAmount ?? -9) - Double(wanted)) > 1
                 }
             }
+            // A clip whose Voice Isolation is as it was before this command ever touched it is no longer this command's:
+            // taken off again with Amount 0, or never reached. What the editor does with it from here on is theirs.
+            let final = Dictionary(timeline.clips.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            undo.entries = undo.entries.compactMap { entry in
+                guard entry.isolated == true, let clip = final[entry.id] else { return entry }
+                let was = entry.isolation ?? false
+                let back = clip.voiceIsolation == was && (!was || abs((clip.isolationAmount ?? -9) - (entry.isolationAmount ?? -9)) <= 1)
+                guard back else { return entry }
+                if entry.echoOnly == true { return nil }
+                var plain = entry
+                plain.isolation = nil; plain.isolationAmount = nil; plain.isolated = nil
+                plain.isolationSet = nil; plain.isolationMedia = nil; plain.isolationStart = nil; plain.isolationSeconds = nil
+                return plain
+            }
+            if undo.entries.isEmpty { MixUndoRecord.remove(project: undo.project) } else { _ = undo.save() }
             if !left.isEmpty {
                 notes.append("Voice Isolation could not be set on \(MixReport.count(left.count, "clip")): " + left.prefix(6).map(\.name).joined(separator: ", ") + ". Run the command again to try \(left.count == 1 ? "it" : "them").")
             }
@@ -273,7 +331,7 @@ extension EchoPlanner {
     /// Whether a recording is mostly someone talking, going by its levels alone: speech for a quarter of its length
     /// and three seconds or more. A product shot with a few noises in it is not, and then the words decide.
     static func isTalk(_ reading: EchoReading) -> Bool {
-        reading.speech >= 3 && reading.seconds > 0 && reading.speech / reading.seconds >= 0.25
+        reading.talk >= 3 && reading.seconds > 0 && reading.talk / reading.seconds >= 0.25
     }
 }
 
@@ -288,7 +346,7 @@ enum EchoReport {
             out.append(String(format: "The room: 0.15 s after a phrase ends, the sound is %.0f dB down (from %d phrase endings).", -fall, finding.endings))
             out.append(String(format: "A recording that does not sound echoey is about %.0f dB down by then.", -EchoPlanner.dry))
             switch finding.verdict {
-            case .echo(let suggested): out.append(String(format: "That is %.0f dB short. Voice Isolation at \(suggested) takes about %.0f dB off.", fall - EchoPlanner.dry, EchoPlanner.gain(amount: suggested)))
+            case .echo: out.append(String(format: "That is %.0f dB short. Voice Isolation takes about %.0f dB off at 25, %.0f at 45 and %.0f at 70.", fall - EchoPlanner.dry, EchoPlanner.gain(amount: 25), EchoPlanner.gain(amount: 45), EchoPlanner.gain(amount: 70)))
             case .background: out.append("But the level does not go on falling after that: steady background sound holds it up, not a room's echo. No Amount was suggested.")
             default: out.append("So these recordings need no Voice Isolation.")
             }
@@ -330,14 +388,26 @@ enum EchoReport {
     }
 }
 
-/// The screen an echo run asks its Amount on, after it has measured the room.
+/// The screen an echo run asks its Amount on, after it has measured the room: three presets and a field for any
+/// other Amount. The user asked for the presets on 2026-12-19, after listening to copies of a project at 25, 45 and 70
+/// ("45 is good … include those 3 values as presets, with a custom value input available").
 @MainActor
 enum EchoDialog {
+    /// The presets, as the screen names them.
+    static let presets: [(name: String, amount: Int)] = [("Light", 25), ("Medium", 45), ("Strong", 70)]
+
     /// A typed Amount: a whole number from 0 to 100.
     static func parse(_ text: String) -> Int? {
         let cleaned = text.replacingOccurrences(of: "%", with: "").replacingOccurrences(of: ",", with: ".").trimmingCharacters(in: .whitespaces)
         guard let value = Double(cleaned), value.isFinite, value >= 0, value <= 100 else { return nil }
         return Int(value.rounded())
+    }
+
+    /// The choice the screen opens on: the suggested preset. With nothing suggested it opens on an empty Custom field,
+    /// so that Return alone does nothing: a 0 there would take off Voice Isolation set on an earlier run.
+    static func opening(_ suggested: Int) -> (preset: Int?, typed: String) {
+        if let index = presets.firstIndex(where: { $0.amount == suggested }) { return (index, "") }
+        return (nil, suggested > 0 ? String(suggested) : "")
     }
 
     static func ask(_ finding: EchoFinding) -> Int? {
@@ -348,40 +418,79 @@ enum EchoDialog {
             _ = previous?.activate(options: [])
         }
         var message: String?
-        var typed = String(finding.suggested)
+        var (preset, typed) = opening(finding.suggested)
         while true {
-            let (alert, field) = screen(finding, typed: typed, message: message)
+            let (alert, choice) = screen(finding, preset: preset, typed: typed, message: message)
             NSApp.activate(ignoringOtherApps: true)
             guard alert.runModal() == .alertFirstButtonReturn else { return nil }
-            typed = field.stringValue
+            if let chosen = choice.preset { return presets[chosen].amount }
+            preset = nil
+            typed = choice.field.stringValue
             if let amount = parse(typed) { return amount }
-            message = "Type the Amount as a number from 0 to 100."
+            message = "Choose a strength, or type an Amount from 0 to 100 beside Custom. 0 takes Voice Isolation off again."
         }
     }
 
-    private static func screen(_ finding: EchoFinding, typed: String, message: String?) -> (NSAlert, NSTextField) {
+    /// The radio buttons and the field of the screen. Choosing a preset greys the field out, and typing in the field chooses "Custom".
+    final class Choice: NSObject, NSTextFieldDelegate {
+        var buttons = [NSButton]()
+        let custom = NSButton(radioButtonWithTitle: "Custom:", target: nil, action: nil)
+        let field = NSTextField(string: "")
+
+        /// The preset chosen. Nil when "Custom" is.
+        var preset: Int? { buttons.firstIndex { $0.state == .on } }
+
+        @objc func pick(_ sender: NSButton) {
+            choose(sender)
+            // Clicking "Custom" puts the cursor in its field. Not while the field is being typed in: taking the
+            // keyboard again there would select what is typed, and the next digit would replace it.
+            if sender === custom, field.currentEditor() == nil { field.window?.makeFirstResponder(field) }
+        }
+
+        private func choose(_ chosen: NSButton) {
+            for button in buttons + [custom] { button.state = button === chosen ? .on : .off }
+        }
+
+        func controlTextDidChange(_ notification: Notification) { choose(custom) }
+    }
+
+    private static func screen(_ finding: EchoFinding, preset: Int?, typed: String, message: String?) -> (NSAlert, Choice) {
         let alert = NSAlert()
         alert.messageText = "Reduce Project Echo"
-        alert.informativeText = message ?? (finding.summary + "\n\nVoice Isolation goes on \(MixReport.count(finding.clips, "clip")) of dialogue. 0 takes it off again.")
+        alert.informativeText = message ?? (finding.summary + "\n\nVoice Isolation goes on \(MixReport.count(finding.clips, "clip")) of dialogue. Custom 0 takes it off again.")
         alert.addButton(withTitle: "Reduce Echo")
         alert.addButton(withTitle: "Cancel")
-        let field = NSTextField(string: typed)
-        field.alignment = .right
-        field.font = .monospacedDigitSystemFont(ofSize: 13, weight: .regular)
-        field.widthAnchor.constraint(equalToConstant: 64).isActive = true
-        let label = NSTextField(labelWithString: "Voice Isolation amount:")
-        label.alignment = .right
-        let grid = NSGridView(views: [[label, field]])
+        let choice = Choice()
+        var rows = [[NSView]]()
+        for (index, item) in presets.enumerated() {
+            let button = NSButton(radioButtonWithTitle: "\(item.name): \(item.amount)", target: choice, action: #selector(Choice.pick(_:)))
+            button.state = index == preset ? .on : .off
+            choice.buttons.append(button)
+            rows.append([button, NSGridCell.emptyContentView])
+        }
+        choice.custom.target = choice
+        choice.custom.action = #selector(Choice.pick(_:))
+        choice.custom.state = preset == nil ? .on : .off
+        choice.field.stringValue = typed
+        choice.field.alignment = .right
+        choice.field.font = .monospacedDigitSystemFont(ofSize: 13, weight: .regular)
+        choice.field.widthAnchor.constraint(equalToConstant: 56).isActive = true
+        choice.field.delegate = choice
+        rows.append([choice.custom, choice.field])
+        let grid = NSGridView(views: rows)
+        grid.rowSpacing = 6
         grid.columnSpacing = 6
         grid.setFrameSize(grid.fittingSize)
         alert.accessoryView = grid
-        alert.window.initialFirstResponder = field
-        return (alert, field)
+        // The alert keeps the choice alive for as long as it is up.
+        objc_setAssociatedObject(alert, "choice", choice, .OBJC_ASSOCIATION_RETAIN)
+        if preset == nil { alert.window.initialFirstResponder = choice.field }
+        return (alert, choice)
     }
 
     /// Saves a picture of the screen without showing it.
     static func picture(to url: URL) -> Bool {
-        let (alert, _) = screen(EchoFinding(fall: -34, endings: 17, suggested: 70, clips: 15, verdict: .echo(70)), typed: "70", message: nil)
+        let (alert, _) = screen(EchoFinding(fall: -34, endings: 17, suggested: 45, clips: 15, verdict: .echo(45)), preset: 1, typed: "", message: nil)
         alert.window.appearance = NSAppearance(named: .aqua)
         alert.layout()
         guard let view = alert.window.contentView, let image = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return false }

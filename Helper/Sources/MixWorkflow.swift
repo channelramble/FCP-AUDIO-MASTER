@@ -223,7 +223,25 @@ struct AudioBalance {
         if let earlier { undo.entries = earlier.entries }
         let frameSeconds = timeline.frameSeconds
         func remember(_ id: String) {
-            guard let clip = original[id], !undo.entries.contains(where: { $0.id == id }) else { return }
+            guard let clip = original[id] else { return }
+            // An entry Reduce Project Echo made holds the clip's volume and Loudness only in passing. The balance
+            // records them afresh, as they are now, and keeps what the entry says about Voice Isolation.
+            var echo: MixUndoEntry?
+            if let index = undo.entries.firstIndex(where: { $0.id == id }) {
+                guard undo.entries[index].echoOnly == true else { return }
+                echo = undo.entries.remove(at: index)
+            }
+            defer {
+                if let echo, let index = undo.entries.firstIndex(where: { $0.id == id }) {
+                    undo.entries[index].isolation = echo.isolation
+                    undo.entries[index].isolationAmount = echo.isolationAmount
+                    undo.entries[index].isolated = echo.isolated
+                    undo.entries[index].isolationSet = echo.isolationSet
+                    undo.entries[index].isolationMedia = echo.isolationMedia
+                    undo.entries[index].isolationStart = echo.isolationStart
+                    undo.entries[index].isolationSeconds = echo.isolationSeconds
+                }
+            }
             // A piece cut from a clip the balancer evened out carries that clip's keyframes. What Undo must give it
             // back is what the clip had before any of this, which the clip's own entry holds.
             if clip.keyframed, let parent = undo.ride(for: id, media: clip.mediaKey, sourceStart: clip.sourceStart, seconds: Double(clip.frames) * frameSeconds, curve: clip.curve) {
@@ -256,7 +274,7 @@ struct AudioBalance {
         }
         // Without a saved record there is no Undo, so a record that cannot be written stops the run before it changes anything more.
         func save() throws {
-            guard undo.save() else { throw CaptionError("Could not save the undo record, so the audio balance stopped. Changes made so far are kept.") }
+            guard undo.save() else { throw CaptionError("Could not save the undo record, so the run stopped. Changes made so far are kept.") }
         }
 
         var result = ""
@@ -593,7 +611,8 @@ struct AudioBalance {
         func flatVolume(_ clip: MixClip) -> Double? {
             guard clip.keyframed else { return nil }
             let seconds = Double(clip.frames) * timeline.frameSeconds
-            guard let entry = before[clip.id] else {
+            // An entry Reduce Project Echo made says nothing about volume: such a clip counts as having none.
+            guard let entry = before[clip.id], entry.echoOnly != true else {
                 // No entry of its own: a piece, if it lies inside a clip that was evened out and still carries its line.
                 return record.covering(media: clip.mediaKey, sourceStart: clip.sourceStart, seconds: seconds, curve: clip.curve, besides: clip.id)?.volume
             }
@@ -606,20 +625,27 @@ struct AudioBalance {
         var pending = [MixUndoEntry]()
         var orphans = [String]()
         do {
-            let affected = timeline.clips.filter { before[$0.id] != nil || flatVolume($0) != nil }
+            /// What the record says about a clip's Voice Isolation: its own entry, or for a piece cut since from a
+            /// clip Reduce Project Echo set, that clip's.
+            func isolationEntry(_ clip: MixClip) -> MixUndoEntry? {
+                if let entry = before[clip.id] { return entry.isolated == true ? entry : nil }
+                guard clip.voiceIsolation else { return nil }
+                return record.isolationParent(media: clip.mediaKey, sourceStart: clip.sourceStart, seconds: Double(clip.frames) * timeline.frameSeconds, amount: clip.isolationAmount)
+            }
+            let affected = timeline.clips.filter { before[$0.id] != nil || flatVolume($0) != nil || isolationEntry($0) != nil }
             guard !affected.isEmpty else { throw CaptionError("None of the balanced clips are in this timeline any more.") }
             try await driver.zoom(toPointsPerFrame: 0.5)
             try await driver.calibrate(with: affected.map { target($0, 0) })
 
             // What is not as it was before the balance. A clip with anyone else's keyframes is beyond what Undo can restore.
             func off(_ clip: MixClip) -> Bool {
-                if clip.keyframed { return flatVolume(clip) != nil }
-                guard let entry = before[clip.id] else { return false }
+                if clip.keyframed { return flatVolume(clip) != nil || isolationOff(clip) }
+                guard let entry = before[clip.id], entry.echoOnly != true else { return isolationOff(clip) }
                 return abs(clip.volume - entry.volume) > 0.15 || abs((clip.gain ?? 0) - (entry.gain ?? 0)) > 0.6 || (entry.loudness && !clip.loudness) || loudnessOff(clip) || isolationOff(clip)
             }
             /// Voice Isolation that Reduce Project Echo set and that is not as it was before.
             func isolationOff(_ clip: MixClip) -> Bool {
-                guard let entry = before[clip.id], entry.isolated == true else { return false }
+                guard let entry = isolationEntry(clip) else { return false }
                 let was = entry.isolation ?? false
                 if clip.voiceIsolation != was { return true }
                 guard was, let amount = entry.isolationAmount else { return false }
@@ -635,7 +661,7 @@ struct AudioBalance {
             let needed = affected.filter(off).count
 
             let steps = affected.compactMap { clip -> ClipTarget? in
-                guard !clip.keyframed, let entry = before[clip.id] else { return nil }
+                guard !clip.keyframed, let entry = before[clip.id], entry.echoOnly != true else { return nil }
                 let change = Int((entry.volume - clip.volume).rounded())
                 return change == 0 ? nil : target(clip, change)
             }
@@ -650,21 +676,21 @@ struct AudioBalance {
                 }
                 // Whole steps cannot restore a value like -23.2, or one that was stopped at +12. Set those exactly.
                 let exact = timeline.clips.compactMap { clip -> (ClipTarget, Double)? in
-                    guard let entry = before[clip.id], !clip.keyframed, abs(entry.volume - clip.volume) > 0.05 else { return nil }
+                    guard let entry = before[clip.id], entry.echoOnly != true, !clip.keyframed, abs(entry.volume - clip.volume) > 0.05 else { return nil }
                     return (target(clip, 0), entry.volume)
                 }
                 let gains = timeline.clips.compactMap { clip -> ClipTarget? in
-                    guard let entry = before[clip.id], let now = clip.gain, abs(now - (entry.gain ?? 0)) > 0.3 else { return nil }
+                    guard let entry = before[clip.id], entry.echoOnly != true, let now = clip.gain, abs(now - (entry.gain ?? 0)) > 0.3 else { return nil }
                     return target(clip, Int((entry.gain ?? 0).rounded()))
                 }
-                let loud = timeline.clips.filter { before[$0.id]?.loudness == true && !$0.loudness && before[$0.id]?.dialled != true }
+                let loud = timeline.clips.filter { before[$0.id]?.loudness == true && !$0.loudness && before[$0.id]?.dialled != true && before[$0.id]?.echoOnly != true }
                 // Loudness a balance set goes back to what it was: off, or on with the Amount and Uniformity it had.
                 let dialled = timeline.clips.filter(loudnessOff).map { clip -> MixDriver.LoudnessTarget in
                     let entry = before[clip.id]!
                     return MixDriver.LoudnessTarget(clip: target(clip, 0), on: entry.loudness, amount: entry.loudness ? entry.amount : nil, uniformity: entry.loudness ? entry.uniformity : nil, shows: clip.loudnessAmount)
                 }
                 let isolated = timeline.clips.filter(isolationOff).map { clip -> MixDriver.IsolationTarget in
-                    let entry = before[clip.id]!
+                    let entry = isolationEntry(clip)!
                     return MixDriver.IsolationTarget(clip: target(clip, 0), on: entry.isolation ?? false, amount: entry.isolation == true ? entry.isolationAmount : nil, shows: clip.isolationAmount)
                 }
                 if exact.isEmpty && gains.isEmpty && loud.isEmpty && flattened.isEmpty && dialled.isEmpty && isolated.isEmpty { break }
@@ -688,6 +714,8 @@ struct AudioBalance {
             for piece in still where before[piece.id] == nil {
                 if let parent = record.ride(for: piece.id, media: piece.mediaKey, sourceStart: piece.sourceStart, seconds: Double(piece.frames) * timeline.frameSeconds, curve: piece.curve),
                    !pending.contains(where: { $0.id == parent.id }) { pending.append(parent) }
+                // The same for a piece of a clip Reduce Project Echo set.
+                if let parent = isolationEntry(piece), !pending.contains(where: { $0.id == parent.id }) { pending.append(parent) }
                 orphans.append(piece.name)
             }
             restored = max(0, needed - still.count)
