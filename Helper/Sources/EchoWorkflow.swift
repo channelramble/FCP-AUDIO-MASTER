@@ -2,7 +2,7 @@ import AppKit
 
 /// What listening to a project's dialogue recordings found.
 struct EchoFinding {
-    /// The middle fall a tenth of a second after a phrase, in dB. Nil when too few phrase endings were found to say.
+    /// The middle fall 0.15 s after a phrase, in dB. Nil when too few phrase endings were found to say.
     var fall: Double?
     /// Phrase endings the figure rests on.
     var endings = 0
@@ -18,8 +18,8 @@ struct EchoFinding {
 
     /// One line for the screen.
     var summary: String {
-        guard let fall else { return "Too few pauses in the dialogue to measure the room. Pick an Amount by ear: 50 is mild, 75 strong." }
-        let measured = String(format: "A tenth of a second after a phrase the sound is %.0f dB down. A dry room is %.0f down.", -fall, -EchoPlanner.dry)
+        guard let fall else { return "Too few pauses in the dialogue to measure the room. Pick an Amount by ear: 25 is mild, 45 middling, 70 strong." }
+        let measured = String(format: "Just after a phrase ends the sound is %.0f dB down. In a dry room it is %.0f down.", -fall, -EchoPlanner.dry)
         switch verdict {
         case .background: return String(format: "After a phrase the sound stays %.0f dB down. That is steady background sound, not echo, and Voice Isolation would take the background away with it. Type an Amount only if you want that.", -fall)
         case .dry: return measured + " These recordings do not sound echoey."
@@ -109,7 +109,11 @@ struct EchoReduction {
         for clip in dialogue {
             var line = Line(clip: clip)
             let reading = readings[clip.mediaKey ?? clip.id] ?? EchoReading()
-            if !clip.narration, !EchoPlanner.isTalk(reading) {
+            // A clip the editor has turned well down plays as background under something else: the sound of a
+            // product shot kept low under the talk. That is not the voice to clean up.
+            if clip.volume <= EchoPlanner.background {
+                line.note = String(format: "turned down to %.0f dB as background, left alone", clip.volume)
+            } else if !clip.narration, !EchoPlanner.isTalk(reading) {
                 try Task.checkCancellation()
                 listened += 1
                 if listened % 5 == 1 { status("Reducing echo: listening for words…") }
@@ -263,6 +267,9 @@ struct EchoReduction {
 }
 
 extension EchoPlanner {
+    /// A clip at or under this volume is background, not the dialogue. The balance sets dialogue to -4 or +1.
+    static let background = -12.0
+
     /// Whether a recording is mostly someone talking, going by its levels alone: speech for a quarter of its length
     /// and three seconds or more. A product shot with a few noises in it is not, and then the words decide.
     static func isTalk(_ reading: EchoReading) -> Bool {
@@ -278,10 +285,10 @@ enum EchoReport {
         out += notes
         if !notes.isEmpty { out.append("") }
         if let fall = finding.fall {
-            out.append(String(format: "The room: a tenth of a second after a phrase ends, the sound is %.0f dB down (from %d phrase endings).", -fall, finding.endings))
+            out.append(String(format: "The room: 0.15 s after a phrase ends, the sound is %.0f dB down (from %d phrase endings).", -fall, finding.endings))
             out.append(String(format: "A recording that does not sound echoey is about %.0f dB down by then.", -EchoPlanner.dry))
             switch finding.verdict {
-            case .echo(let suggested): out.append("That is \(Int((fall - EchoPlanner.dry).rounded())) dB short, which Voice Isolation at \(suggested) makes up.")
+            case .echo(let suggested): out.append(String(format: "That is %.0f dB short. Voice Isolation at \(suggested) takes about %.0f dB off.", fall - EchoPlanner.dry, EchoPlanner.gain(amount: suggested)))
             case .background: out.append("But the level does not go on falling after that: steady background sound holds it up, not a room's echo. No Amount was suggested.")
             default: out.append("So these recordings need no Voice Isolation.")
             }
@@ -296,7 +303,7 @@ enum EchoReport {
             out.append("Voice Isolation \(amount): set on \(MixReport.count(changed.count, "clip")) of dialogue.")
             let already = lines.filter { $0.note.isEmpty && !$0.change }.count
             if already > 0 { out.append("Already there: \(MixReport.count(already, "clip")).") }
-            if let fall = finding.fall { out.append(String(format: "Expect the sound about %.0f dB down a tenth of a second after a phrase.", -EchoPlanner.expected(fall, amount: amount))) }
+            if let fall = finding.fall { out.append(String(format: "Expect the sound about %.0f dB down 0.15 s after a phrase.", -EchoPlanner.expected(fall, amount: amount))) }
             out.append("Voice Isolation is in each clip's Audio inspector, under Audio Enhancements. Lower the Amount there if a voice sounds thin or clipped.")
         }
         if !failed.isEmpty { out.append("NOT SET: \(MixReport.count(failed.count, "clip")). Run the command again.") }
@@ -374,7 +381,7 @@ enum EchoDialog {
 
     /// Saves a picture of the screen without showing it.
     static func picture(to url: URL) -> Bool {
-        let (alert, _) = screen(EchoFinding(fall: -28, endings: 17, suggested: 70, clips: 42, verdict: .echo(70)), typed: "70", message: nil)
+        let (alert, _) = screen(EchoFinding(fall: -34, endings: 17, suggested: 70, clips: 15, verdict: .echo(70)), typed: "70", message: nil)
         alert.window.appearance = NSAppearance(named: .aqua)
         alert.layout()
         guard let view = alert.window.contentView, let image = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return false }

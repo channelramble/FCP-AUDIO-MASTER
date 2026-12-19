@@ -598,6 +598,64 @@ import AppKit
                 } else { lines.append("no inspector") }
                 if let earlier, earlier.string("AXDescription") != "Audio Inspector" { _ = earlier.press(); try await Task.sleep(nanoseconds: 300_000_000) }
                 if !wasOpen { _ = toggle?.press() }
+            case "isomap":
+                // How Final Cut stores a Voice Isolation Amount: isomap <project> <clip label>. Moves the Amount slider of
+                // one clip that has Voice Isolation on through its travel, and for each stop notes the Amount the
+                // inspector shows and the mix the copied clip holds. Puts the slider, selection and clipboard back.
+                guard rest.count > 1, fcp.projectName == rest[0] else { lines.append("not on \(rest.first ?? "?"): \(fcp.projectName)"); break }
+                var found: AXUIElement?
+                func look(_ parent: AXUIElement) {
+                    for child in parent.children where found == nil {
+                        if child.role == "AXLayoutItem" { if TimelineItem(child).label == rest[1] { found = child } }
+                        else if child.role == "AXGroup" { look(child) }
+                    }
+                }
+                look(fcp.area)
+                let before = fcp.selected
+                guard let found, fcp.select([found]) else { lines.append("could not select \(rest[1])"); break }
+                try await Task.sleep(nanoseconds: 700_000_000)
+                guard let inspector = fcp.window.firstDescendant(depth: 18, skipping: FinalCut.panelsToSkip.union(["AXScrollArea"]), matching: { $0.role == "AXScrollArea" && $0.string("AXDescription") == "inspector" }) else { lines.append("no inspector"); break }
+                func after(_ wanted: String) -> AXUIElement? {
+                    var seen = false, hit: AXUIElement?
+                    func walk(_ element: AXUIElement, _ depth: Int) {
+                        guard depth < 14, hit == nil else { return }
+                        let description = element.string("AXDescription")
+                        if description == "voice isolation check box" { seen = true }
+                        else if seen, description == wanted { hit = element; return }
+                        else if seen, description.hasSuffix("check box") { seen = false }
+                        for child in element.children { walk(child, depth + 1) }
+                    }
+                    walk(inspector, 0)
+                    return hit
+                }
+                guard let slider = after("amount slider") else { lines.append("no Voice Isolation amount slider"); break }
+                let low = (slider.attribute("AXMinValue") as? NSNumber)?.doubleValue ?? 0, high = (slider.attribute("AXMaxValue") as? NSNumber)?.doubleValue ?? 1
+                let start = (slider.attribute("AXValue") as? NSNumber)?.doubleValue ?? 0
+                lines.append("slider \(low) to \(high), at \(start), shows \(after("amount scrubber")?.attribute("AXValue") as? String ?? "?")")
+                let pasteboard = NSPasteboard.general
+                let saved = ClipboardSnapshot(pasteboard)
+                func stored() async throws -> String {
+                    let change = pasteboard.changeCount
+                    try await fcp.choose(["Edit", "Copy"])
+                    for _ in 0..<30 where pasteboard.changeCount == change { try await Task.sleep(nanoseconds: 100_000_000) }
+                    guard let data = pasteboard.data(forType: NSPasteboard.PasteboardType(finalCutClipboardType)),
+                          let mark = data.range(of: Data("<parameter name=\"Wet/Dry Mix\"".utf8)),
+                          let key = data.range(of: Data(" value=\"".utf8), in: mark.upperBound..<data.count),
+                          let end = data.range(of: Data("\"".utf8), in: key.upperBound..<data.count) else { return "?" }
+                    return String(data: data[key.upperBound..<end.lowerBound], encoding: .utf8) ?? "?"
+                }
+                lines.append("slider\tshown\tstored")
+                for step in [0.0, 0.05, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0] {
+                    guard fcp.projectName == rest[0], after("amount slider")?.set("AXValue", (low + (high - low) * step) as CFNumber) == true else { lines.append("stopped at \(step)"); break }
+                    try await Task.sleep(nanoseconds: 350_000_000)
+                    let shown = after("amount scrubber")?.attribute("AXValue")
+                    lines.append("\(step)\t\((shown as? String) ?? (shown as? NSNumber)?.stringValue ?? "?")\t\(try await stored())")
+                }
+                _ = after("amount slider")?.set("AXValue", start as CFNumber)
+                try await Task.sleep(nanoseconds: 350_000_000)
+                lines.append("back at \(after("amount scrubber")?.attribute("AXValue") as? String ?? "?"), stored \(try await stored())")
+                saved.restore(to: pasteboard)
+                _ = fcp.select(before)
             case "inspector":
                 // What the inspector is showing: its tabs and the first texts in it.
                 let quick = FinalCut.panelsToSkip.union(["AXScrollArea"])

@@ -1,12 +1,13 @@
 # FCP Audio Master
 
-A Final Cut Pro extension that mixes a project's audio, sets the music under the voices, and writes captions automatically. It adds four commands to **Final Cut Pro → Services**:
+A Final Cut Pro extension that mixes a project's audio, sets the music under the voices, takes a room's echo off the voices, and writes captions automatically. It adds five commands to **Final Cut Pro → Services**:
 
 | Command | What it does |
 | --- | --- |
 | **Balance Project Audio** | Audio mixing. Every speaking clip is brought to one level with Final Cut's own Loudness, set for each clip, under a limit you choose. It never touches music. |
 | **Balance Project Music** | Music mixing. Every music track is set under the speech. It never touches anything else. |
-| **Undo Audio Balance** | Puts every clip back as it was before either balance. |
+| **Reduce Project Echo** | Echo. Measures how echoey the room of your recordings is and sets Final Cut's own Voice Isolation on every speaking clip, at an amount you confirm. |
+| **Undo Audio Balance** | Puts every clip back as it was before any of the three. |
 | **Generate Quoted Captions** (⇧⌘J) | Automatic captions. Transcribes the selected clip on your Mac and adds editable titles with the spoken words in quotation marks. |
 
 Everything runs on your Mac. Nothing is uploaded.
@@ -55,6 +56,19 @@ A project balanced with an earlier version is carried over: volume keyframes tha
 - **Music** (sound files of eight seconds or longer, and shorter pieces cut from the same files) is set about 24 dB under the speech: audible, in the background. The speech is taken as it plays now, with whatever Loudness, Uniformity and volume each clip has, so balance the voices first.
 - **A track cut into pieces** gets one volume for all its pieces, taken from the longest one. A quiet ending is not raised while the rest is lowered, so there is no jump at a cut.
 - Each track is also measured in the range where voices sit, 300 to 3400 Hz. A track that is busy there is set up to 3 dB lower, so it does not compete with the words. A track with little there is set slightly higher.
+
+### Reduce Project Echo: the room
+
+For voices recorded in a room that rings. Choose **Final Cut Pro → Services → Reduce Project Echo** with the project open. Nothing needs to be selected.
+
+- **It measures the room first.** It listens to every recording your dialogue is cut from, finds the moments where you stop talking, and reads how far the sound has fallen 0.15 seconds later. In a room that does not sound echoey it is 43 to 50 dB down by then. In an echoey one the room is still sounding, and it is only about 34 dB down.
+- **Then it asks.** A screen shows what it measured and the **Voice Isolation amount** it suggests. Change the number if you like, or type 0 to take the command's Voice Isolation off again.
+- **Then it sets Voice Isolation** to that amount on every clip of dialogue. Voice Isolation is Final Cut's own enhancement in the Audio inspector, so you can see it on each clip afterwards and change it by hand.
+- **What Voice Isolation can do.** Measured through Final Cut: at 25 the room's tail is 3.5 dB lower, at 45 about 7 dB, at 70 about 9.5 dB. It does not change the level of the speech itself, so a balance you made before stands, and the two commands can be run in either order. The very first reflections of a room, within a tenth of a second, it hardly touches at any amount. It suggests 70 at most. Higher amounts start to cut into the voice.
+- **Background sound is not echo.** In a shop or on the street the level after a phrase is held up by the place itself. The command tells the two apart and suggests nothing there, because Voice Isolation would take the sound of the place away as well. You can still type an amount.
+- **What it leaves alone:** clips without speech, such as product shots with their own sound; clips you have turned down to −12 dB or lower to sit under the talk; recordings that are not echoey, when a project mixes rooms; and any clip where you set Voice Isolation yourself.
+
+It takes a snapshot first and writes a report like the balance commands, and **Undo Audio Balance** puts Voice Isolation back as it was along with everything else.
 
 ### What it leaves alone
 
@@ -183,6 +197,7 @@ The helper has flags for trying things without changing a project. Run it as `"/
 
 - `--check` prints the installed version and whether the Accessibility permission is on.
 - `--balance-music-plan <folder>` does the same for **Balance Project Music**.
+- `--echo-plan <folder>` does the same for **Reduce Project Echo** and writes `echo-plan.txt`. Add `--echo-amount <number>` to rehearse a given amount.
 - `--balance-plan <folder>` rehearses an audio balance on the open project. It measures and writes the report it would produce into that folder, and changes nothing. It also writes `clips.tsv`, every clip's measurements and planned change, and `timeline.archive`, the copy of the timeline it read.
 - `--rehearse <folder>` rehearses captions for the selected clip. It writes the recognized words and the titles it would paste into that folder.
 

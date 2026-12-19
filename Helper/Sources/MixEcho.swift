@@ -4,8 +4,8 @@ import AVFoundation
 ///
 /// A voice close to a microphone stops within a few hundredths of a second. In an echoey room the sound that comes back
 /// off the walls holds the level up after the voice has stopped. So: find the moments where speech is followed by a
-/// pause, and read the level a tenth of a second later against the level of the phrase. A dry recording is 36 to 43 dB
-/// down by then, an echoey one 28 (measured on the user's recordings from two rooms, `Tools/qa/echo-notes.md`).
+/// pause, and read the level 0.15 s later against the level of the phrase. A dry recording is 43 to 50 dB down by
+/// then, an echoey one 34 (measured on the user's recordings from two rooms, `Tools/qa/echo-notes.md`).
 struct EchoReading {
     /// For each phrase ending found: the level 100, 150 and 200 ms after it, in dB against the phrase.
     var endings = [[Double]]()
@@ -16,8 +16,12 @@ struct EchoReading {
 
     static let steps = [0.10, 0.15, 0.20]
 
-    /// The middle fall after 100 ms. Nil with fewer endings than can be trusted.
-    var fall: Double? { endings.count >= EchoPlanner.fewest ? EchoReading.median(endings.map { $0[0] }) : nil }
+    /// The middle fall after 150 ms. Nil with fewer endings than can be trusted.
+    ///
+    /// Why 150 and not 100: the first tenth of a second after a phrase is the room's first reflections, and Voice
+    /// Isolation in Final Cut hardly touches those (5 dB at most, at any Amount). What it takes away is the tail
+    /// after them, and that is also what is heard as echo.
+    var fall: Double? { endings.count >= EchoPlanner.fewest ? EchoReading.median(endings.map { $0[1] }) : nil }
 
     /// How much further the sound has fallen at 200 ms than at 100 ms. In a room, dry or echoey, it keeps falling:
     /// 14 to 16 dB. Under steady background sound (a shop, a street, a fan) it has nowhere to fall to and stays put.
@@ -172,19 +176,22 @@ struct EchoBand {
 
 /// Chooses how much Voice Isolation an echoey recording gets.
 ///
-/// Voice Isolation is a mix: at Amount 75 a quarter of the untreated sound is left, so what the room adds drops by
-/// 12 dB at most, at 50 by 6 dB. Measured on the user's recordings: 5 dB at 50, 9 dB at 75, 23 dB at 100, where the
-/// voice starts to sound gated. So the Amount follows from how many dB the fall after a phrase is short of a dry
-/// recording's.
+/// Measured through Final Cut itself (an export of the same recordings at several Amounts, read at the same phrase
+/// endings, `Tools/qa/echo-notes.md`): 0.15 s after a phrase the sound is 3.5 dB further down at Amount 25, 6.8 dB at
+/// 45 and 9.5 dB at 70, which is 13.3 dB for every tenfold of the Amount. So the Amount follows from how many dB the
+/// fall after a phrase is short of a dry recording's.
 enum EchoPlanner {
     /// Phrase endings needed before a recording's own figure is believed.
     static let fewest = 6
-    /// The fall after 100 ms of a recording that does not sound echoey (the user's older room: -36 to -41).
-    static let dry = -38.0
+    /// The fall after 150 ms of a recording that does not sound echoey. The user's older room: -43 to -50.
+    static let dry = -44.0
     /// A shortfall under this is left alone.
     static let least = 3.0
-    /// The most Voice Isolation given without being asked.
-    static let most = 80
+    /// The most Voice Isolation suggested without being asked.
+    static let most = 70
+
+    /// How many dB further down the sound is 0.15 s after a phrase, with Voice Isolation at an Amount.
+    static func gain(amount: Int) -> Double { amount < 15 ? 0 : 13.3 * log10(Double(amount)) - 15.1 }
 
     /// A slide under this, from 100 to 200 ms after a phrase, is background sound holding the level up, not echo.
     /// Measured on the user's folders: shops and streets 2 to 5 dB, rooms 11 to 18.
@@ -209,17 +216,14 @@ enum EchoPlanner {
         return slide < steady ? .background : .echo(wanted)
     }
 
-    /// The Amount for a fall after 100 ms, in steps of 5. Zero when the recording is dry enough.
+    /// The Amount for a fall after 150 ms, in steps of 5. Zero when the recording is dry enough.
     static func amount(for fall: Double) -> Int {
         let short = fall - dry
         guard short >= least else { return 0 }
-        let mix = 100 * (1 - pow(10, -short / 20))
-        return min(most, Int((mix / 5).rounded()) * 5)
+        let amount = pow(10, (short + 15.1) / 13.3)
+        return min(most, max(15, Int((amount / 5).rounded()) * 5))
     }
 
     /// The fall to expect after Voice Isolation at an Amount.
-    static func expected(_ fall: Double, amount: Int) -> Double {
-        guard amount > 0 else { return fall }
-        return fall + max(-23, 20 * log10(max(0.07, 1 - Double(amount) / 100)) * 0.8)
-    }
+    static func expected(_ fall: Double, amount: Int) -> Double { fall - gain(amount: amount) }
 }

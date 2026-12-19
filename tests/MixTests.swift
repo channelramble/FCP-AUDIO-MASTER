@@ -586,19 +586,24 @@ import Foundation
         let echoRoom = EchoMeter.reading(EchoMeter.levels(phrases(tail: 0.6), rate: 48_000))
         let shop = EchoMeter.reading(EchoMeter.levels(phrases(tail: 0, hiss: 0.014), rate: 48_000))
         expect(dryRoom.endings.count >= 15 && echoRoom.endings.count >= 15, "every phrase ending is found (\(dryRoom.endings.count), \(echoRoom.endings.count))")
-        expect(dryRoom.fall != nil && dryRoom.fall! < -45 && EchoPlanner.verdict(dryRoom) == .dry, "a dry recording falls fast and needs nothing (\(dryRoom.fall ?? 0))")
-        expect(echoRoom.fall != nil && (-34 ... -20).contains(echoRoom.fall!), "an echoey room holds the level up (\(echoRoom.fall ?? 0))")
-        if case .echo(let amount) = EchoPlanner.verdict(echoRoom) { expect((45...80).contains(amount), "and gets a strong Amount (\(amount))") } else { expect(false, "an echoey room is called echo (\(EchoPlanner.verdict(echoRoom)))") }
+        expect(dryRoom.fall != nil && dryRoom.fall! < -50 && EchoPlanner.verdict(dryRoom) == .dry, "a dry recording falls fast and needs nothing (\(dryRoom.fall ?? 0))")
+        expect(echoRoom.fall != nil && (-40 ... -22).contains(echoRoom.fall!), "an echoey room holds the level up (\(echoRoom.fall ?? 0))")
+        if case .echo(let amount) = EchoPlanner.verdict(echoRoom) { expect((25...70).contains(amount), "and gets a real Amount (\(amount))") } else { expect(false, "an echoey room is called echo (\(EchoPlanner.verdict(echoRoom)))") }
         expect(EchoPlanner.verdict(shop) == .background, "steady background sound is not echo (\(shop.fall ?? 0), slide \(shop.slide ?? 0))")
         expect(EchoPlanner.verdict(EchoReading()) == .unknown && EchoReading().fall == nil, "no phrase endings, no verdict")
         expect(abs(dryRoom.speech - 12) < 2 && EchoPlanner.isTalk(dryRoom) && !EchoPlanner.isTalk(EchoReading(endings: [], speech: 2, seconds: 60)), "a recording that is mostly speech is talk")
         // The Amount follows from the shortfall: a quarter of the sound left in takes 12 dB off the room.
-        expect(EchoPlanner.amount(for: -38) == 0 && EchoPlanner.amount(for: -36) == 0 && EchoPlanner.amount(for: -28) == 70 && EchoPlanner.amount(for: -32) == 50, "Amounts for a dry, a nearly dry, the user's new and a mildly echoey room")
+        expect(EchoPlanner.amount(for: -46) == 0 && EchoPlanner.amount(for: -42) == 0 && EchoPlanner.amount(for: -37.2) == 45 && EchoPlanner.amount(for: -34.5) == 70 && EchoPlanner.amount(for: -40.5) == 25, "Amounts for a dry, a nearly dry, a middling, the user's new and a mildly echoey room")
         expect(EchoPlanner.amount(for: -10) == EchoPlanner.most, "the Amount stops at \(EchoPlanner.most)")
-        expect(abs(EchoPlanner.expected(-28, amount: 75) + 37.6) < 1 && EchoPlanner.expected(-28, amount: 0) == -28, "what to expect afterwards")
+        expect(abs(EchoPlanner.gain(amount: 25) - 3.5) < 0.2 && abs(EchoPlanner.gain(amount: 45) - 6.8) < 0.2 && abs(EchoPlanner.gain(amount: 70) - 9.5) < 0.2 && EchoPlanner.gain(amount: 0) == 0, "what Voice Isolation takes off, as measured through Final Cut")
+        expect(abs(EchoPlanner.expected(-34.5, amount: 70) + 44) < 0.5 && EchoPlanner.expected(-34, amount: 0) == -34, "what to expect afterwards")
+        // The Amount the inspector shows against the mix Final Cut stores, as measured.
+        for (amount, mix) in [(0.0, 0.0), (5, 5), (10, 16.9518), (20, 41.9518), (30, 56.5759), (50, 75), (70, 87.1357), (90, 96.1999), (100, 100)] {
+            expect(abs(MixTimeline.isolationMix(amount: amount) - mix) < 0.01 && abs(MixTimeline.isolationAmount(mix: mix) - amount) < 0.01, "Amount \(amount) is a mix of \(mix)")
+        }
         // Voice Isolation as Final Cut stores it.
         let isolation = "<parameter name=\"AUSoundIsolation\" id=\"1\"><flags>4263984</flags><parameter name=\"Parameters\" id=\"2\"><parameter name=\"Wet/Dry Mix\" id=\"0\"><flags>16</flags><curve type=\"1\" default=\"100\" value=\"75\" round=\"0\"><min>-100</min></curve></parameter></parameter></parameter>"
-        expect(MixTimeline.isolationAmount(Data(isolation.utf8)) == 75 && MixTimeline.isolationAmount(Data("<parameter name=\"Compressor\"/>".utf8)) == nil, "the Voice Isolation Amount is read from its settings")
+        expect(MixTimeline.isolationAmount(Data(isolation.utf8)) == 50 && MixTimeline.isolationAmount(Data("<parameter name=\"Compressor\"/>".utf8)) == nil, "the Voice Isolation Amount is read from its settings")
         expect(EchoDialog.parse("70") == 70 && EchoDialog.parse(" 62.6 % ") == 63 && EchoDialog.parse("0") == 0 && EchoDialog.parse("101") == nil && EchoDialog.parse("lots") == nil, "the Amount is read as typed")
 
         // Timecode to frames, including drop-frame.

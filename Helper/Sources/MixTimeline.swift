@@ -162,8 +162,11 @@ extension MixTimeline {
         return (max(0, min(100, 100 - threshold)), max(0, min(100, uniformity)))
     }
 
-    /// The Amount of a Voice Isolation enhancement, from its settings. Final Cut stores it as the mix of the system's
-    /// Sound Isolation audio unit: 75 means a quarter of the untreated sound is left in.
+    /// The Amount of a Voice Isolation enhancement as the inspector shows it, from its settings.
+    ///
+    /// Final Cut stores the mix of the system's Sound Isolation audio unit, and the Amount is not that mix: every
+    /// doubling of the Amount adds 25 to it. Amount 50 is a mix of 75, 100 is 100, 25 is 50, and under about 8 the two
+    /// are the same number (measured 2026-12-19 by moving the slider and copying the clip: `isomap` in the probe).
     static func isolationAmount(_ settings: Data?) -> Double? {
         guard let settings, let xml = String(data: settings, encoding: .utf8),
               let parameter = xml.range(of: "<parameter name=\"Wet/Dry Mix\""),
@@ -171,7 +174,21 @@ extension MixTimeline {
               let key = xml.range(of: " value=\"", range: curve.upperBound..<xml.endIndex),
               let end = xml.range(of: "\"", range: key.upperBound..<xml.endIndex),
               let value = Double(xml[key.upperBound..<end.lowerBound]) else { return nil }
-        return max(0, min(100, value))
+        return isolationAmount(mix: value)
+    }
+
+    /// The mix, 0 to 100, that a Voice Isolation Amount stands for.
+    static func isolationMix(amount: Double) -> Double {
+        let amount = max(0, min(100, amount))
+        return amount <= 0 ? 0 : max(amount, min(100, 75 + 25 * log2(amount / 50)))
+    }
+
+    /// The Voice Isolation Amount that gives a mix.
+    static func isolationAmount(mix: Double) -> Double {
+        let mix = max(0, min(100, mix))
+        let curved = 50 * pow(2, (mix - 75) / 25)
+        // Under the crossing, near 8, the Amount is the mix itself.
+        return curved >= mix ? mix : curved
     }
 
     static func switchedOff(_ settings: Data?) -> Bool {
