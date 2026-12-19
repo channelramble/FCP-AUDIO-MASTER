@@ -109,27 +109,51 @@ final class MixDriver {
             }
             _ = fcp.area.set("AXFocused", kCFBooleanTrue)
             var data: Data?
+            var failure: Error?
+            var again = false
             do {
-                // However this ends, even stopped halfway, the whole timeline must not stay selected.
-                defer { if before.isEmpty || !fcp.select(before) { _ = fcp.select([]) } }
                 do {
                     try await fcp.choose(["Edit", "Select All"])
                 } catch let error as CaptionError {
                     // Final Cut can be slow to take the keyboard. Unless a window is in the way, or this was the last try, try again.
                     if fcp.blockingWindow != nil || attempt == 3 { throw error }
-                    try await Task.sleep(nanoseconds: 1_000_000_000)
-                    continue
+                    again = true
                 }
-                try await Task.sleep(nanoseconds: 700_000_000)
-                let change = pasteboard.changeCount
-                try await fcp.choose(["Edit", "Copy"])
-                for _ in 0..<80 where pasteboard.changeCount == change { try await Task.sleep(nanoseconds: 100_000_000) }
-                data = pasteboard.changeCount != change ? pasteboard.data(forType: type) : nil
+                if !again {
+                    try await Task.sleep(nanoseconds: 700_000_000)
+                    let change = pasteboard.changeCount
+                    try await fcp.choose(["Edit", "Copy"])
+                    for _ in 0..<80 where pasteboard.changeCount == change { try await Task.sleep(nanoseconds: 100_000_000) }
+                    data = pasteboard.changeCount != change ? pasteboard.data(forType: type) : nil
+                }
+            } catch {
+                failure = error
+            }
+            // However this ended, even stopped halfway, the whole timeline must not stay selected.
+            await Self.restore(before, in: fcp)
+            if let failure { throw failure }
+            if again {
+                try await Task.sleep(nanoseconds: 1_000_000_000)
+                continue
             }
             if let data, data.count > 1000 { return data }
             try await Task.sleep(nanoseconds: 1_500_000_000)
         }
         throw CaptionError("Final Cut would not copy the timeline. Click in the timeline and try again.")
+    }
+
+    /// Selects what was selected before, or nothing.
+    ///
+    /// Setting an empty selection from outside does not always take: after a copy with nothing selected beforehand,
+    /// a whole 300-clip timeline was once left selected, one stray key away from being deleted. So the result is
+    /// checked, and Final Cut's own Deselect All is the fallback.
+    static func restore(_ selection: [AXUIElement], in fcp: FinalCut) async {
+        if !selection.isEmpty, fcp.select(selection) { return }
+        _ = fcp.select([])
+        try? await Task.sleep(nanoseconds: 150_000_000)
+        guard !fcp.selected.isEmpty else { return }
+        // A stopped run is a cancelled task, in which menu commands fail at once. A task of its own is not.
+        await Task { @MainActor in _ = try? await fcp.choose(["Edit", "Deselect All"]) }.value
     }
 
     func snapshot() async throws -> Data { try await Self.copyTimeline(fcp) }
@@ -174,7 +198,7 @@ final class MixDriver {
         }
         try? await Task.sleep(nanoseconds: 300_000_000)
         let reselected = !selection.isEmpty && fcp.select(selection)
-        if !reselected { _ = fcp.select([]) }
+        if !reselected { await Self.restore([], in: fcp) }
         // The inspector's tabs only exist while a clip is selected, and Final Cut builds them anew for each selection.
         // So the tab that was showing is found again by its name, once the selection is back.
         if reselected, let earlierTab {
@@ -521,6 +545,111 @@ final class MixDriver {
                 try await pause(400)
             }
             if (control("loudness check box")?.attribute("AXValue") as? NSNumber)?.intValue == wanted { done.insert(target.id) }
+        }
+        _ = fcp.select([])
+        return done
+    }
+
+    // MARK: Loudness
+
+    /// What Loudness should be on one clip. `shows` is the Amount the clip has now, when it has one: until the
+    /// inspector shows that, it is still showing the clip before.
+    struct LoudnessTarget {
+        var clip: ClipTarget
+        var on = true
+        var amount: Double?
+        var uniformity: Double?
+        var shows: Double?
+    }
+
+    /// A control of the inspector that comes after another, before the next check box. Several sections of the Audio
+    /// inspector have an "amount slider": the one for Loudness is the first after the Loudness check box.
+    private func control(_ wanted: String, after anchor: String) -> AXUIElement? {
+        for container in inspectorContainers where !container.role.isEmpty {
+            var seen = false, found: AXUIElement?
+            func walk(_ element: AXUIElement, _ depth: Int) {
+                guard depth < 14, found == nil else { return }
+                let description = element.string("AXDescription")
+                if description == anchor { seen = true }
+                else if seen, description == wanted { found = element; return }
+                else if seen, description.hasSuffix("check box") { seen = false }
+                for child in element.children { walk(child, depth + 1) }
+            }
+            walk(container, 0)
+            if let found { return found }
+        }
+        return nil
+    }
+
+    /// The number a control shows, whether it holds a number or text such as "42.0".
+    private func number(_ element: AXUIElement?) -> Double? {
+        guard let value = element?.attribute("AXValue") else { return nil }
+        if let number = value as? NSNumber { return number.doubleValue }
+        return Double((value as? String ?? "").replacingOccurrences(of: "−", with: "-").filter { "0123456789.-".contains($0) })
+    }
+
+    /// Homes a slider in on the value the text field beside it shows.
+    private func turn(_ slider: () -> AXUIElement?, shown: () -> Double?, to wanted: Double, within tolerance: Double) async throws -> Double? {
+        guard let first = slider() else { return nil }
+        if let now = shown(), abs(now - wanted) <= tolerance { return now }
+        var low = (first.attribute("AXMinValue") as? NSNumber)?.doubleValue ?? 0
+        var high = (first.attribute("AXMaxValue") as? NSNumber)?.doubleValue ?? 1
+        // A straight guess first: these sliders run evenly from 0 to 100. The ends matter most, since halving never reaches them.
+        let guess = low + (high - low) * max(0, min(1, wanted / 100))
+        if slider()?.set("AXValue", guess as CFNumber) == true {
+            try await pause(220)
+            if let now = shown(), abs(now - wanted) <= tolerance { return now }
+        }
+        for _ in 0..<16 {
+            let middle = (low + high) / 2
+            guard slider()?.set("AXValue", middle as CFNumber) == true else { break }
+            try await pause(200)
+            guard let now = shown() else { break }
+            if abs(now - wanted) <= tolerance { return now }
+            if now < wanted { low = middle } else { high = middle }
+        }
+        return shown()
+    }
+
+    /// Sets the Loudness enhancement on each clip through the Audio inspector: its check box, Uniformity and Amount.
+    /// Returns the ids of the clips whose controls then read as asked. The caller reads the timeline again to be sure.
+    func setLoudness(_ targets: [LoudnessTarget]) async throws -> Set<String> {
+        guard !targets.isEmpty else { return [] }
+        var done = Set<String>()
+        for (index, target) in targets.enumerated() {
+            progress("Balancing audio: Loudness, clip \(index + 1) of \(targets.count)…")
+            guard try await select(target.clip) else { continue }
+            try await pause(250)
+            try await openAudioInspector()
+            guard control("loudness check box") != nil else { continue }
+            func amountShown() -> Double? { number(control("amount scrubber", after: "loudness check box")) }
+            func uniformityShown() -> Double? { number(control("uniformity scrubber", after: "loudness check box")) }
+            // The inspector takes a moment to follow the selection. Set too soon, the Amount went to the clip before
+            // (1 clip in 295 when this was done by hand). So wait until it shows what this clip is known to have.
+            if let shows = target.shows {
+                for _ in 0..<10 {
+                    if let now = amountShown(), abs(now - shows) <= 0.6 { break }
+                    try await pause(150)
+                }
+            }
+            func ticked() -> Bool { (control("loudness check box")?.attribute("AXValue") as? NSNumber)?.intValue == 1 }
+            if ticked() != target.on {
+                _ = control("loudness check box")?.press()
+                try await pause(600)
+            }
+            guard ticked() == target.on else { continue }
+            var fine = true
+            if target.on {
+                if let uniformity = target.uniformity {
+                    let now = try await turn({ self.control("uniformity slider", after: "loudness check box") }, shown: uniformityShown, to: uniformity, within: 0.05)
+                    fine = fine && now.map { abs($0 - uniformity) <= 0.6 } == true
+                }
+                if let amount = target.amount {
+                    let now = try await turn({ self.control("amount slider", after: "loudness check box") }, shown: amountShown, to: amount, within: 0.5)
+                    fine = fine && now.map { abs($0 - amount) <= 0.6 } == true
+                }
+            }
+            if fine { done.insert(target.clip.id) }
         }
         _ = fcp.select([])
         return done

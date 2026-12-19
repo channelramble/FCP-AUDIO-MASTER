@@ -7,6 +7,11 @@ struct MixUndoEntry: Codable {
     var volume: Double
     var gain: Double?
     var loudness: Bool
+    /// The Loudness Amount and Uniformity the clip had, when it had Loudness at all.
+    var amount: Double?
+    var uniformity: Double?
+    /// True when a balance set this clip's Loudness, so Undo knows to put it back as it was.
+    var dialled: Bool?
     /// The balancer gave this clip volume keyframes. It had one flat volume before, and Undo puts that back.
     var rides: Bool?
     /// The clip's media file, for a clip given keyframes. A piece cut from the clip later is found by it.

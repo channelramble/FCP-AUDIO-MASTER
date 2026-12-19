@@ -60,6 +60,22 @@ final class CaptionService: NSObject, NSApplicationDelegate {
     /// When set, a run is stopped as soon as a progress message contains this text, the way choosing the command
     /// again stops it. Used when testing what a stop leaves behind.
     private var stopAt: String?
+    /// True once a Services command has arrived. The helper then stays running between commands.
+    ///
+    /// It used to quit two seconds after every caption. A keypress that arrived while it was quitting was lost, and
+    /// every caption paid for a fresh start: the editor saw captions "not starting", or stalling, at random.
+    private var fromService = false
+    /// Counts jobs, so that a job given up on cannot report or clean up after a newer one has started.
+    private var generation = 0
+    /// When the running caption job began, and the timer that gives up on it.
+    private var captionBegan: Date?
+    private var watchdog: Timer?
+    /// True while the screen that asks for the levels is up.
+    private var asking = false
+    /// The levels for a voices balance started from the command line.
+    private var levels = BalanceLevels()
+    /// How long the helper stays running with nothing to do, once it has served a command.
+    private static let linger: TimeInterval = 900
 
     func applicationWillFinishLaunching(_ notification: Notification) {
         NSApp.servicesProvider = self
@@ -84,6 +100,13 @@ final class CaptionService: NSObject, NSApplicationDelegate {
         if let index = arguments.firstIndex(of: "--stop-at"), index + 1 < arguments.count {
             stopAt = arguments[index + 1]
             arguments.removeSubrange(index...(index + 1))
+        }
+        for (flag, path) in [("--speech", \BalanceLevels.speech), ("--limit", \BalanceLevels.limit)] {
+            // The two levels of a voices balance, for runs with no screen to ask on.
+            if let index = arguments.firstIndex(of: flag), index + 1 < arguments.count, let value = BalanceLevels.parse(arguments[index + 1]) {
+                levels[keyPath: path] = value
+                arguments.removeSubrange(index...(index + 1))
+            }
         }
         if let index = arguments.firstIndex(of: "--again") {
             again = true
@@ -137,19 +160,63 @@ final class CaptionService: NSObject, NSApplicationDelegate {
 
     @objc(quoteCaptions:userData:error:)
     func quoteCaptions(_ pasteboard: NSPasteboard, userData: String?, error: AutoreleasingUnsafeMutablePointer<NSString?>) {
+        fromService = true
+        if job != nil {
+            // A caption still being made: a second press waits for it, unless it has been at it too long to be healthy.
+            guard let captionBegan, Date().timeIntervalSince(captionBegan) > 8 else {
+                notice.show(captionBegan == nil ? "A balance is running. Captions can be made when it has finished." : "Still captioning. One moment.")
+                return
+            }
+            giveUp(silently: true)
+        }
         start(rehearsal: nil)
+    }
+
+    /// Lets go of a caption job that has not come back. Whatever it still does later is ignored.
+    private func giveUp(silently: Bool) {
+        CaptionLog.note("gave up on a caption after \(String(format: "%.1f", captionBegan.map { Date().timeIntervalSince($0) } ?? 0)) s")
+        job?.cancel()
+        job = nil
+        generation += 1
+        captionBegan = nil
+        watchdog?.invalidate()
+        if !silently {
+            report("Captioning took too long and was stopped. Press ⇧⌘J to try again.", final: true)
+            quit(after: fromService ? Self.linger : 4.5)
+        }
     }
 
     @objc(balanceAudio:userData:error:)
     func balanceAudio(_ pasteboard: NSPasteboard, userData: String?, error: AutoreleasingUnsafeMutablePointer<NSString?>) {
         // Choosing the same command again while it runs stops it. Choosing another one does not: it only says what is running.
+        fromService = true
         if let job {
-            if userData == running { job.cancel() } else { notice.show("Another balance is still running. Choose it again to stop it, or wait.") }
+            if captionBegan != nil { notice.show("A caption is being made. Choose the command again in a moment.") }
+            else if userData == running { job.cancel() } else { notice.show("Another balance is still running. Choose it again to stop it, or wait.") }
             return
         }
+        guard !asking else { return }
         running = userData
         // Voices and music have a command each, so that balancing one never moves the other.
-        startBalance(undo: userData == "undo", rehearsal: nil, scope: userData == "music" ? .music : .voices)
+        guard userData != "undo", userData != "music" else {
+            startBalance(undo: userData == "undo", rehearsal: nil, scope: userData == "music" ? .music : .voices)
+            return
+        }
+        // A voices balance starts by asking for its two levels. Final Cut waits on this call, so the screen comes up after it returns.
+        asking = true
+        exit?.invalidate()
+        DispatchQueue.main.async { [self] in
+            let chosen = LevelsDialog.ask()
+            asking = false
+            guard let chosen else {
+                running = nil
+                notice.show("Cancelled. Nothing was changed.")
+                quit(after: Self.linger)
+                return
+            }
+            levels = chosen
+            startBalance(undo: false, rehearsal: nil, scope: .voices)
+        }
     }
 
     /// Balances the open project's audio, or undoes the last balance. These runs take minutes, not seconds.
@@ -165,6 +232,7 @@ final class CaptionService: NSObject, NSApplicationDelegate {
                 balance.rehearsal = rehearsal
                 balance.onlyProject = onlyProject
                 balance.scope = scope
+                balance.levels = levels
                 report(undo ? "Undoing audio balance…" : scope == .music ? "Balancing music…" : "Balancing audio…", final: false)
                 report(try await (undo ? balance.undo() : balance.run()), final: true)
             } catch {
@@ -174,7 +242,7 @@ final class CaptionService: NSObject, NSApplicationDelegate {
             }
             // No sound at the end: the message on screen says it. The user asked for the sound to go (2026-12-04).
             job = nil
-            quit(after: 6)
+            quit(after: fromService ? Self.linger : 6)
         }
     }
 
@@ -182,22 +250,38 @@ final class CaptionService: NSObject, NSApplicationDelegate {
         guard job == nil else { return }
         exit?.invalidate()
         // Return to the caller first: Final Cut cannot answer accessibility requests while it waits on the service.
+        generation += 1
+        let mine = generation
+        captionBegan = Date()
+        CaptionLog.note("caption asked for")
+        // A caption takes a second or two. One that has not come back in 45 is stuck, and must not block the next.
+        watchdog?.invalidate()
+        watchdog = Timer.scheduledTimer(withTimeInterval: 45, repeats: false) { _ in
+            Task { @MainActor in if self.generation == mine, self.job != nil { self.giveUp(silently: false) } }
+        }
         job = Task { @MainActor [weak self] in
             guard let self else { return }
             var failed = false
+            var message = ""
             do {
                 var workflow = CaptionWorkflow()
-                workflow.status = { [weak self] in self?.report($0, final: false) }
+                workflow.status = { [weak self] in if self?.generation == mine { self?.report($0, final: false) } }
                 workflow.rehearsal = rehearsal
                 workflow.again = again
                 workflow.onlyProject = onlyProject
-                report(try await workflow.run(), final: true)
+                message = try await workflow.run()
             } catch {
                 failed = true
-                report(error is CancellationError ? "Stopped." : error.localizedDescription, final: true)
+                message = error is CancellationError ? "Stopped." : error.localizedDescription
             }
+            // A job that was given up on says nothing more: a newer one may be running.
+            guard generation == mine else { return }
+            CaptionLog.note("caption done in \(String(format: "%.1f", Date().timeIntervalSince(captionBegan ?? Date()))) s: \(message)")
+            report(message, final: true)
+            watchdog?.invalidate()
+            captionBegan = nil
             job = nil
-            quit(after: failed ? 4.5 : 1.8)
+            quit(after: fromService ? Self.linger : failed ? 4.5 : 1.8)
         }
     }
 

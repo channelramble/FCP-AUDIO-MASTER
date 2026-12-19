@@ -86,6 +86,25 @@ import Foundation
         }
         expect(archive.top["sourceRoleSetData"]?.uid.flatMap { archive.fields($0)["NS.data"]?.data } == Data([9]), "role set passes through")
 
+        // The words at a clip's cuts are checked against what the clip says when heard alone.
+        func word(_ text: String, _ start: Double, _ end: Double, _ confidence: Double = 0.9) -> SpokenWord { SpokenWord(text: text, start: start, end: end, confidence: confidence) }
+        let heard = [word("Right.", -0.92, -0.56), word("Tuesday", -0.56, 0.22), word("will", 0.22, 0.64), word("be", 0.64, 0.76), word("the", 0.76, 0.88), word("day.", 0.88, 1.24), word("Right,", 1.30, 1.66)]
+        let byTiming = CaptionBuilder.words(heard, from: 0, to: 1.37).map(\.text)
+        expect(byTiming.first == "will", "by its timing alone the first word of the clip is left out")
+        let settled = CaptionBuilder.settle(heard, alone: [word("Tuesday", 0, 0.3), word("will", 0.3, 0.5), word("be", 0.5, 0.6), word("the", 0.6, 0.7), word("day", 0.7, 1.2)], from: 0, to: 1.37)
+        expect(settled.map(\.text) == ["Tuesday", "will", "be", "the", "day."], "heard alone the clip starts with it, so it is taken in")
+        expect(settled.allSatisfy { $0.start >= 0 && $0.end <= 1.37 && $0.end >= $0.start }, "and its time is brought inside the clip")
+        let stray = [word("Okay,", -0.1, 0.3), word("go", 0.3, 0.6), word("now.", 0.6, 0.9), word("Then", 1.0, 1.3)]
+        expect(CaptionBuilder.settle(stray, alone: [word("go", 0, 0.3), word("now", 0.3, 0.6)], from: 0, to: 0.95).map(\.text) == ["go", "now."], "a word from before the cut that the clip alone does not start with is left out")
+        expect(CaptionBuilder.settle(stray, alone: [], from: 0, to: 0.95).map(\.text) == ["Okay,", "go", "now."], "with nothing heard alone the timing decides")
+        expect(CaptionBuilder.settle([], alone: [word("Yes.", 0, 0.4)], from: 0, to: 0.5).map(\.text) == ["Yes."], "with nothing heard in the sentence, what the clip alone says stands")
+        // How words are written: ordinals in letters, and the editor's own spellings.
+        CaptionBuilder.spellings = ["dog": "dawg", "little": "lil'"]
+        expect(CaptionBuilder.written("1st") == "first" && CaptionBuilder.written("3rd,") == "third," && CaptionBuilder.written("52") == "52", "ordinals are written out, other numbers stay")
+        expect(CaptionBuilder.written("dog?") == "dawg?" && CaptionBuilder.written("Dog") == "Dawg" && CaptionBuilder.written("little") == "lil'" && CaptionBuilder.written("dogs") == "dogs", "the editor's spellings are used, whole words only")
+        expect(CaptionBuilder.text([word("That's", 0, 1), word("the", 1, 2), word("1st", 2, 3), word("thing,", 3, 4), word("dog.", 4, 5)]) == "That's the first thing, dawg.", "a caption is written with them")
+        CaptionBuilder.spellings = [:]
+
         print(failures == 0 ? "All caption checks passed." : "\(failures) caption checks failed.")
         exit(failures == 0 ? 0 : 1)
     }

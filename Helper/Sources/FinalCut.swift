@@ -60,6 +60,21 @@ struct FinalCut {
         return apps.first { $0.isActive } ?? apps.first
     }
 
+    /// Looks for one element in a window without going into the browser.
+    ///
+    /// The browser lists every clip of the open event as an element of its own, well over a thousand in a large event.
+    /// With a project open the timeline is found before the search gets there. With none open the search used to walk
+    /// all of it, which took minutes: the helper seemed to hang where it should have said "Open a project".
+    private static func find(in root: AXUIElement, depth: Int, _ match: (AXUIElement) -> Bool) -> AXUIElement? {
+        if match(root) { return root }
+        guard depth > 0, !panelsToSkip.contains(root.role) else { return nil }
+        if root.role == "AXScrollArea", root.string("AXDescription") == "organizer" { return nil }
+        for child in root.children {
+            if let found = find(in: child, depth: depth - 1, match) { return found }
+        }
+        return nil
+    }
+
     init() throws {
         guard AXIsProcessTrusted() else {
             throw CaptionError("Turn on FCP Audio Master in System Settings → Privacy & Security → Accessibility.")
@@ -73,12 +88,8 @@ struct FinalCut {
         guard !windows.isEmpty else { throw CaptionError("Final Cut's window is on another desktop. Bring it onto this one and try again.") }
         // The timeline can be on a second display.
         for window in windows {
-            guard let area = window.firstDescendant(depth: 16, skipping: Self.panelsToSkip, matching: {
-                $0.role == "AXLayoutArea" && $0.string("AXDescription") == "Project Timeline"
-            }) else { continue }
-            let project = window.firstDescendant(depth: 14, skipping: Self.panelsToSkip, matching: {
-                $0.string("AXIdentifier").hasSuffix("/projectNamePopUpButton")
-            })
+            guard let area = Self.find(in: window, depth: 16, { $0.role == "AXLayoutArea" && $0.string("AXDescription") == "Project Timeline" }) else { continue }
+            let project = Self.find(in: window, depth: 14) { $0.string("AXIdentifier").hasSuffix("/projectNamePopUpButton") }
             self.window = window
             self.area = area
             projectName = project?.string("AXTitle") ?? ""

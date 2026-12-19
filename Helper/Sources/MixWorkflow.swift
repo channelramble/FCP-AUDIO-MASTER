@@ -12,6 +12,8 @@ struct AudioBalance {
     var onlyProject: String?
     /// What this run may change: the voices, or the music. Never both.
     var scope = BalanceScope.voices
+    /// The two levels a voices balance works to, from the screen it starts with.
+    var levels = BalanceLevels()
 
     /// The open timeline, checked against `onlyProject` in the same step that reads it.
     private func openProject() throws -> FinalCut {
@@ -83,9 +85,13 @@ struct AudioBalance {
         }
     }
 
-    private func decide(_ timeline: MixTimeline, _ levels: [String: ClipLevels]) -> [MixDecision] {
+    private func decide(_ timeline: MixTimeline, _ levels: [String: ClipLevels], _ targets: MixTargets) -> [MixDecision] {
         MixPlanner.decideAll(timeline.clips, levels: levels, frameSeconds: timeline.frameSeconds, targets: targets)
     }
+
+    /// The older way of balancing voices, from before 3.0: Loudness switched off, a volume for each clip, volume keyframes
+    /// inside uneven clips and Gain effects. `defaults write … classicBalance -bool true` brings it back.
+    private var classic: Bool { UserDefaults.standard.bool(forKey: "classicBalance") }
 
     /// Finds the clips with quiet parts and loud parts and gives each part a volume of its own.
     /// Every stretch of such a clip is measured as if it had been cut out as a clip.
@@ -169,8 +175,24 @@ struct AudioBalance {
         }
         let measured = try await measure(timeline, editor: editor)
         try await findNarration(in: &timeline, levels: measured.levels, editor: editor)
-        var decisions = decide(timeline, measured.levels)
-        if scope == .voices { try await planRides(&decisions, timeline: timeline, editor: editor) }
+        var targets = targets
+        if !classic {
+            // Voices are balanced with Final Cut's Loudness, so a clip that has Loudness on is not one to keep away from.
+            targets.keepLoudness = false
+            // Music is set against the speech as it plays now, with whatever Loudness and volume each clip has, and
+            // keeps the distance under it that the levels were tuned to. A music level set by hand stands as it is.
+            if scope == .music, UserDefaults.standard.object(forKey: "musicLevel") == nil,
+               let played = LoudnessPlanner.speechLevel(timeline.clips, levels: measured.levels, frameSeconds: timeline.frameSeconds) {
+                let under = targets.speech - targets.music
+                targets.speech = played
+                targets.music = played - under
+            }
+        }
+        var decisions = decide(timeline, measured.levels, targets)
+        if scope == .voices {
+            if classic { try await planRides(&decisions, timeline: timeline, editor: editor) }
+            else { decisions = LoudnessPlanner.plan(decisions, frameSeconds: timeline.frameSeconds, wanted: levels) }
+        }
         // Voices and music are separate commands. What this one does not cover is measured and named, never changed.
         decisions = MixPlanner.limit(decisions, to: scope)
         let original = Dictionary(timeline.clips.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
@@ -181,18 +203,18 @@ struct AudioBalance {
             viewer?.known = timeline.clips.map { target($0, 0) }
             viewer?.peekOrigin(with: timeline.clips.map { target($0, 0) })
             let text = MixReport.text(project: fcp.projectName, timeline: MixTimeline.keepingOrder(timeline), decisions: decisions, gains: [:], offline: measured.offline,
-                                      notes: ["Rehearsal only. Nothing in the project was changed."], targets: targets, origin: viewer?.origin ?? 0, dropFrame: viewer?.dropFrame ?? false, scope: scope)
+                                      notes: ["Rehearsal only. Nothing in the project was changed."], targets: targets, origin: viewer?.origin ?? 0, dropFrame: viewer?.dropFrame ?? false, scope: scope, wanted: levels)
             try FileManager.default.createDirectory(at: rehearsal, withIntermediateDirectories: true)
             try text.write(to: rehearsal.appendingPathComponent(scope == .music ? "music-balance-plan.txt" : "audio-balance-plan.txt"), atomically: true, encoding: .utf8)
             // For checking the balancer's work: every clip's measurements, and the timeline itself for Tools/Plan.swift.
             try MixReport.table(decisions).write(to: rehearsal.appendingPathComponent("clips.tsv"), atomically: true, encoding: .utf8)
             try copied.write(to: rehearsal.appendingPathComponent("timeline.archive"))
-            let changes = decisions.filter { $0.change != 0 || $0.loudnessOff || $0.rideIsNew }.count
+            let changes = decisions.filter { $0.change != 0 || $0.loudnessOff || $0.rideIsNew || $0.loudnessNew || $0.gainOff }.count
             return "Rehearsed: \(changes) of \(MixReport.count(decisions.count, "clip")) would change"
         }
 
         var notes = [String]()
-        let wanted = decisions.filter { $0.change != 0 || $0.loudnessOff || $0.rideIsNew }
+        let wanted = decisions.filter { $0.change != 0 || $0.loudnessOff || $0.rideIsNew || $0.loudnessNew || $0.gainOff }
         let driver = try MixDriver(fcp: fcp, rate: timeline.rate, totalFrames: timeline.totalFrames)
         driver.progress = status
         driver.known = timeline.clips.map { target($0, 0) }
@@ -207,7 +229,8 @@ struct AudioBalance {
             if clip.keyframed, let parent = undo.ride(for: id, media: clip.mediaKey, sourceStart: clip.sourceStart, seconds: Double(clip.frames) * frameSeconds, curve: clip.curve) {
                 undo.entries.append(MixUndoEntry(id: id, name: clip.name, volume: parent.volume, gain: parent.gain, loudness: parent.loudness))
             } else {
-                undo.entries.append(MixUndoEntry(id: id, name: clip.name, volume: clip.volume, gain: clip.gain, loudness: clip.loudness))
+                undo.entries.append(MixUndoEntry(id: id, name: clip.name, volume: clip.volume, gain: clip.gain, loudness: clip.loudness,
+                                                 amount: clip.loudnessAmount, uniformity: clip.loudnessUniformity))
             }
         }
         /// Notes that the balancer is about to give a clip volume keyframes, so Undo knows to take them off again.
@@ -357,8 +380,10 @@ struct AudioBalance {
                 decisions[index] = plain
                 baseline[id] = nil
             }
+            // A Gain effect from an earlier version, on a clip that Loudness now levels, is set to zero.
+            for decision in decisions where decision.gainOff { gains[decision.clip.id] = -Int((decision.clip.gain ?? 0).rounded()) }
             // Without the Gain effect to hand, nothing is lifted: better a quiet stretch than a line lowered for a lift that never comes.
-            if !gains.isEmpty {
+            if gains.keys.contains(where: { original[$0]?.gain == nil }) {
                 try await driver.zoom(toPointsPerFrame: 0.5)
                 if !(try await driver.hasGainEffect()) {
                     for id in Array(baseline.keys) { withoutLift(id) }
@@ -432,6 +457,40 @@ struct AudioBalance {
                     }
                 }
             }
+            // Loudness, clip by clip through the Audio inspector, then read back from the timeline. What did not arrive
+            // is tried again closer in.
+            var dial = decisions.filter { $0.loudnessNew && $0.loudness != nil }
+            if !dial.isEmpty {
+                for decision in dial {
+                    remember(decision.clip.id)
+                    if let index = undo.entries.firstIndex(where: { $0.id == decision.clip.id }) { undo.entries[index].dialled = true }
+                }
+                try save()
+                for round in 0..<3 where !dial.isEmpty {
+                    try await driver.zoom(toPointsPerFrame: round == 0 ? 0.5 : round == 1 ? 2 : 4)
+                    if round == 0 { try await driver.calibrate(with: dial.map { target($0.clip, 0) }) }
+                    let current = Dictionary(timeline.clips.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+                    _ = try await driver.setLoudness(dial.sorted { $0.clip.start < $1.clip.start }.map { decision in
+                        MixDriver.LoudnessTarget(clip: target(decision.clip, 0), on: true, amount: Double(decision.loudness!.amount), uniformity: Double(decision.loudness!.uniformity),
+                                                 shows: current[decision.clip.id]?.loudnessAmount)
+                    })
+                    status("Balancing audio: checking…")
+                    timeline = try MixTimeline(clipboard: try await driver.snapshot())
+                    let now = Dictionary(timeline.clips.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+                    dial = dial.filter { decision in
+                        guard let clip = now[decision.clip.id], let setting = decision.loudness, clip.loudness, let amount = clip.loudnessAmount, let uniformity = clip.loudnessUniformity else { return true }
+                        return abs(amount - Double(setting.amount)) > 1 || uniformity < 99
+                    }
+                }
+                if !dial.isEmpty {
+                    notes.append("Loudness could not be set on \(MixReport.count(dial.count, "clip")): " + dial.prefix(6).map(\.clip.name).joined(separator: ", ") + ". Run the balance again to try \(dial.count == 1 ? "it" : "them").")
+                    for missed in dial {
+                        guard let index = decisions.firstIndex(where: { $0.clip.id == missed.clip.id }) else { continue }
+                        decisions[index].loudnessNew = false
+                        decisions[index].note = "Loudness could not be set"
+                    }
+                }
+            }
             if !gains.isEmpty {
                 let current = Dictionary(timeline.clips.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
                 // The effect's amount is set as a whole, so add what a clip's Gain effect already holds.
@@ -481,9 +540,9 @@ struct AudioBalance {
             _ = undo.save()
 
             // Clips changed by this run. The undo record can hold more, from earlier runs.
-            let changed = decisions.filter { $0.change != 0 || $0.gain != 0 || $0.loudnessOff || $0.rideIsNew }.count
+            let changed = decisions.filter { $0.change != 0 || $0.gain != 0 || $0.loudnessOff || $0.rideIsNew || $0.loudnessNew }.count
             let text = MixReport.text(project: fcp.projectName, timeline: MixTimeline.keepingOrder(timeline), decisions: decisions, gains: gains, offline: measured.offline, notes: notes, targets: targets,
-                                      origin: driver.origin ?? 0, dropFrame: driver.dropFrame, scope: scope)
+                                      origin: driver.origin ?? 0, dropFrame: driver.dropFrame, scope: scope, wanted: levels)
             let folder = FileManager.default.urls(for: .moviesDirectory, in: .userDomainMask)[0].appendingPathComponent("Audio Balance Reports", isDirectory: true)
             try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             let stamp = DateFormatter()
@@ -556,7 +615,14 @@ struct AudioBalance {
             func off(_ clip: MixClip) -> Bool {
                 if clip.keyframed { return flatVolume(clip) != nil }
                 guard let entry = before[clip.id] else { return false }
-                return abs(clip.volume - entry.volume) > 0.15 || abs((clip.gain ?? 0) - (entry.gain ?? 0)) > 0.6 || (entry.loudness && !clip.loudness)
+                return abs(clip.volume - entry.volume) > 0.15 || abs((clip.gain ?? 0) - (entry.gain ?? 0)) > 0.6 || (entry.loudness && !clip.loudness) || loudnessOff(clip)
+            }
+            /// Loudness that a balance set and that is not as it was before.
+            func loudnessOff(_ clip: MixClip) -> Bool {
+                guard let entry = before[clip.id], entry.dialled == true else { return false }
+                if clip.loudness != entry.loudness { return true }
+                guard entry.loudness, let amount = entry.amount, let uniformity = entry.uniformity else { return false }
+                return abs((clip.loudnessAmount ?? -9) - amount) > 1 || abs((clip.loudnessUniformity ?? -9) - uniformity) > 1.5
             }
             let needed = affected.filter(off).count
 
@@ -583,13 +649,19 @@ struct AudioBalance {
                     guard let entry = before[clip.id], let now = clip.gain, abs(now - (entry.gain ?? 0)) > 0.3 else { return nil }
                     return target(clip, Int((entry.gain ?? 0).rounded()))
                 }
-                let loud = timeline.clips.filter { before[$0.id]?.loudness == true && !$0.loudness }
-                if exact.isEmpty && gains.isEmpty && loud.isEmpty && flattened.isEmpty { break }
+                let loud = timeline.clips.filter { before[$0.id]?.loudness == true && !$0.loudness && before[$0.id]?.dialled != true }
+                // Loudness a balance set goes back to what it was: off, or on with the Amount and Uniformity it had.
+                let dialled = timeline.clips.filter(loudnessOff).map { clip -> MixDriver.LoudnessTarget in
+                    let entry = before[clip.id]!
+                    return MixDriver.LoudnessTarget(clip: target(clip, 0), on: entry.loudness, amount: entry.loudness ? entry.amount : nil, uniformity: entry.loudness ? entry.uniformity : nil, shows: clip.loudnessAmount)
+                }
+                if exact.isEmpty && gains.isEmpty && loud.isEmpty && flattened.isEmpty && dialled.isEmpty { break }
                 try await driver.zoom(toPointsPerFrame: points)
                 if !flattened.isEmpty { _ = try await driver.applyVolumes(flattened) }
                 if !exact.isEmpty { _ = try await driver.setVolume(exact) }
                 if !gains.isEmpty { _ = try await driver.applyGain(gains, existing: Set(gains.map(\.id))) }
                 if !loud.isEmpty { _ = try await driver.switchLoudness(loud.map { target($0, 0) }, on: true) }
+                if !dialled.isEmpty { _ = try await driver.setLoudness(dialled) }
                 // Read the timeline again. Only clips that are really back count.
                 status("Undoing audio balance: checking…")
                 timeline = try MixTimeline(clipboard: try await driver.snapshot())

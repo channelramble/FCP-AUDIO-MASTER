@@ -52,9 +52,11 @@ struct CaptionWorkflow {
             try copied.write(to: rehearsal.appendingPathComponent("clip.archive"))
         }
         let clip = try SourceClip(clipboard: copied)
+        CaptionLog.note("clip copied: \(item.name)")
 
-        let words = try await Transcriber.words(in: try clip.media(editor: fcp.process.processIdentifier), from: clip.mediaStart, to: clip.mediaStart + clip.duration, language: language)
+        let words = try await Transcriber.clipWords(in: try clip.media(editor: fcp.process.processIdentifier), from: clip.mediaStart, to: clip.mediaStart + clip.duration, language: language)
         let titles = CaptionBuilder.titles(words: words, clipStart: clip.mediaStart, clipFrames: clip.frames, frame: clip.format.frameDuration.seconds)
+        CaptionLog.note("heard \(words.count) words, \(titles.count) captions")
         if let rehearsal {
             let heard = words.map { String(format: "%.2f–%.2f %.2f %@", $0.start, $0.end, $0.confidence, $0.text) }.joined(separator: "\n")
             try heard.write(to: rehearsal.appendingPathComponent("words.txt"), atomically: true, encoding: .utf8)
@@ -92,6 +94,7 @@ struct CaptionWorkflow {
             throw CaptionError("The timeline changed while transcribing. Select the clip and press ⇧⌘J again.")
         }
         try await paste(data, type: type, onto: item, titles: titles, clip: clip, existing: existing, in: current)
+        CaptionLog.note("pasted and checked")
         let summary = titles.count == 1 ? titles[0].text : "\(titles.count) captions"
         return "Added \(summary)"
     }

@@ -7,61 +7,171 @@ enum Transcriber {
     /// is too short to recognize alone, so the recognizer hears the sentence around it.
     static let context = 8.0
 
-    /// Returns the words spoken between two points of a media file, timed in that file's seconds.
-    static func words(in media: URL, from start: Double, to end: Double, language: String) async throws -> [SpokenWord] {
-        guard SpeechTranscriber.isAvailable else {
-            throw CaptionError("This Mac cannot transcribe speech on device.")
-        }
+    /// How to listen. The defaults are what the caption command uses.
+    struct Options {
+        /// Seconds of audio heard before and after the clip.
+        var context = Transcriber.context
+        /// Use the system's dictation recognizer instead of its transcription recognizer.
+        var dictation = false
+        /// Tell the dictation recognizer the voice is far from the microphone.
+        var farField = false
+        /// Words and names the recognizer should expect.
+        var vocabulary = [String]()
+        /// Even out loudness over time before listening.
+        var evened = true
+    }
+
+    /// Everything heard in the stretch from `options.context` before `start` to as much after `end`, in one pass, timed in
+    /// the file's seconds. For trying out ways of listening: the caption command uses `words(in:from:to:language:)`.
+    static func listen(in media: URL, from start: Double, to end: Double, language: String, options: Options) async throws -> [SpokenWord] {
         let requested = Locale(identifier: language)
-        guard let locale = await SpeechTranscriber.supportedLocale(equivalentTo: requested) else {
-            throw CaptionError("Speech recognition does not support \(requested.identifier).")
-        }
-        let transcriber = SpeechTranscriber(locale: locale, transcriptionOptions: [], reportingOptions: [], attributeOptions: [.audioTimeRange])
-        if let request = try await AssetInventory.assetInstallationRequest(supporting: [transcriber]) {
-            // First use of a language downloads Apple's speech model once.
-            try await request.downloadAndInstall()
-        }
-
-        let windowStart = max(0, start - context)
-        let audio = try await extract(media, from: windowStart, to: end + context)
-
-        func heard(_ words: [SpokenWord]) -> Bool { !CaptionBuilder.words(words, from: start, to: end).isEmpty }
-        func recognize(_ samples: Data, offset: Double) async throws -> [SpokenWord] {
-            let transcriber = SpeechTranscriber(locale: locale, transcriptionOptions: [], reportingOptions: [], attributeOptions: [.audioTimeRange, .transcriptionConfidence])
-            let file = try write(samples)
-            defer { try? FileManager.default.removeItem(at: file) }
-            let analyzer = SpeechAnalyzer(modules: [transcriber])
-            let reader = Task { () -> [SpokenWord] in
+        let found = options.dictation ? await DictationTranscriber.supportedLocale(equivalentTo: requested) : await SpeechTranscriber.supportedLocale(equivalentTo: requested)
+        guard let locale = found else { throw CaptionError("Speech recognition does not support \(requested.identifier).") }
+        let windowStart = max(0, start - options.context)
+        let audio = try await extract(media, from: windowStart, to: end + options.context)
+        let samples = options.evened ? evened(audio) : audio
+        let file = try write(samples)
+        defer { try? FileManager.default.removeItem(at: file) }
+        func collect<Results: AsyncSequence>(_ results: Results, _ text: @escaping @Sendable (Results.Element) -> AttributedString) -> Task<[SpokenWord], Error> where Results: Sendable, Results.Element: Sendable {
+            Task {
                 var words = [SpokenWord]()
-                for try await result in transcriber.results {
-                    for run in result.text.runs {
+                for try await result in results {
+                    let heard = text(result)
+                    for run in heard.runs {
                         guard let range = run.audioTimeRange else { continue }
-                        let text = String(result.text[run.range].characters)
-                        words.append(SpokenWord(text: text, start: range.start.seconds + offset, end: range.end.seconds + offset, confidence: run.transcriptionConfidence ?? 1))
+                        words.append(SpokenWord(text: String(heard[run.range].characters), start: range.start.seconds + windowStart, end: range.end.seconds + windowStart, confidence: run.transcriptionConfidence ?? 1))
                     }
                 }
                 return words
             }
-            do {
-                try await analyzer.start(inputAudioFile: try AVAudioFile(forReading: file), finishAfterFile: true)
-                return try await reader.value.sorted { $0.start < $1.start }
-            } catch {
-                reader.cancel()
-                throw error
+        }
+        let context = AnalysisContext()
+        if !options.vocabulary.isEmpty { context.contextualStrings[.general] = options.vocabulary }
+        if options.dictation {
+            let transcriber = DictationTranscriber(locale: locale, contentHints: options.farField ? [.farField] : [], transcriptionOptions: [.punctuation], reportingOptions: [], attributeOptions: [.audioTimeRange, .transcriptionConfidence])
+            if let request = try await AssetInventory.assetInstallationRequest(supporting: [transcriber]) { try await request.downloadAndInstall() }
+            let analyzer = SpeechAnalyzer(modules: [transcriber])
+            if !options.vocabulary.isEmpty { try await analyzer.setContext(context) }
+            let reader = collect(transcriber.results) { $0.text }
+            try await analyzer.start(inputAudioFile: try AVAudioFile(forReading: file), finishAfterFile: true)
+            return try await reader.value.sorted { $0.start < $1.start }
+        }
+        let transcriber = SpeechTranscriber(locale: locale, transcriptionOptions: [], reportingOptions: [], attributeOptions: [.audioTimeRange, .transcriptionConfidence])
+        if let request = try await AssetInventory.assetInstallationRequest(supporting: [transcriber]) { try await request.downloadAndInstall() }
+        let analyzer = SpeechAnalyzer(modules: [transcriber])
+        if !options.vocabulary.isEmpty { try await analyzer.setContext(context) }
+        let reader = collect(transcriber.results) { $0.text }
+        try await analyzer.start(inputAudioFile: try AVAudioFile(forReading: file), finishAfterFile: true)
+        return try await reader.value.sorted { $0.start < $1.start }
+    }
+
+    /// How loud a stretch of a file is, hundredth of a second by hundredth, in dB. For finding where a word really sounds.
+    static func envelope(in media: URL, from start: Double, to end: Double) async throws -> [Float] {
+        envelope(of: try await extract(media, from: max(0, start), to: end))
+    }
+
+    /// The level of 16 kHz samples in steps of a hundredth of a second.
+    static func envelope(of audio: Data) -> [Float] {
+        let count = audio.count / 2, step = Int(rate) / 100
+        guard count >= step else { return [] }
+        return audio.withUnsafeBytes { raw -> [Float] in
+            let samples = raw.bindMemory(to: Int16.self)
+            return (0..<(count / step)).map { index in
+                var sum: Float = 0
+                for sample in samples[(index * step)..<((index + 1) * step)] { let value = Float(sample) / 32768; sum += value * value }
+                return 10 * log10(max(sum / Float(step), 1e-10))
             }
         }
+    }
+
+    /// Languages whose speech model is known to be installed, so the check is made once and not at every caption.
+    private static var installed = Set<String>()
+
+    private static func locale(for language: String) async throws -> Locale {
+        guard SpeechTranscriber.isAvailable else { throw CaptionError("This Mac cannot transcribe speech on device.") }
+        let requested = Locale(identifier: language)
+        guard let locale = await SpeechTranscriber.supportedLocale(equivalentTo: requested) else {
+            throw CaptionError("Speech recognition does not support \(requested.identifier).")
+        }
+        if !installed.contains(locale.identifier) {
+            let transcriber = SpeechTranscriber(locale: locale, transcriptionOptions: [], reportingOptions: [], attributeOptions: [.audioTimeRange])
+            if let request = try await AssetInventory.assetInstallationRequest(supporting: [transcriber]) {
+                // First use of a language downloads Apple's speech model once.
+                try await request.downloadAndInstall()
+            }
+            installed.insert(locale.identifier)
+        }
+        return locale
+    }
+
+    /// One hearing of 16 kHz samples. `offset` is where the samples start in the media file.
+    private static func recognize(_ samples: Data, offset: Double, locale: Locale) async throws -> [SpokenWord] {
+        let transcriber = SpeechTranscriber(locale: locale, transcriptionOptions: [], reportingOptions: [], attributeOptions: [.audioTimeRange, .transcriptionConfidence])
+        let file = try write(samples)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let analyzer = SpeechAnalyzer(modules: [transcriber])
+        let reader = Task { () -> [SpokenWord] in
+            var words = [SpokenWord]()
+            for try await result in transcriber.results {
+                for run in result.text.runs {
+                    guard let range = run.audioTimeRange else { continue }
+                    let text = String(result.text[run.range].characters)
+                    words.append(SpokenWord(text: text, start: range.start.seconds + offset, end: range.end.seconds + offset, confidence: run.transcriptionConfidence ?? 1))
+                }
+            }
+            return words
+        }
+        do {
+            try await analyzer.start(inputAudioFile: try AVAudioFile(forReading: file), finishAfterFile: true)
+            return try await reader.value.sorted { $0.start < $1.start }
+        } catch {
+            reader.cancel()
+            throw error
+        }
+    }
+
+    /// The part of a window of samples that is the clip itself. Nil when it is too short to hear alone.
+    private static func clip(of audio: Data, window: Double, from start: Double, to end: Double) -> (samples: Data, offset: Double)? {
+        let first = max(0, Int((start - window) * rate)) * 2
+        let last = min(audio.count, Int((end - window) * rate) * 2)
+        guard last - first > Int(rate) / 2 else { return nil }
+        return (audio.subdata(in: first..<last), window + Double(first / 2) / rate)
+    }
+
+    /// Returns the words spoken between two points of a media file, timed in that file's seconds.
+    static func words(in media: URL, from start: Double, to end: Double, language: String) async throws -> [SpokenWord] {
+        let locale = try await self.locale(for: language)
+        let windowStart = max(0, start - context)
+        let audio = try await extract(media, from: windowStart, to: end + context)
+        func heard(_ words: [SpokenWord]) -> Bool { !CaptionBuilder.words(words, from: start, to: end).isEmpty }
 
         // First with levels evened out, so a quiet voice next to a loud one is still heard.
-        let level = try await recognize(evened(audio), offset: windowStart)
+        let level = try await recognize(evened(audio), offset: windowStart, locale: locale)
         if heard(level) { return level }
         // Then as recorded.
-        let plain = try await recognize(audio, offset: windowStart)
+        let plain = try await recognize(audio, offset: windowStart, locale: locale)
         if heard(plain) { return plain }
         // Last, the clip by itself, the way Final Cut's own subtitle command hears it.
-        let first = max(0, Int((start - windowStart) * rate)) * 2
-        let last = min(audio.count, Int((end - windowStart) * rate) * 2)
-        guard last - first > Int(rate) / 2 else { return plain }
-        return try await recognize(evened(audio.subdata(in: first..<last)), offset: windowStart + Double(first / 2) / rate)
+        guard let alone = clip(of: audio, window: windowStart, from: start, to: end) else { return plain }
+        return try await recognize(evened(alone.samples), offset: alone.offset, locale: locale)
+    }
+
+    /// The words of one clip, for its captions: heard with the sentence around it, then with its first and last
+    /// words checked against the clip heard alone (`CaptionBuilder.settle`). Timed in the media file's seconds.
+    static func clipWords(in media: URL, from start: Double, to end: Double, language: String) async throws -> [SpokenWord] {
+        let locale = try await self.locale(for: language)
+        let windowStart = max(0, start - context)
+        let audio = try await extract(media, from: windowStart, to: end + context)
+        var heard = try await recognize(evened(audio), offset: windowStart, locale: locale)
+        if CaptionBuilder.words(heard, from: start, to: end).isEmpty {
+            // Nothing in the clip with the levels evened out: as recorded, then.
+            heard = try await recognize(audio, offset: windowStart, locale: locale)
+        }
+        var alone = [SpokenWord]()
+        if let own = clip(of: audio, window: windowStart, from: start, to: end) {
+            alone = (try? await recognize(evened(own.samples), offset: own.offset, locale: locale)) ?? []
+        }
+        return CaptionBuilder.settle(heard, alone: alone, from: start, to: end)
     }
 
     static let rate = 16_000.0
@@ -102,7 +212,7 @@ enum Transcriber {
     }
 
     /// Saves 16-bit mono samples as a WAV file for the recognizer.
-    private static func write(_ samples: Data) throws -> URL {
+    static func write(_ samples: Data) throws -> URL {
         func little<T: FixedWidthInteger>(_ value: T) -> Data { withUnsafeBytes(of: value.littleEndian) { Data($0) } }
         var wav = Data("RIFF".utf8) + little(UInt32(36 + samples.count)) + Data("WAVEfmt ".utf8)
         wav += little(UInt32(16)) + little(UInt16(1)) + little(UInt16(1)) + little(UInt32(rate)) + little(UInt32(rate * 2))
@@ -113,7 +223,7 @@ enum Transcriber {
     }
 
     /// Reads one stretch of a file's audio as 16 kHz mono 16-bit samples, which is all the recognizer needs.
-    private static func extract(_ media: URL, from start: Double, to end: Double) async throws -> Data {
+    static func extract(_ media: URL, from start: Double, to end: Double) async throws -> Data {
         let asset = AVURLAsset(url: media)
         let tracks: [AVAssetTrack]
         do { tracks = try await asset.loadTracks(withMediaType: .audio) } catch {

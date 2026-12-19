@@ -24,7 +24,7 @@ enum MixReport {
     /// One line per clip with what was measured and what was decided, tab-separated. For checking the balancer's work.
     static func table(_ decisions: [MixDecision]) -> String {
         func number(_ value: Double?) -> String { value.map { String(format: "%.1f", $0) } ?? "" }
-        var lines = ["id\tstart\tframes\tname\trow\trole\tkind\tvolume\tgain\tloud\tfloor\tpeak\ttrimmed\tsustained\tspread\tpresence\tstereo\tchange\tshortfall\tnote\trides\tstretches"]
+        var lines = ["id\tstart\tframes\tname\trow\trole\tkind\tvolume\tgain\tloud\tfloor\tpeak\ttrimmed\tsustained\tspread\tpresence\tstereo\tchange\tshortfall\tnote\trides\tstretches\tloudness now\tamount\tasked\texpected peak"]
         for decision in decisions.sorted(by: { $0.clip.start < $1.clip.start }) {
             let clip = decision.clip, measured = decision.levels
             let stereo = measured?.side.map { "\($0.rawValue) only" } ?? (measured?.outOfPhase == true ? "out of phase" : "")
@@ -35,6 +35,8 @@ enum MixReport {
                 String(decision.change), number(decision.shortfall), decision.note,
                 decision.rides.map { String(format: "%.1f-%.1f:%+.0f", $0.start, $0.end, $0.volume) }.joined(separator: " "),
                 decision.stretchNotes.joined(separator: " | "),
+                clip.loudness ? "on \(number(clip.loudnessAmount))/\(number(clip.loudnessUniformity))" : (clip.loudnessAmount == nil ? "" : "off"),
+                decision.loudness.map { String($0.amount) } ?? "", decision.loudness.map { String($0.wanted) } ?? "", number(decision.loudness?.expectedPeak),
             ].joined(separator: "\t"))
         }
         return lines.joined(separator: "\n") + "\n"
@@ -42,7 +44,7 @@ enum MixReport {
 
     /// `origin` and `dropFrame` describe the project's timecode, when known, so the times match Final Cut's display.
     static func text(project: String, timeline: MixTimeline, decisions: [MixDecision], gains: [String: Int], offline: [String], notes: [String], targets: MixTargets,
-                     origin: Int = 0, dropFrame: Bool = false, scope: BalanceScope = .voices) -> String {
+                     origin: Int = 0, dropFrame: Bool = false, scope: BalanceScope = .voices, wanted: BalanceLevels = BalanceLevels()) -> String {
         let rate = max(timeline.rate, 1)
         func time(_ frame: Int) -> String { timecode(frame: frame, rate: rate, origin: origin, dropFrame: dropFrame) }
         func seconds(_ frames: Int) -> Double { Double(frames) * timeline.frameSeconds }
@@ -61,11 +63,13 @@ enum MixReport {
         let flattened = decisions.filter { $0.rideIsNew && $0.rides.count == 1 }
         let riddenOnTarget = ridden.filter { decision in decision.stretchOffsets.filter { abs($0) <= 3 }.count * 2 >= max(1, decision.stretchOffsets.count) }.count
         let onTarget = level.filter { abs($0 - targets.speech) <= 3 }.count + riddenOnTarget
+        // Clips balanced with Final Cut's Loudness. Empty under the older method.
+        let dialled = decisions.filter { $0.loudness != nil }.sorted { $0.clip.start < $1.clip.start }
         lines.append("WHAT CHANGED")
-        if scope == .voices { lines.append("Speech: \(count(speech.count, "clip")). \(raised) raised, \(lowered) lowered. \(onTarget) \(onTarget == 1 ? "is" : "are") within 3 dB of the same level.") }
+        if scope == .voices, dialled.isEmpty { lines.append("Speech: \(count(speech.count, "clip")). \(raised) raised, \(lowered) lowered. \(onTarget) \(onTarget == 1 ? "is" : "are") within 3 dB of the same level.") }
         let leaned = music.filter { $0.note.contains("voice range") }.count
         let matched = music.filter { $0.note.contains("match the rest") }.count
-        let musicLine = "Music: \(count(music.count, "clip")), \(music.filter { $0.change != 0 }.count) changed, set about \(Int((targets.speech - targets.music).rounded())) dB under the speech\(leaned > 0 ? ", with \(leaned) adjusted for how much \(leaned == 1 ? "it sits" : "they sit") in the voice range" : "")\(matched > 0 ? ", and \(count(matched, "piece")) set to match the rest of \(matched == 1 ? "its track" : "their tracks")" : "")."
+        let musicLine = "Music: \(count(music.count, "clip")), \(music.filter { $0.change != 0 }.count) changed, set about \(Int((targets.speech - targets.music).rounded())) dB under the speech as it plays now\(leaned > 0 ? ", with \(leaned) adjusted for how much \(leaned == 1 ? "it sits" : "they sit") in the voice range" : "")\(matched > 0 ? ", and \(count(matched, "piece")) set to match the rest of \(matched == 1 ? "its track" : "their tracks")" : "")."
         if scope == .music {
             // The music command's report: what it set, and that it touched nothing else.
             lines.append(musicLine)
@@ -83,7 +87,43 @@ enum MixReport {
             return lines.joined(separator: "\n") + "\n"
         }
         // The audio command leaves music alone, and says so.
-        if !music.isEmpty { lines.append("Music: \(count(music.count, "clip")), left exactly as \(music.count == 1 ? "it is" : "they are"). Balance Project Music sets \(music.count == 1 ? "it" : "them").") }
+        let musicAlone = music.isEmpty ? nil : "Music: \(count(music.count, "clip")), left exactly as \(music.count == 1 ? "it is" : "they are"). Balance Project Music sets \(music.count == 1 ? "it" : "them")."
+        if dialled.isEmpty, let musicAlone { lines.append(musicAlone) }
+        if !dialled.isEmpty {
+            // The Loudness method.
+            let amounts = dialled.compactMap { $0.loudness?.amount }.sorted()
+            let set = dialled.filter { $0.loudnessNew || $0.change != 0 || $0.rideIsNew }.count
+            lines.append("Dialogue: \(count(dialled.count, "clip")) balanced with Final Cut's Loudness. Uniformity is at 100 on each, and each has its own Amount, from \(amounts.first ?? 0) to \(amounts.last ?? 0), most around \(amounts[amounts.count / 2]).")
+            lines.append("Set on this run: \(set). Already right: \(dialled.count - set).")
+            let volumes = Set(dialled.compactMap { $0.loudness?.volume }).sorted()
+            lines.append("Clip volume: \(volumes.map { String(format: "%+.0f dB", $0) }.joined(separator: " or ")) on these clips\(volumes.count > 1 ? " (one-channel recordings need the higher one, because Final Cut plays them 6 dB down)" : ""). That puts the top of Loudness at \(String(format: "%+.1f", wanted.limit)) dB, the limiter level asked for, and speech peaks near \(String(format: "%+.1f", wanted.speech)).")
+            lines.append("Amount is what makes Uniformity work: it sets the level above which Loudness evens things out. At 0 nothing happens, whatever the Uniformity. A quiet recording needs a high Amount, a loud one a low Amount.")
+            let held = dialled.filter { $0.loudness?.heldBack == true }
+            if !held.isEmpty { lines.append("Held back for background: \(count(held.count, "clip")). A higher Amount would have brought \(held.count == 1 ? "its" : "their") room noise up too far, so \(held.count == 1 ? "it ends" : "they end") a little under the rest.") }
+            let flat = dialled.filter { $0.rideIsNew }.count
+            if flat > 0 { lines.append("Volume keyframes from an earlier version: taken off \(count(flat, "clip")). Loudness evens out inside a clip now.") }
+            let zeroed = dialled.filter(\.gainOff).count
+            if zeroed > 0 { lines.append("Gain effects from an earlier version: set to 0 on \(count(zeroed, "clip")).") }
+            let kept = dialled.filter { $0.note.contains("keyframes of yours") }
+            if !kept.isEmpty { lines.append("\(count(kept.count, "clip")) with volume keyframes of yours: Loudness set, volume left as it is.") }
+            let other = decisions.filter { $0.loudness == nil && ($0.kind == .ambience || $0.kind == .silent || $0.kind == .muted || $0.kind == .effect) }
+            if !other.isEmpty { lines.append("Left alone: \(count(other.count, "clip")) with no speech (silence, room sound, muted clips, sound effects)\(other.contains { $0.change < 0 } ? ", except sound that was too loud, which was turned down" : "").") }
+            if let musicAlone { lines.append(musicAlone) }
+            lines.append("")
+            var limits = [String]()
+            // Speech that ends clearly under the level: the recording is too noisy to bring all the way up.
+            let short = dialled.filter { ($0.loudness?.expectedPeak ?? 0) < wanted.speech - 3 }.sorted { ($0.loudness?.expectedPeak ?? 0) < ($1.loudness?.expectedPeak ?? 0) }
+            if !short.isEmpty {
+                limits.append("\(count(short.count, "clip")) \(short.count == 1 ? "ends" : "end") more than 3 dB under the speech level, because the background there is too loud to bring the voice all the way up. Voice Isolation on \(short.count == 1 ? "that clip" : "those clips") would help:")
+                limits += short.prefix(15).map { "    \(time($0.clip.start))  \($0.clip.name)  about \(String(format: "%.0f", wanted.speech - ($0.loudness?.expectedPeak ?? 0))) dB under" }
+            }
+            let failed = decisions.filter { $0.note == "Loudness could not be set" }
+            if !failed.isEmpty { limits.append("Loudness could not be set on: " + failed.prefix(10).map { "\($0.clip.name) at \(time($0.clip.start))" }.joined(separator: ", ")) }
+            let distorted = dialled.filter { ($0.levels?.peak ?? -99) >= -0.2 }
+            if !distorted.isEmpty { limits.append("\(count(distorted.count, "clip")) hit full level in the recording itself. Nothing removes that distortion.") }
+            if !offline.isEmpty { limits.append("Media not found for: " + offline.prefix(10).joined(separator: ", ")) }
+            if !limits.isEmpty { lines.append("NOT FIXED BY THIS"); lines += limits; lines.append("") }
+        } else {
         if !ridden.isEmpty {
             let stretches = ridden.flatMap(\.stretchOffsets)
             let near = stretches.filter { abs($0) <= 3 }.count
@@ -147,6 +187,7 @@ enum MixReport {
         if !untouched.isEmpty { limits += untouched.prefix(10).map { "\(time($0.clip.start))  \($0.clip.name): \($0.note)" } }
         if !offline.isEmpty { limits.append("Media not found for: " + offline.prefix(10).joined(separator: ", ")) }
         if !limits.isEmpty { lines.append("NOT FIXED BY THIS"); lines += limits; lines.append("") }
+        }
 
         // Review of the edit.
         var review = [String]()
@@ -203,7 +244,7 @@ enum MixReport {
         lines.append("")
 
         // Every change, for reference.
-        let changed = decisions.filter { $0.change != 0 || $0.gain != 0 || $0.loudnessOff || $0.rideIsNew }.sorted { $0.clip.start < $1.clip.start }
+        let changed = decisions.filter { $0.change != 0 || $0.gain != 0 || $0.loudnessOff || $0.rideIsNew || $0.loudnessNew }.sorted { $0.clip.start < $1.clip.start }
         func within(_ seconds: Double) -> String { String(format: "%d:%02d", Int(seconds) / 60, Int(seconds) % 60) }
         lines.append("EVERY CHANGE (\(changed.count))")
         for decision in changed {
@@ -216,7 +257,12 @@ enum MixReport {
                 let steps = decision.rides.prefix(8).map { "\(within($0.start)) \(String(format: "%+.0f", $0.volume))" }.joined(separator: ", ")
                 parts.append("volume by part, in dB from \(String(format: "%+.1f", decision.clip.volume)): \(steps)\(decision.rides.count > 8 ? ", and \(decision.rides.count - 8) more" : "")")
             }
-            if decision.gain != 0 { parts.append("Gain +\(decision.gain) dB") }
+            if decision.loudnessNew, let setting = decision.loudness {
+                let before = decision.clip.loudness ? "was \(String(format: "%.0f", decision.clip.loudnessAmount ?? 0))" : "was off"
+                parts.append("Loudness Amount \(setting.amount) (\(before))\(setting.heldBack ? ", held back from \(setting.wanted)" : "")")
+            }
+            if decision.gainOff { if decision.gain != 0 { parts.append("Gain effect set to 0") } }
+            else if decision.gain != 0 { parts.append("Gain +\(decision.gain) dB") }
             if decision.loudnessOff { parts.append("Loudness off") }
             if decision.kind == .music, !decision.note.isEmpty { parts.append(decision.note) }
             lines.append("\(time(decision.clip.start))  \(decision.kind.rawValue)  \(decision.clip.name): " + parts.joined(separator: ", "))

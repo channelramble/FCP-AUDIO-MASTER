@@ -141,6 +141,86 @@ import AppKit
             report(fcp.window, "w", 0)
             return
         }
+        if ["appmenus", "appmenu", "frontopenany"].contains(arguments[1]), let process = FinalCut.running {
+            // Menu commands and opening a project when no project is open, so there is no timeline to hold on to.
+            //   appmenus <menu> [submenu …]        lists the items under a menu path
+            //   appmenu <menu> [submenu …] <item>  chooses one
+            //   frontopenany <project>             opens a project shown in the browser, with Final Cut in front for a moment
+            let application = AXUIElementCreateApplication(process.processIdentifier)
+            AXUIElementSetMessagingTimeout(application, 4)
+            func menu(_ path: [String]) -> AXUIElement? {
+                var current = application.element("AXMenuBar")
+                for title in path {
+                    let items = (current?.role == "AXMenuBar" ? current?.children : current?.children.first { $0.role == "AXMenu" }?.children) ?? []
+                    current = items.first { $0.string("AXTitle") == title }
+                    if current == nil { return nil }
+                }
+                return current
+            }
+            if arguments[1] == "appmenus" {
+                let parent = menu(Array(arguments.dropFirst(2)))
+                for item in parent?.children.first(where: { $0.role == "AXMenu" })?.children ?? [] where !item.string("AXTitle").isEmpty {
+                    lines.append("\(item.string("AXTitle")) | mark=\(item.string("AXMenuItemMarkChar")) | enabled=\((item.attribute("AXEnabled") as? NSNumber)?.boolValue ?? false)")
+                }
+                return
+            }
+            if arguments[1] == "appmenu" {
+                guard let item = menu(Array(arguments.dropFirst(2))) else { lines.append("no such menu item"); return }
+                guard (item.attribute("AXEnabled") as? NSNumber)?.boolValue == true else { lines.append("disabled"); return }
+                lines.append("chose \(arguments.dropFirst(2).joined(separator: " > ")): \(item.press())")
+                return
+            }
+            guard arguments.count > 2 else { return }
+            var group: AXUIElement?
+            for window in application.attribute("AXWindows") as? [AXUIElement] ?? [] where group == nil {
+                group = window.firstDescendant(depth: 20, skipping: ["AXLayoutArea", "AXOutline", "AXTextArea"], matching: { $0.role == "AXGroup" && $0.string("AXDescription") == arguments[2] })
+            }
+            guard let group, let parent = group.element("AXParent") else { lines.append("\(arguments[2]) is not shown in the browser"); return }
+            let previous = NSWorkspace.shared.frontmostApplication
+            _ = process.activate(options: [])
+            try? await Task.sleep(nanoseconds: 900_000_000)
+            _ = parent.set("AXFocused", kCFBooleanTrue)
+            _ = parent.set("AXSelectedChildren", [group] as CFArray)
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            if let item = menu(["Clip", "Open Clip"]), (item.attribute("AXEnabled") as? NSNumber)?.boolValue == true { lines.append("chose Clip > Open Clip: \(item.press())") } else { lines.append("Open Clip is not offered") }
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            _ = previous?.activate(options: [])
+            lines.append("timeline shows: \((try? FinalCut())?.projectName ?? "none"), front again: \(previous?.bundleIdentifier ?? "?")")
+            return
+        }
+        if arguments[1] == "shallow", let process = FinalCut.running {
+            // The top of Final Cut's window tree, a few levels deep, with how many children each element has and how long
+            // it took to say so. For finding which part of the window is slow to answer.
+            let depthLimit = arguments.count > 2 ? Int(arguments[2]) ?? 4 : 4
+            let application = AXUIElementCreateApplication(process.processIdentifier)
+            AXUIElementSetMessagingTimeout(application, 4)
+            let began = Date()
+            func walk(_ element: AXUIElement, _ depth: Int) {
+                guard depth <= depthLimit, Date().timeIntervalSince(began) < 25, lines.count < 400 else { return }
+                let start = Date()
+                let children = element.children
+                let took = Date().timeIntervalSince(start)
+                lines.append("\(String(repeating: "  ", count: depth))\(element.role) '\(element.string("AXDescription").prefix(30))' '\(element.string("AXTitle").prefix(24))' children \(children.count)\(element.role == "AXCheckBox" ? " value \((element.attribute("AXValue") as? NSNumber)?.intValue ?? -1)" : "")\(took > 0.2 ? String(format: " (%.1f s)", took) : "")")
+                if children.count > 60 { return }
+                for child in children { walk(child, depth + 1) }
+            }
+            for window in application.attribute("AXWindows") as? [AXUIElement] ?? [] { walk(window, 0) }
+            lines.append(String(format: "# %.1f s", Date().timeIntervalSince(began)))
+            return
+        }
+        if arguments[1] == "closewindow", arguments.count > 3 {
+            // Closes one window of another app by its title: closewindow <app name> <window title>. For the player window
+            // an export opens, when the player was already running and must not be quit.
+            for app in NSWorkspace.shared.runningApplications where (app.localizedName ?? "") == arguments[2] {
+                let element = AXUIElementCreateApplication(app.processIdentifier)
+                AXUIElementSetMessagingTimeout(element, 3)
+                for window in element.attribute("AXWindows") as? [AXUIElement] ?? [] where window.string("AXTitle") == arguments[3] {
+                    lines.append("closed \(arguments[3]): \(window.element("AXCloseButton")?.press() == true)")
+                }
+            }
+            if lines.isEmpty { lines.append("no such window") }
+            return
+        }
         if arguments[1] == "windows" {
             // Read-only: for each named app, report its windows and whether macOS lets their position be changed.
             for name in arguments.dropFirst(2) {
@@ -273,6 +353,16 @@ import AppKit
             let rows = outline.children.filter { $0.role == "AXRow" }
             let selected = (outline.attribute("AXSelectedRows") as? [AXUIElement]) ?? []
             lines.append("was selected: \(selected.map(name))")
+            // "?" lists every row, with whether it can be opened to show what is inside it.
+            if arguments[2] == "?" {
+                for row in rows { lines.append("\(name(row)) | disclosed=\((row.attribute("AXDisclosing") as? NSNumber)?.intValue ?? -1) level=\((row.attribute("AXDisclosureLevel") as? NSNumber)?.intValue ?? -1)") }
+                return
+            }
+            // "open:<name>" opens a library's row so its events show.
+            if arguments[2].hasPrefix("open:"), let row = rows.first(where: { name($0) == String(arguments[2].dropFirst(5)) }) {
+                lines.append("disclosing set: \(row.set("AXDisclosing", kCFBooleanTrue))")
+                return
+            }
             let matches = rows.filter { name($0) == arguments[2] }
             let index = arguments.count > 3 ? (Int(arguments[3]) ?? 0) : 0
             guard index < matches.count else { lines.append("no such row (\(matches.count) matches)"); return }

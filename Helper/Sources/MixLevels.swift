@@ -32,6 +32,8 @@ struct ClipLevels {
     var outOfPhase = false
     /// The level of each twentieth of a second, in order. Used to find the stretches of speech inside a clip.
     var windows = [Float]()
+    /// True for a file with a single channel, which Final Cut plays on both sides at half strength.
+    var oneChannel = false
     /// Seconds one entry of `windows` covers.
     static let window = 0.05
 
@@ -58,6 +60,7 @@ extension ClipLevels {
         played.floor += both
         played.voice = voice.map { $0 + both }
         played.windows = windows.map { $0 + Float(both) }
+        played.oneChannel = true
         return played
     }
 }

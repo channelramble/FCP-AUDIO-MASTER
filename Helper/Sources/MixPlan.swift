@@ -86,6 +86,12 @@ struct MixDecision {
     var rideIsNew = false
     /// How far each stretch of a clip with rides ends from the speech level, loud moments against target. Negative is quiet.
     var stretchOffsets = [Double]()
+    /// The Loudness setting planned for a clip of dialogue. Nil for every other clip, and under the older method.
+    var loudness: LoudnessSetting?
+    /// True when the clip's Loudness has to be set. False when it already has its setting.
+    var loudnessNew = false
+    /// True when a Gain effect the clip carries is to be set to zero.
+    var gainOff = false
 
     var volumeAfter: Double { min(12, max(-96, clip.volume + Double(change))) }
     /// Level of the louder moments after the change.
@@ -315,6 +321,8 @@ enum MixPlanner {
             untouched.stretchOffsets = []
             untouched.stretchNotes = []
             untouched.quiet = []
+            untouched.loudnessNew = false
+            untouched.gainOff = false
             return untouched
         }
     }

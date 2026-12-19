@@ -512,6 +512,45 @@ import Foundation
         expect(half?.amount == 0 && abs((half?.uniformity ?? 0) - 50) < 0.1, "Loudness at Amount 0, Uniformity 50 is read back")
         expect(MixTimeline.loudnessSettings(nil) == nil && MixTimeline.loudnessSettings(Data("<x/>".utf8)) == nil, "no settings, no Loudness values")
 
+        // What Final Cut's Loudness does, from the measured table.
+        expect(abs(LoudnessCurve.level(-18, amount: 50) - -7.7) < 0.05, "a tone at -18 comes out at -7.7 with Amount 50")
+        expect(abs(LoudnessCurve.level(-60, amount: 0) - -63.6) < 0.05 && abs(LoudnessCurve.level(-66, amount: 0) - -69.6) < 0.05, "under the threshold the gain is flat")
+        expect(LoudnessCurve.level(-30, amount: 37.5) > LoudnessCurve.level(-30, amount: 25) && LoudnessCurve.level(-30, amount: 37.5) < LoudnessCurve.level(-30, amount: 50), "between two measured Amounts the level lies between")
+        expect((15...25).contains(LoudnessCurve.amount(for: -6, reaching: -7.2)), "a voice recorded hot needs little Amount")
+        expect((80...95).contains(LoudnessCurve.amount(for: -24, reaching: -7.2)), "a voice recorded quietly needs a lot")
+        expect(LoudnessCurve.amount(for: -45, reaching: -7.2) == 100, "and one recorded very quietly all of it")
+        // The clip volume that puts the top of Loudness at the limiter level.
+        expect(LoudnessPlanner.volume(oneChannel: false, limit: -4) == -4 && LoudnessPlanner.volume(oneChannel: true, limit: -4) == 1, "volume -4 for two channels, +1 for one")
+        expect(LoudnessPlanner.volume(oneChannel: false, limit: -2) == -2 && LoudnessPlanner.volume(oneChannel: true, limit: -6) == -1, "the volume follows the limiter level")
+        expect(abs(LoudnessPlanner.target(BalanceLevels()) - -7.2) < 0.001 && LoudnessPlanner.target(BalanceLevels(speech: -4.1, limit: -4)) <= LoudnessCurve.top - 0.7, "speech can only be pushed so near the top")
+        // A plan for dialogue: an ordinary two-channel clip, a quiet noisy one, a silent one and a music clip.
+        let talk = clip(), faint = clip(), still = clip()
+        var tune = clip(audioOnly: true)
+        tune.frames = 3000
+        let talkLevels = levels(peak: -5, trimmed: -8, loud: -17, floor: -40), faintLevels = levels(peak: -27, trimmed: -30, loud: -39, floor: -45)
+        var measuredLevels = [String: ClipLevels]()
+        measuredLevels[talk.id] = talkLevels
+        measuredLevels[faint.id] = faintLevels
+        measuredLevels[still.id] = levels(peak: -50, trimmed: -52, loud: -62, floor: -66)
+        measuredLevels[tune.id] = levels(peak: -1, trimmed: -3, loud: -12, floor: -20)
+        let planned = LoudnessPlanner.settings(for: [talk, faint, still, tune], levels: measuredLevels, frameSeconds: 1.0 / 60, wanted: BalanceLevels())
+        expect(planned.count == 2 && planned[still.id] == nil && planned[tune.id] == nil, "only dialogue gets Loudness")
+        let usual = planned[talk.id], quietOne = planned[faint.id]
+        expect(usual != nil && (20...40).contains(usual!.amount) && !usual!.heldBack && usual!.volume == -4, "an ordinary clip gets a middling Amount")
+        expect(usual != nil && abs(usual!.expectedPeak + 5.5) < 1.2, "and lands near the speech level")
+        expect(quietOne != nil && quietOne!.heldBack && quietOne!.amount < quietOne!.wanted && quietOne!.expectedPeak < -8, "a quiet clip in a noisy room is held back for its background")
+        // The plan as changes: Loudness to set, volume to move, an old Gain effect to zero. A clip that has it all is left alone.
+        var done = clip(volume: -4)
+        done.loudness = true; done.loudnessAmount = Double(planned[talk.id]!.amount) + 1; done.loudnessUniformity = 100
+        var old = clip(volume: 12, gain: 9)
+        let decided = LoudnessPlanner.plan([MixDecision(clip: done, kind: .speech, levels: talkLevels), MixDecision(clip: old, kind: .speech, levels: talkLevels)], frameSeconds: 1.0 / 60, wanted: BalanceLevels())
+        expect(decided[0].loudness != nil && !decided[0].loudnessNew && decided[0].change == 0 && !decided[0].gainOff, "a clip that already has its setting is left alone")
+        expect(decided[1].loudnessNew && decided[1].change == -16 && decided[1].gainOff && decided[1].shortfall == 0, "a clip from the older method gets Loudness, its volume moved and its Gain effect zeroed")
+        old.loudness = true; old.loudnessAmount = 0; old.loudnessUniformity = 100
+        let playing = LoudnessPlanner.speechLevel([done], levels: [done.id: talkLevels], frameSeconds: 1.0 / 60)
+        expect(playing != nil && abs(playing! + 12) < 2, "balanced dialogue plays around -12")
+        expect(LoudnessPlanner.speechLevel([clip()], levels: [:], frameSeconds: 1.0 / 60) == nil, "no dialogue, no speech level")
+
         // The levels typed into the screen a voices balance starts with.
         expect(BalanceLevels().speech == -5.5 && BalanceLevels().limit == -4, "the screen starts at -5.5 and -4")
         expect(BalanceLevels.parse("-5.5") == -5.5 && BalanceLevels.parse(" −4 dB ") == -4 && BalanceLevels.parse("5,5") == -5.5, "levels are read however they are typed")
