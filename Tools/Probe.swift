@@ -208,6 +208,30 @@ import AppKit
             lines.append(String(format: "# %.1f s", Date().timeIntervalSince(began)))
             return
         }
+        if arguments[1] == "appbutton", arguments.count > 2 {
+            // Reads, and with a button title presses, a dialog of another app: appbutton <app name> [button]. For the
+            // helper's own screen that asks for the levels.
+            for app in NSWorkspace.shared.runningApplications where (app.localizedName ?? "") == arguments[2] {
+                let element = AXUIElementCreateApplication(app.processIdentifier)
+                AXUIElementSetMessagingTimeout(element, 3)
+                for window in element.attribute("AXWindows") as? [AXUIElement] ?? [] {
+                    var pressed = false
+                    func walk(_ item: AXUIElement, _ depth: Int) {
+                        guard depth < 8 else { return }
+                        let role = item.role
+                        if role == "AXStaticText" || role == "AXTextField" { lines.append("\(role): \((item.attribute("AXValue") as? String) ?? "")") }
+                        if role == "AXButton" {
+                            lines.append("button: \(item.string("AXTitle"))")
+                            if arguments.count > 3, item.string("AXTitle") == arguments[3], !pressed { pressed = item.press(); lines.append("pressed \(arguments[3]): \(pressed)") }
+                        }
+                        for child in item.children { walk(child, depth + 1) }
+                    }
+                    walk(window, 0)
+                }
+            }
+            if lines.isEmpty { lines.append("no window") }
+            return
+        }
         if arguments[1] == "closewindow", arguments.count > 3 {
             // Closes one window of another app by its title: closewindow <app name> <window title>. For the player window
             // an export opens, when the player was already running and must not be quit.
