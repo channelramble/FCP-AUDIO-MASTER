@@ -25,11 +25,22 @@ enum SecondOpinion {
         return set > 0 ? set : 0.8
     }
 
-    /// whisper.cpp's command-line tool: the `whisperTool` setting, or where Homebrew puts it.
+    /// whisper.cpp's command-line tool: the `whisperTool` setting, else the one inside the helper's own app, else
+    /// where Homebrew puts it. The release carries its own, so that nothing has to be installed beside it.
     static var tool: URL? {
         let set = UserDefaults.standard.string(forKey: "whisperTool").map { [$0] } ?? []
-        return (set + ["/opt/homebrew/bin/whisper-cli", "/usr/local/bin/whisper-cli"])
+        let own = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/whisper-cli").path
+        return (set + [own, "/opt/homebrew/bin/whisper-cli", "/usr/local/bin/whisper-cli"])
             .first { FileManager.default.isExecutableFile(atPath: $0) }.map { URL(fileURLWithPath: $0) }
+    }
+
+    /// What there is of Whisper on this Mac, in a line. For `--check` and the installer.
+    static var state: String {
+        guard let tool else { return "Whisper: not in this build." }
+        let ours = tool.path.hasPrefix(Bundle.main.bundleURL.path)
+        guard let model else { return "Whisper: built in, but its speech model is not here. Run Install.command again to fetch it." }
+        if UserDefaults.standard.object(forKey: "whisper") != nil, !UserDefaults.standard.bool(forKey: "whisper") { return "Whisper: switched off (the whisper setting)." }
+        return "Whisper: ready (\(ours ? "built in" : tool.path), \(model.lastPathComponent))."
     }
 
     /// The folder the helper looks for models in.

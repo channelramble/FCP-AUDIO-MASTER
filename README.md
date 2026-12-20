@@ -16,13 +16,32 @@ This project was called SF Outline Captions before version 2.2. See [Updating fr
 
 ## Install
 
-1. Download the ZIP from [GitHub Releases](https://github.com/channelramble/FCP-AUDIO-MASTER/releases/latest), extract it, and double-click **Install.command**. It installs the helper app **FCP Audio Master**, the SF Outline caption title, and the ⇧⌘J shortcut.
-2. In **System Settings → Privacy & Security → Accessibility**, turn on **FCP Audio Master**. The helper needs this to read the timeline, adjust clip volume and paste titles.
+1. Download the ZIP from [GitHub Releases](https://github.com/channelramble/FCP-AUDIO-MASTER/releases/latest), extract it, and double-click **Install.command**. A Terminal window shows what it does:
+   - installs the helper app **FCP Audio Master** in Applications;
+   - installs the SF Outline caption title and the ⇧⌘J shortcut;
+   - as its last step, fetches the speech model for captions (1.1 GB, once). You can stop that with Control-C: everything else is already installed, captions work without the model, and running the installer again carries on where it stopped.
+2. In **System Settings → Privacy & Security → Accessibility**, turn on **FCP Audio Master**. The helper needs this to read the timeline, adjust clips and paste titles.
 3. If Final Cut Pro was open during installation, reopen it once so it loads the shortcut.
 
-macOS starts the helper when you choose one of its commands. It then stays running for fifteen minutes after the last command, so that the next caption starts at once, and quits by itself after that.
+That is all. Nothing else has to be installed: the release carries everything it needs, including [Whisper](https://github.com/ggml-org/whisper.cpp) for captions.
+
+To update, download the new ZIP and run its **Install.command** the same way. Your settings, the Accessibility permission and the speech model stay.
+
+macOS starts the helper when you choose one of its commands. It stays running for fifteen minutes after the last command, so that the next caption starts at once, and quits by itself after that, or as soon as you quit Final Cut.
 
 The release helper is signed with an Apple Development certificate. It has not been notarized, so macOS may ask you to approve the downloaded app under **Privacy & Security**.
+
+### What is installed, and how to remove it
+
+| What | Where |
+| --- | --- |
+| The helper app | `/Applications/FCP Audio Master.app` (or `~/Applications`) |
+| The caption title | `~/Movies/Motion Templates.localized/Titles.localized/Outline Captions/SF Outline` |
+| The speech model, and the records Undo uses | `~/Library/Application Support/FCP Audio Master` |
+| Reports of each balance | `~/Movies/Audio Balance Reports` |
+| A log of how long each caption took | `~/Library/Logs/FCP Audio Master.log` |
+
+To remove it, delete those and take **FCP Audio Master** out of the Accessibility list. Titles already in your projects keep working as long as the caption title stays.
 
 ## Mix a project's audio
 
@@ -111,24 +130,19 @@ The titles are bold white SF Pro Display with a black outline, and the words sit
 
 ### A second listener: Whisper
 
-When [Whisper](https://github.com/ggml-org/whisper.cpp) is on your Mac, every caption is heard twice: by the Mac's own recognizer and by Whisper, both on your Mac like everything else. Whisper's words are used, timed by the first hearing, and the message ends in “(Whisper)”. The one exception: when the Mac's recognizer is fairly sure of a clip but not very sure, its words are kept, because that is where it measured the more reliable of the two.
+Every caption is heard twice: by the speech recognizer built into macOS and by [Whisper](https://github.com/ggml-org/whisper.cpp), which the helper carries inside its app. Both run on your Mac. Whisper's words are used, timed by the first hearing, and the message ends in “(Whisper)”. The one exception: when the Mac's recognizer is fairly sure of a clip but not very sure, its words are kept, because that is where it measured the more reliable of the two.
 
-Measured on 96 clips of fast, casual talk whose captions had been corrected by hand: without Whisper 36 % of the words needed a fix, with it 28 %. On clear talk to a camera Whisper is plainly the better listener: “this port actually works both ways” where the Mac's recognizer heard something else. A caption takes about two seconds instead of one.
+Measured on 96 clips of fast, casual talk whose captions had been corrected by hand: with the Mac's recognizer alone 36 % of the words needed a fix, with both 27 %. On clear talk to a camera Whisper is plainly the better listener: “this port actually works both ways” where the Mac's recognizer heard something else. A caption takes about two seconds.
 
-Whisper is not part of this download. To add it:
+**The speech model is only in memory while you are captioning.** The helper loads it at the first caption, which takes a few seconds longer, and keeps it, about 1.5 GB, so that the next captions are quick. It lets go of it when the helper quits: fifteen minutes after your last command, and at once when you quit Final Cut. Whisper runs as a small server that only this Mac can reach, and it cannot outlive the helper.
 
-```sh
-brew install whisper-cpp
-mkdir -p ~/Library/Application\ Support/FCP\ Audio\ Master/models
-curl -L -o ~/Library/Application\ Support/FCP\ Audio\ Master/models/ggml-large-v3-q5_0.bin \
-  https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-q5_0.bin
-```
+The model file (`ggml-large-v3-q5_0.bin`, 1.1 GB) is fetched by the installer into `~/Library/Application Support/FCP Audio Master/models`. Without it captions are made by the Mac's recognizer alone, as before 3.2. To fetch it later, run `Helper/get-model.zsh` from the extracted download, or the installer again. Other whisper.cpp models work too when put in that folder: the smaller `ggml-large-v3-turbo-q5_0.bin` (0.6 GB) is a little faster and a little less accurate, and the full-size `ggml-large-v3.bin` (3.1 GB) measured no better than the 1.1 GB one.
 
-The model is 1.1 GB. The smaller `ggml-large-v3-turbo-q5_0.bin` (0.6 GB) also works and is a little faster and a little less accurate; the full-size `ggml-large-v3.bin` (3.1 GB) measured no better than the 1.1 GB one. Without Whisper, captions are made by the Mac's recognizer alone, as before.
+Settings, all with `defaults write com.channelramble.sf-outline-captions.quotes …`:
 
-**The model is only in memory while you are captioning.** The helper loads it at the first caption (that one takes a few seconds longer) and keeps it, about 1.5 GB, so the next captions are quick. It lets go of it when the helper quits: fifteen minutes after your last command, and at once when you quit Final Cut. Whisper runs as a small server that only this Mac can reach, and it cannot outlive the helper.
-
-Settings: `whisper -bool false` switches the second listener off. `whisperTool` and `whisperModel` name another tool or model file. `whisperBelow` and `whisperAbove` set the band of confidence in which the Mac's own words are kept, 0.6 to 0.8 unless you change them; `whisperBelow -float 2` uses Whisper's words for every clip. `FCPAudioMaster --hear <file.wav>` says what Whisper hears in a 16 kHz sound file, to check the set-up.
+- `whisper -bool false` switches the second listener off.
+- `whisperModel` and `whisperTool` name another model file, or another `whisper-cli` (with its `whisper-server` beside it).
+- `whisperBelow` and `whisperAbove` set the band of confidence in which the Mac's own words are kept: 0.6 to 0.8 unless you change them. `whisperBelow -float 2` uses Whisper's words for every clip.
 
 Each sentence becomes one title. A sentence longer than about 40 characters is split near its middle. A cut that lasts less than a second still gets its caption, because the helper listens to the sentence around the cut and keeps only the words heard inside it.
 
@@ -152,12 +166,31 @@ The same command is in the menu at **Final Cut Pro → Services → Generate Quo
 
 ## Requirements and limits
 
-- A Mac with Apple silicon and macOS 26 or later. Tested with Final Cut Pro 13.0 on macOS 27.2. Speech is recognized with the on-device model built into macOS. The first use of a language downloads that model once.
+- A Mac with Apple silicon and macOS 26 or later, and about 1.3 GB of free disk space for the speech model. Tested with Final Cut Pro 13.0 on macOS 27.2. Speech is recognized with the on-device model built into macOS. The first use of a language downloads that model once.
 - English is the default language. To change it, run `defaults write com.channelramble.sf-outline-captions.quotes language fr-FR` with a locale macOS can transcribe. The audio balance uses the same setting to tell a voice-over from music and to find quiet speech. Set it before balancing footage in another language: with the wrong one, a voice-over is taken for music and turned down, and quiet speech gets no Gain.
 - The helper reads the English names of Final Cut's menu commands.
 - Final Cut's window must be on the desktop you are looking at while a command runs.
 - To caption a clip, it must play at normal speed and be an ordinary video or audio clip. For a compound, multicam or synchronized clip, open it and caption the clip inside.
 - The caption title uses **SF Pro Display Bold**, which you can install from [Apple's font page](https://developer.apple.com/fonts/).
+
+## If something does not work
+
+Start with this, which says what the helper finds on your Mac:
+
+```sh
+"/Applications/FCP Audio Master.app/Contents/MacOS/FCPAudioMaster" --check
+```
+
+It prints the version, whether the Accessibility permission is on, and whether Whisper and its model are ready.
+
+- **A command does nothing, or the message says to turn on Accessibility.** Turn **FCP Audio Master** on in System Settings → Privacy & Security → Accessibility. If it is on already, switch it off and on again.
+- **The commands are not in Final Cut Pro → Services, or ⇧⌘J does nothing.** Quit and reopen Final Cut once. If they are still missing, run the installer again, and look under System Settings → Keyboard → Keyboard Shortcuts → Services.
+- **“Click a speaking clip in the timeline.”** The clip must be selected in the timeline, with its yellow border, not in the browser.
+- **“The Mac's screen is locked.”** Final Cut cannot be reached while the screen is locked. Unlock it and choose the command again.
+- **“Final Cut has its … window open.”** A window such as Media Import is in the way. Close it and choose the command again.
+- **Captions never say “(Whisper)”.** `--check` says why: the model is not there yet (run `Helper/get-model.zsh` or the installer again), or the second listener is switched off. On clips where the Mac's recognizer is fairly sure of itself its own words are kept on purpose.
+- **A caption is slow.** The first one after a break loads the model. `~/Library/Logs/FCP Audio Master.log` has a line for each step of every caption with the time it took.
+- **A balance changed something you did not want.** Final Cut Pro → Services → Undo Audio Balance puts every clip back, and each run leaves a snapshot of the project in the same event.
 
 ## Updating from SF Outline Captions
 
@@ -190,6 +223,8 @@ Audio is read at the file's own sample rate and measured as it is read, so peaks
 3. groups the words into quoted captions and places them on the clip's frames (`Captions.swift`);
 4. builds the same clipboard data Final Cut writes when SF Outline titles are copied, with the words and timing filled in (`TitleArchive.swift`), moves the playhead to the start of the clip, and pastes.
 
+Between steps 2 and 3 the clip is also heard by Whisper (`SecondOpinion.swift`): the helper starts whisper.cpp's server from inside its own app, on a port only this Mac can reach, sends it the clip, and takes its words unless the first recognizer's confidence says its own are the better ones. Whisper's words are given the times of the words both heard, so the captions land where the words are said.
+
 After pasting, the helper checks that the new titles sit on the selected clip. If Final Cut put them anywhere else, it removes them and says so.
 
 `Helper/Resources/ConnectedTitle.plist` is the title template. To rebuild it after changing the style, copy one SF Outline title in Final Cut, run `"/Applications/FCP Audio Master.app/Contents/MacOS/FCPAudioMaster" --save-clipboard copied.archive`, then `python3 Tools/make-title-template.py copied.archive Helper/Resources/ConnectedTitle.plist`.
@@ -202,6 +237,22 @@ The installer builds the SF Outline title from the Subtitle template inside your
 
 The installer also makes SF Outline the default subtitle style, so Final Cut's own **Edit → Generate Captions → Subtitles** uses it too. That built-in command adds no quotation marks. To restore Apple's default, right-click **Titles → Subtitles → Subtitle** and choose **Make Default Subtitle**.
 
+## Building it yourself
+
+```sh
+Tools/build-whisper.zsh Helper/whisper     # whisper.cpp's server and command-line tool, pinned to the tested version
+FCP_AUDIO_MASTER_SIGN_ID="<your signing identity>" Helper/build.zsh "/tmp/FCP Audio Master.app"
+Tools/make-release.zsh /tmp/release "/tmp/FCP Audio Master.app"
+```
+
+`build-whisper.zsh` needs git, cmake and ninja. It builds two programs that link against nothing but macOS itself, and `Helper/build.zsh` puts them inside the app and signs them with it. Without them the helper is built with no Whisper of its own, and uses a Homebrew `whisper-cpp` if it finds one. Without a signing identity the build is signed ad hoc, and macOS will ask for the Accessibility permission again after every build.
+
+## Credits and licences
+
+- Captions use [whisper.cpp](https://github.com/ggml-org/whisper.cpp) by the ggml authors, MIT licence. Its licence text is inside the app, in `Contents/Resources/whisper.cpp-LICENSE.txt`.
+- The speech model is OpenAI's Whisper large-v3, MIT licence, in the quantized form published for whisper.cpp. The installer fetches it from [Hugging Face](https://huggingface.co/ggerganov/whisper.cpp) and checks it against a known checksum.
+- The caption title uses Apple's SF Pro Display, which is Apple's and is not included.
+
 ## Checks
 
 Run these from the repository root on a Mac. The style check needs the path to the factory `Subtitle.moti`.
@@ -210,13 +261,14 @@ Run these from the repository root on a Mac. The style check needs the path to t
 python3 tests/test_style.py "/path/to/Subtitle.moti"
 swiftc -parse-as-library Helper/Sources/{BinaryPlist,KeyedArchive,ClipArchive,MediaLocator,TitleArchive,Captions}.swift tests/CaptionTests.swift -o /tmp/caption-tests
 /tmp/caption-tests Helper/Resources/ConnectedTitle.plist
-swiftc -parse-as-library Helper/Sources/{Accessibility,BinaryPlist,KeyedArchive,ClipArchive,MediaLocator,TitleArchive,Captions,FinalCut,MixTimeline,MixLevels,MixPlan,MixDriver,MixReport,MixUndo,MixCurve,MixRides,MixLoudness,Speech,Clipboard,LevelsDialog}.swift tests/MixTests.swift -o /tmp/mix-tests
+swiftc -parse-as-library Helper/Sources/{Accessibility,BinaryPlist,KeyedArchive,ClipArchive,MediaLocator,TitleArchive,Captions,FinalCut,MixTimeline,MixLevels,MixPlan,MixDriver,MixReport,MixUndo,MixCurve,MixRides,MixLoudness,MixEcho,MixWorkflow,EchoWorkflow,Speech,SecondOpinion,Clipboard,LevelsDialog}.swift tests/MixTests.swift -o /tmp/mix-tests
 /tmp/mix-tests
 ```
 
 The helper has flags for trying things without changing a project. Run it as `"/Applications/FCP Audio Master.app/Contents/MacOS/FCPAudioMaster" <flag>`:
 
-- `--check` prints the installed version and whether the Accessibility permission is on.
+- `--check` prints the installed version, whether the Accessibility permission is on, and whether Whisper and its model are ready.
+- `--hear <file.wav>` says what Whisper hears in a 16 kHz sound file, through the same server the captions use.
 - `--balance-music-plan <folder>` does the same for **Balance Project Music**.
 - `--echo-plan <folder>` does the same for **Reduce Project Echo** and writes `echo-plan.txt`. Add `--echo-amount <number>` to rehearse a given amount.
 - `--balance-plan <folder>` rehearses an audio balance on the open project. It measures and writes the report it would produce into that folder, and changes nothing. It also writes `clips.tsv`, every clip's measurements and planned change, and `timeline.archive`, the copy of the timeline it read.

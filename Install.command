@@ -47,20 +47,25 @@ fi
 if ! /usr/bin/defaults read "$domain" NSUserKeyEquivalents 2>/dev/null | /usr/bin/grep -Fq '"Generate Quoted Captions"'; then
   /usr/bin/defaults write "$domain" NSUserKeyEquivalents -dict-add 'Generate Quoted Captions' '@$j'
 fi
-# Version 3.2.0 was tried for a day with a second caption command, "(Accuracy Mode)". It is the only mode now:
-# what that test left in the shortcut settings is taken out again.
-old='com.channelramble.sf-outline-captions.quotes - Generate Quoted Captions (Accuracy Mode) - quoteCaptions'
-if /usr/bin/defaults read pbs NSServicesStatus 2>/dev/null | /usr/bin/grep -Fq "$old"; then
-  /usr/libexec/PlistBuddy -c "Delete :NSServicesStatus:'$old'" "$HOME/Library/Preferences/pbs.plist" 2>/dev/null || true
-  /usr/bin/killall -u "$USER" cfprefsd 2>/dev/null || true
+# A build of 3.2.0 was tried for a day with a second caption command, "(Accuracy Mode)". It is the only mode now:
+# what that trial left in the shortcut settings is taken out again. Nothing here matters if it fails.
+trial='com.channelramble.sf-outline-captions.quotes - Generate Quoted Captions (Accuracy Mode) - quoteCaptions'
+if /usr/bin/defaults read pbs NSServicesStatus 2>/dev/null | /usr/bin/grep -Fq "$trial"; then
+  /usr/bin/plutil -remove "NSServicesStatus.${trial//./\\.}" "$HOME/Library/Preferences/pbs.plist" 2>/dev/null || true
+  /usr/bin/defaults read pbs >/dev/null 2>&1 || true
   /System/Library/CoreServices/pbs -update
 fi
 if /usr/bin/defaults read "$domain" NSUserKeyEquivalents 2>/dev/null | /usr/bin/grep -Fq 'Accuracy Mode'; then
-  file=$(/usr/bin/find "$HOME/Library/Preferences" "$HOME/Library/Containers" -maxdepth 5 -name "$domain.plist" 2>/dev/null | /usr/bin/head -1)
-  [[ -n "$file" ]] && /usr/libexec/PlistBuddy -c "Delete :NSUserKeyEquivalents:'Generate Quoted Captions (Accuracy Mode)'" "$file" 2>/dev/null || true
+  for file in "$HOME/Library/Containers/$domain/Data/Library/Preferences/$domain.plist" "$HOME/Library/Preferences/$domain.plist"; do
+    [[ -f "$file" ]] && /usr/bin/plutil -remove 'NSUserKeyEquivalents.Generate Quoted Captions (Accuracy Mode)' "$file" 2>/dev/null || true
+  done
 fi
 print 'If Final Cut was open during installation, reopen it once to load the shortcut.'
 print 'In Final Cut, click a speaking clip and press Command–Shift–J for captions.'
 print 'To level the voices of a project, choose Final Cut Pro → Services → Balance Project Audio.'
 print 'To set its music under them, choose Final Cut Pro → Services → Balance Project Music.'
 print 'To take a room’s echo off the voices, choose Final Cut Pro → Services → Reduce Project Echo.'
+
+# Last: the speech model for Whisper, which hears every caption a second time. A big download, so it comes after
+# everything else is in place, and the installation is complete without it.
+"$PWD/Helper/get-model.zsh" || true

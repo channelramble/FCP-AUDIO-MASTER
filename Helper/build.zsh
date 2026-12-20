@@ -14,6 +14,21 @@ bundle="$staging/FCP Audio Master.app"
 # On-device speech recognition needs macOS 26 on Apple silicon.
 /usr/bin/xcrun swiftc -parse-as-library -swift-version 5 -O -target arm64-apple-macos26.0 Sources/*.swift -o "$bundle/Contents/MacOS/FCPAudioMaster"
 # FCP_AUDIO_MASTER_SIGN_ID names the signing certificate. The older SF_OUTLINE_SIGN_ID still works.
-/usr/bin/codesign --force --options runtime --timestamp=none --sign "${FCP_AUDIO_MASTER_SIGN_ID:-${SF_OUTLINE_SIGN_ID:--}}" "$bundle"
+identity="${FCP_AUDIO_MASTER_SIGN_ID:-${SF_OUTLINE_SIGN_ID:--}}"
+# Whisper, the second listener for captions, rides inside the app: the two programs Tools/build-whisper.zsh makes.
+# FCP_AUDIO_MASTER_WHISPER names the folder they are in. Without them the helper is built without Whisper of its own,
+# and uses one installed by Homebrew if there is one.
+whisper="${FCP_AUDIO_MASTER_WHISPER:-$PWD/whisper}"
+if [[ -x "$whisper/whisper-server" && -x "$whisper/whisper-cli" ]]; then
+  /bin/mkdir -p "$bundle/Contents/Helpers"
+  for tool in whisper-server whisper-cli; do
+    /bin/cp "$whisper/$tool" "$bundle/Contents/Helpers/$tool"
+    /usr/bin/codesign --force --options runtime --timestamp=none --sign "$identity" "$bundle/Contents/Helpers/$tool"
+  done
+  [[ -f "$whisper/whisper.cpp-LICENSE.txt" ]] && /bin/cp "$whisper/whisper.cpp-LICENSE.txt" "$bundle/Contents/Resources/"
+else
+  print -u2 "note: no Whisper in $whisper, so this build carries none (run Tools/build-whisper.zsh Helper/whisper first)"
+fi
+/usr/bin/codesign --force --options runtime --timestamp=none --sign "$identity" "$bundle"
 /usr/bin/codesign --verify --strict "$bundle"
 /usr/bin/ditto "$bundle" "$output"
