@@ -628,6 +628,17 @@ import Foundation
         expect(fitted.map(\.text).joined() == "All those bricks with you, this port works." && fitted[2].start == 20.5 && fitted[5].start == 22.0 && fitted[7].start == 22.6, "words both heard keep Apple's times: \(fitted.map { String(format: "%@@%.2f", $0.text, $0.start) })")
         expect(fitted[4].start >= 21.3 - 0.001 && fitted[4].end <= 22.0 + 0.001 && fitted[6].start >= 22.2 - 0.001 && fitted[6].end <= 22.6 + 0.001, "a word only Whisper heard sits between its neighbours")
         expect(zip(fitted, fitted.dropFirst()).allSatisfy { $0.end <= $1.start + 0.001 && $0.start < $0.end }, "and the times run forward")
+        // At a tight cut Apple's last word ends on the clip's end. Words only Whisper heard after it must stay inside.
+        let cut = [SpokenWord(text: "this", start: 30.0, end: 30.3), SpokenWord(text: " port", start: 30.3, end: 30.7), SpokenWord(text: " works", start: 30.7, end: 31.0)]
+        let squeezed = SecondOpinion.timed(["This", "port", "works", "both", "ways."], beside: cut, from: 30, to: 31)
+        expect(squeezed.count == 5 && squeezed.allSatisfy { $0.start >= 30 - 0.001 && $0.end <= 31 + 0.001 && $0.end > $0.start }, "no word runs past the clip's end: \(squeezed.map { String(format: "%.2f-%.2f", $0.start, $0.end) })")
+        expect(CaptionBuilder.words(squeezed, from: 30, to: 31).count == 5, "so none is dropped from the caption")
+        // Words only Whisper heard before Apple's first word, or after its last, use the room the clip has there.
+        let heardHalf = [SpokenWord(text: "hello", start: 12.0, end: 12.4), SpokenWord(text: " there", start: 12.4, end: 12.8)]
+        let roomy = SecondOpinion.timed(["Well", "now,", "hello", "there", "my", "old", "friend."], beside: heardHalf, from: 10, to: 16)
+        expect(roomy[0].start == 10 && roomy[1].end <= 12.001 && roomy[2].start == 12.0 && abs(roomy[6].end - 16) < 0.001 && roomy[4].end - roomy[4].start > 0.5, "the words before and after take the room there is: \(roomy.map { String(format: "%.2f", $0.start) })")
+        expect(SecondOpinion.words(in: "f*** you, you piece of s*** *sighs* okay") == ["f***", "you,", "you", "piece", "of", "s***", "okay"], "starred-out words are words, a starred remark is not: \(SecondOpinion.words(in: "f*** you, you piece of s*** *sighs* okay"))")
+        expect(SecondOpinion.code(for: "en-US") == "en" && SecondOpinion.code(for: "fr-FR") == "fr" && SecondOpinion.code(for: "yue-CN") == "yue", "the language as Whisper names it")
         let alone = SecondOpinion.timed(["Yeah."], beside: [], from: 5, to: 6)
         expect(alone.count == 1 && alone[0].start == 5 && abs(alone[0].end - 6) < 0.001, "with nothing from Apple the words fill the clip")
         expect(SecondOpinion.spread([], from: 0, to: 1).isEmpty && SecondOpinion.spread(["a"], from: 1, to: 1).isEmpty, "nothing to spread")

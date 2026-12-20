@@ -42,7 +42,7 @@ final class CaptionService: NSObject, NSApplicationDelegate {
     /// a command is still writing its result.
     @objc private func editorQuit(_ notification: Notification) {
         guard let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
-              let identifier = app.bundleIdentifier, finalCutIDs.contains(identifier) else { return }
+              let identifier = app.bundleIdentifier, finalCutIDs.contains(identifier), FinalCut.running == nil else { return }
         WhisperServer.shared.stop()
         if job == nil { NSApp.terminate(nil) } else { quit(after: 1) }
     }
@@ -366,6 +366,8 @@ final class CaptionService: NSObject, NSApplicationDelegate {
 
 @main struct FCPAudioMaster {
     @MainActor static func main() {
+        // A copy of the helper started to hold the Whisper server on its leash is nothing but that.
+        Leash.runIfAsked()
         let app = NSApplication.shared
         // Never become the active app: the editor must keep keyboard focus.
         app.setActivationPolicy(.prohibited)

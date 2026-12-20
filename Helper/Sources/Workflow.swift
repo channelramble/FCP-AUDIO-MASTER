@@ -65,6 +65,8 @@ struct CaptionWorkflow {
                 mode = " (Whisper)"
             }
         }
+        // A caption that was given up on while it listened must not go on to paste over a newer one.
+        try Task.checkCancellation()
         let titles = CaptionBuilder.titles(words: words, clipStart: clip.mediaStart, clipFrames: clip.frames, frame: clip.format.frameDuration.seconds)
         CaptionLog.note("heard \(words.count) words, \(titles.count) captions")
         if let rehearsal {

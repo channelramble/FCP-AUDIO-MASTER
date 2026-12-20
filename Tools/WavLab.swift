@@ -10,6 +10,7 @@ import Foundation
 /// every word heard in the whole clip file. Each word: start and end in seconds from the clip's start, confidence, text.
 @main struct WavLab {
     static func main() async {
+        Leash.runIfAsked()
         let arguments = Array(CommandLine.arguments.dropFirst())
         guard arguments.count >= 3 else { print("Usage: wavlab <lab.jsonl> <folder> <out.jsonl> [language]"); exit(2) }
         let language = arguments.count > 3 ? arguments[3] : "en-US"

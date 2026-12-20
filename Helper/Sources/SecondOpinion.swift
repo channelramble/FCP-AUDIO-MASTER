@@ -86,7 +86,8 @@ enum SecondOpinion {
     /// The words in what Whisper wrote, without its remarks on what is not speech.
     static func words(in written: String) -> [String] {
         var text = written
-        for pattern in [#"\[[^\]]*\]"#, #"\([^)]*\)"#, #"\*[^*]*\*"#, "♪[^♪]*♪", "♪"] {
+        // A starred remark stands by itself ("*sighs*"). Stars inside a word are a word with letters starred out.
+        for pattern in [#"\[[^\]]*\]"#, #"\([^)]*\)"#, #"(?<!\S)\*[^*\s][^*]*\*(?!\S)"#, "♪[^♪]*♪", "♪"] {
             text = text.replacingOccurrences(of: pattern, with: " ", options: .regularExpression)
         }
         return text.split(whereSeparator: { $0 == " " || $0 == "\n" || $0 == "\t" }).map(String.init)
@@ -111,15 +112,13 @@ enum SecondOpinion {
     }
 
     /// Gives Whisper's words the times of Apple's. The two hear mostly the same words, and Apple times each one:
-    /// a word both heard takes Apple's time for it, and the words between two such take the time between them,
-    /// shared out by their length. With no word in common the words are spread over the whole stretch.
+    /// a word both heard takes Apple's time for it, and the words between two such share the time between them by
+    /// their length. Words before the first one in common start at the clip's start, words after the last run to its
+    /// end. Every word ends up inside the clip: one that ran past its end would be dropped from the caption.
     static func timed(_ texts: [String], beside heard: [SpokenWord], from start: Double, to end: Double) -> [SpokenWord] {
         func plain(_ text: String) -> String { text.lowercased().filter { $0.isLetter || $0.isNumber } }
+        guard !texts.isEmpty, end > start else { return [] }
         let theirs = heard.filter { !plain($0.text).isEmpty }
-        let first = theirs.first.map { max(start, $0.start) } ?? start
-        let last = theirs.last.map { min(end, $0.end) } ?? end
-        guard !texts.isEmpty else { return [] }
-        guard !theirs.isEmpty, last > first + 0.2 else { return spread(texts, from: start, to: end) }
         // The longest run of words in common, in order.
         let a = texts.map(plain), b = theirs.map { plain($0.text) }
         var table = Array(repeating: Array(repeating: 0, count: b.count + 1), count: a.count + 1)
@@ -134,30 +133,47 @@ enum SecondOpinion {
             if a[i] == b[j] { match[i] = j; i += 1; j += 1 }
             else if table[i + 1][j] >= table[i][j + 1] { i += 1 } else { j += 1 }
         }
-        guard !match.isEmpty else { return spread(texts, from: first, to: last) }
-        var out = [SpokenWord]()
-        var index = 0, clock = first
+        guard !match.isEmpty else { return spread(texts, from: start, to: end) }
+        func inside(_ time: Double) -> Double { min(end, max(start, time)) }
+        var times = [(start: Double, end: Double)]()
+        var index = 0, clock = start
         while index < texts.count {
             if let other = match[index] {
-                let from = max(clock, min(end, max(start, theirs[other].start)))
-                let to = max(from + 0.05, min(end, theirs[other].end))
-                out.append(SpokenWord(text: (index == 0 ? "" : " ") + texts[index], start: from, end: to, confidence: 1))
+                let from = max(clock, inside(theirs[other].start))
+                let to = max(from, inside(theirs[other].end))
+                times.append((from, to))
                 clock = to
                 index += 1
             } else {
-                // A run of words Apple did not hear the same: the time up to the next word in common, or to the end.
+                // A run of words Apple did not hear the same: the time up to the next word in common, or to the clip's end.
                 var run = index
                 while run < texts.count, match[run] == nil { run += 1 }
-                let until = run < texts.count ? max(clock, min(end, theirs[match[run]!].start)) : max(clock, last)
-                let room = max(until - clock, 0.08 * Double(run - index))
-                for word in spread(Array(texts[index..<run]), from: clock, to: clock + room) {
-                    out.append(SpokenWord(text: (out.isEmpty ? "" : " ") + word.text.trimmingCharacters(in: .whitespaces), start: word.start, end: word.end, confidence: 1))
-                }
-                clock += room
+                let until = run < texts.count ? max(clock, inside(theirs[match[run]!].start)) : end
+                for word in spread(Array(texts[index..<run]), from: clock, to: max(until, clock + 0.001)) { times.append((word.start, word.end)) }
+                clock = until
                 index = run
             }
         }
-        return out
+        // Every word gets a little time of its own, and then the whole is pressed back inside the clip if that pushed
+        // the last words past its end.
+        let least = min(0.06, (end - start) / Double(texts.count))
+        var floor = start
+        for index in times.indices {
+            let from = max(times[index].start, floor)
+            let to = max(times[index].end, from + least)
+            times[index] = (from, to)
+            floor = to
+        }
+        if let last = times.last, last.end > end, last.end > start {
+            let scale = (end - start) / (last.end - start)
+            times = times.map { (start + ($0.start - start) * scale, start + ($0.end - start) * scale) }
+        }
+        return texts.indices.map { SpokenWord(text: ($0 == 0 ? "" : " ") + texts[$0], start: times[$0].start, end: times[$0].end, confidence: 1) }
+    }
+
+    /// The language as Whisper names it: "en" for "en-US", "yue" for "yue-CN".
+    static func code(for language: String) -> String {
+        Locale(identifier: language).language.languageCode?.identifier.lowercased() ?? String(language.prefix(2)).lowercased()
     }
 
     /// Runs the tool on a 16 kHz sound file and returns the words it heard. Throws when the tool fails or takes too long.
@@ -168,7 +184,7 @@ enum SecondOpinion {
         defer { try? FileManager.default.removeItem(at: output) }
         let process = Process()
         process.executableURL = tool
-        process.arguments = ["-m", model.path, "-f", sound.path, "-l", String(language.prefix(2)).lowercased(), "-np", "-nt", "-oj", "-of", base.path]
+        process.arguments = ["-m", model.path, "-f", sound.path, "-l", code(for: language), "-np", "-nt", "-oj", "-of", base.path]
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
         nonisolated(unsafe) let running = process
@@ -194,10 +210,12 @@ enum SecondOpinion {
         if WhisperServer.tool != nil {
             WhisperServer.shared.warm(language: language)
             if await WhisperServer.shared.ready(within: 30), let heard = try? await WhisperServer.shared.hear(sound) { texts = heard }
-            else { WhisperServer.shared.stop() }
+            // A caption that was given up on leaves the server alone: the caption that replaced it is using it.
+            else if !Task.isCancelled { WhisperServer.shared.stop() }
         }
+        if Task.isCancelled { return nil }
         if texts.isEmpty, !WhisperServer.shared.isRunning, let heard = try? await hear(sound, language: language) { texts = heard }
-        guard !texts.isEmpty else { return nil }
+        guard !texts.isEmpty, !Task.isCancelled else { return nil }
         let said = texts.joined(separator: " ").lowercased().filter { $0.isLetter || $0 == " " }.trimmingCharacters(in: .whitespaces)
         if heard.isEmpty, phantoms.contains(said) { return nil }
         return timed(texts, beside: heard, from: start, to: end)
@@ -209,8 +227,8 @@ enum SecondOpinion {
 ///
 /// The model is let go of when the helper quits, and the helper quits when Final Cut does (`CaptionService`). The
 /// user asked for that on 2026-12-19: "make sure to unload the model when final cut pro is quit (should be baked in
-/// as part of the software)". The server is held on a leash, a pipe to a small shell that ends it when the pipe
-/// closes, so it cannot outlive the helper even if the helper is killed.
+/// as part of the software)". The server is held on a leash (`Leash`), so it cannot outlive the helper even if the
+/// helper is killed.
 final class WhisperServer: @unchecked Sendable {
     static let shared = WhisperServer()
 
@@ -219,6 +237,9 @@ final class WhisperServer: @unchecked Sendable {
     private var leash: Pipe?
     private var port = 0
     private var language = ""
+    /// When the server last died by itself, such as on a model it cannot load. It is not started again for a while,
+    /// or every caption would wait on a server that is not coming.
+    private var failed: Date?
 
     /// The server program: beside the command-line tool, where Homebrew puts both.
     static var tool: URL? {
@@ -252,20 +273,24 @@ final class WhisperServer: @unchecked Sendable {
     /// Starts the server if it is not running, or is running for another language. Returns at once: the model loads
     /// in the server's own time (`ready`).
     func warm(language: String) {
-        let short = String(language.prefix(2)).lowercased()
+        let short = SecondOpinion.code(for: language)
         lock.lock()
         if process?.isRunning == true, self.language == short { lock.unlock(); return }
+        // It was started and is gone: it died by itself.
+        if process != nil, process?.isRunning == false { failed = Date() }
+        let recently = failed.map { Date().timeIntervalSince($0) < 300 } ?? false
         lock.unlock()
         stop()
+        guard !recently else { return }
         guard let tool = Self.tool, let model = SecondOpinion.model else { return }
         let port = Self.freePort()
         guard port > 0 else { return }
+        // The server is started by a second copy of this program, which does nothing but hold it on the leash (`Leash`).
+        guard let own = Bundle.main.executableURL else { return }
         let shell = Process()
-        shell.executableURL = URL(fileURLWithPath: "/bin/sh")
-        // The shell starts the server, then waits on the leash. When the helper closes it, or is gone, the read ends
-        // and the server is stopped. Beam search as the command-line tool does it: that is what was measured.
-        shell.arguments = ["-c", "\"$@\" </dev/null >/dev/null 2>&1 & pid=$!; cat >/dev/null; kill $pid 2>/dev/null; wait $pid 2>/dev/null",
-                           "sh", tool.path, "-m", model.path, "--host", "127.0.0.1", "--port", String(port), "-l", short, "-nt", "-bs", "5", "-bo", "5"]
+        shell.executableURL = own
+        // Beam search as the command-line tool does it: that is what was measured. The server's own default is greedy.
+        shell.arguments = [Leash.flag, tool.path, "-m", model.path, "--host", "127.0.0.1", "--port", String(port), "-l", short, "-nt", "-bs", "5", "-bo", "5"]
         let leash = Pipe()
         shell.standardInput = leash
         shell.standardOutput = FileHandle.nullDevice
@@ -282,11 +307,9 @@ final class WhisperServer: @unchecked Sendable {
         let running = process, held = leash
         process = nil; leash = nil; port = 0
         lock.unlock()
+        // Closing the leash is what ends the server: the watcher in the shell does it, and the shell follows.
         try? held?.fileHandleForWriting.close()
-        if let running, running.isRunning {
-            // The shell ends the server as soon as the leash is closed. Give it a moment, then make sure.
-            DispatchQueue.global().asyncAfter(deadline: .now() + 2) { if running.isRunning { running.terminate() } }
-        }
+        _ = running
     }
 
     private var address: URL? {
@@ -305,7 +328,8 @@ final class WhisperServer: @unchecked Sendable {
     func ready(within seconds: Double) async -> Bool {
         let until = Date().addingTimeInterval(seconds)
         while Date() < until {
-            guard isRunning, let address else { return false }
+            // A caption that was given up on stops waiting at once.
+            guard !Task.isCancelled, isRunning, let address else { return false }
             var request = URLRequest(url: address)
             request.timeoutInterval = 2
             if let (_, response) = try? await Self.session.data(for: request), (response as? HTTPURLResponse)?.statusCode == 200 { return true }
@@ -337,5 +361,37 @@ final class WhisperServer: @unchecked Sendable {
             throw CaptionError("Whisper did not answer.")
         }
         return SecondOpinion.words(in: text)
+    }
+}
+
+/// Holds another program on a leash: runs it as a child, and ends it when this process's standard input closes.
+///
+/// The helper starts a second copy of itself in this role for the Whisper server and keeps the writing end of a
+/// pipe. When the helper closes the pipe, quits, crashes or is killed, the reading end closes and the server is
+/// ended: asked first, then made to. When the server ends by itself, so does this, and the helper sees that at once.
+/// (A shell did this at first. A copy of the helper needs nothing from the system that could differ from Mac to Mac.)
+enum Leash {
+    static let flag = "--leash"
+
+    /// Takes over when the program was started as a leash. Call it first thing in `main`. Returns otherwise.
+    static func runIfAsked() {
+        let arguments = CommandLine.arguments
+        guard arguments.count > 2, arguments[1] == flag else { return }
+        let child = Process()
+        child.executableURL = URL(fileURLWithPath: arguments[2])
+        child.arguments = Array(arguments.dropFirst(3))
+        child.standardInput = FileHandle.nullDevice
+        child.standardOutput = FileHandle.nullDevice
+        child.standardError = FileHandle.nullDevice
+        child.terminationHandler = { _ in exit(0) }
+        do { try child.run() } catch { exit(1) }
+        // Reads until the other end is closed. Nothing is ever written to it.
+        while !FileHandle.standardInput.availableData.isEmpty {}
+        child.terminationHandler = nil
+        child.terminate()
+        let until = Date().addingTimeInterval(3)
+        while child.isRunning, Date() < until { usleep(100_000) }
+        if child.isRunning { kill(child.processIdentifier, SIGKILL) }
+        exit(0)
     }
 }
