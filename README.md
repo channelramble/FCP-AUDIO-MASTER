@@ -183,6 +183,7 @@ Start with this, which says what the helper finds on your Mac:
 
 It prints the version, whether the Accessibility permission is on, and whether Whisper and its model are ready.
 
+- **macOS will not open the app, or says it cannot check it.** The release is signed but not notarized. Open System Settings → Privacy & Security, find the line about FCP Audio Master near the bottom and choose Open Anyway, then run the installer again. If captions then never say “(Whisper)” although `--check` reports it ready, macOS may be holding back the two Whisper programs inside the app the same way: building the app yourself (see below) avoids that.
 - **A command does nothing, or the message says to turn on Accessibility.** Turn **FCP Audio Master** on in System Settings → Privacy & Security → Accessibility. If it is on already, switch it off and on again.
 - **The commands are not in Final Cut Pro → Services, or ⇧⌘J does nothing.** Quit and reopen Final Cut once. If they are still missing, run the installer again, and look under System Settings → Keyboard → Keyboard Shortcuts → Services.
 - **“Click a speaking clip in the timeline.”** The clip must be selected in the timeline, with its yellow border, not in the browser.
