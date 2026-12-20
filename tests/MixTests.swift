@@ -632,6 +632,18 @@ import Foundation
         expect(alone.count == 1 && alone[0].start == 5 && abs(alone[0].end - 6) < 0.001, "with nothing from Apple the words fill the clip")
         expect(SecondOpinion.spread([], from: 0, to: 1).isEmpty && SecondOpinion.spread(["a"], from: 1, to: 1).isEmpty, "nothing to spread")
 
+        // A sound file the editor gave a voice enhancement is a voice, never music, whatever its length.
+        var markedClip = clip(); markedClip.audioOnly = true; markedClip.role = "dialogue"
+        expect(!MixPlanner.markedAsVoice(markedClip), "a bare sound file is not marked as a voice")
+        markedClip.loudness = true
+        expect(MixPlanner.markedAsVoice(markedClip), "a sound file with Loudness on is a voice")
+        markedClip.loudness = false; markedClip.voiceIsolation = true
+        expect(MixPlanner.markedAsVoice(markedClip), "and so is one with Voice Isolation on")
+        markedClip.role = "music"
+        expect(!MixPlanner.markedAsVoice(markedClip), "but not one the editor gave the Music role")
+        var withPicture = clip(); withPicture.loudness = true
+        expect(!MixPlanner.markedAsVoice(withPicture), "a clip with picture is not a sound file")
+
         // Timecode to frames, including drop-frame.
         expect(MixDriver.frame(of: "00:27:13:36", rate: 60) == 98016, "60 fps timecode")
         expect(MixDriver.frame(of: "00:01:00;02", rate: 30) == 1800, "drop-frame minute")

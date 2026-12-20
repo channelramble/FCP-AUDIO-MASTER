@@ -197,6 +197,7 @@ What counts as music (`MixPlanner`):
 - Pieces of one track are matched on volume plus Gain effect, not on volume alone.
 - A file with several audio tracks is mixed with each track turned down by the number of tracks. Two tracks with the same voice read 6 dB high otherwise.
 - The role cannot tell a voice-over from music: Final Cut gave the Dialogue role to 19 of the 31 music clips in the user's project.
+- **A sound file with Loudness or Voice Isolation switched on is a voice** (`MixPlanner.markedAsVoice`), whatever its length and without listening: those are voice enhancements, put there by the editor. So a voice-over can never be taken for music and turned down by the music command, also one too short or too halting for the listening test below. The user's five voice-over and detached-audio clips all carry Loudness; the listening test alone called three of them.
 - So a sound file whose level rises and falls like talking (louder moments 18 dB or more above the quiet ones) is checked with speech recognition. At 1.2 words a second or more, with mean confidence 0.6 or more, it is narration and is balanced as speech. Measured: a synthetic voice-over gives 2.7 words a second at 0.96. All 29 music files in the user's library give 0 words, and none of their clips reaches 18 dB (the most is 15).
 
 ## Hard-won facts about Final Cut
@@ -263,7 +264,7 @@ What counts as music (`MixPlanner`):
 - `--only-project` guards captions too (`--caption`, `--rehearse`), and refuses to run when no name follows it.
 - Use a scratch library for anything that modifies. Rehearse on real projects with `--balance-plan <dir>` or `--rehearse <dir>`, which change nothing.
 - `Tools/qa/make-media.sh` and `Tools/qa/make-fcpxml.py` build the scratch library: two projects (29.97 drop-frame and 23.976, both starting at 01:00:00:00) with a voice in every channel layout, a quiet, loud and uneven clip, noise and music. A full run on one takes about 30 seconds.
-- To work on the meter or the planner, do not touch Final Cut at all. Save a timeline once (`--balance-plan <dir>` writes `timeline.archive`, or the probe's `copyall`), then run `Tools/Plan.swift` on it as often as needed. It writes the report and a table of every clip's measurements.
+- To work on the meter or the planner, do not touch Final Cut at all. Save a timeline once (`--balance-plan <dir>` writes `timeline.archive`, or the probe's `copyall`), then run `Tools/Plan.swift` on it as often as needed. It writes the report and a table of every clip's measurements. With `voices` or `music` as its fourth argument it makes the plan that command would make, listening for narration as the helper does: the way to check a real project's music with nobody's Final Cut touched.
 - Set `defaults write com.channelramble.sf-outline-captions.quotes openReport -bool false` while testing, or every run opens its report in a window on the user's Mac. Delete the setting afterwards.
 - To test a build beside the installed helper, copy the built app, remove `NSServices` from the copy's Info.plist and sign it again. Otherwise the Services menu lists every command twice and may run the wrong copy.
 - Avoid simulated mouse clicks and key presses. Use accessibility actions and menu commands.

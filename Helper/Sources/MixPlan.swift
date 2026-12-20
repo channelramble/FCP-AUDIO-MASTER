@@ -329,6 +329,15 @@ enum MixPlanner {
 
     /// A sound file with no picture is taken for music. One that rises and falls the way talking does is worth
     /// checking with speech recognition first, because it may be a voice-over. A clip given the Music role is never checked.
+    /// A sound file the editor has already treated as a voice: Loudness or Voice Isolation is switched on for it.
+    /// Those are voice enhancements, and nobody puts them on a music bed. Such a clip is talking whatever its length
+    /// and whatever the recognizer makes of it, so it can never be taken for music and turned down
+    /// (added 2026-12-20: the user's voice-overs all carry Loudness, and one of 4.5 s and one of 1.7 s were too
+    /// short for the listening test to call).
+    static func markedAsVoice(_ clip: MixClip) -> Bool {
+        clip.audioOnly && clip.role != "music" && (clip.loudness || clip.voiceIsolation)
+    }
+
     static func mightBeNarration(_ clip: MixClip, levels: ClipLevels, seconds: Double) -> Bool {
         clip.audioOnly && clip.role != "music" && seconds >= 3 && levels.loud > -48 && levels.loud - levels.floor >= 18
     }

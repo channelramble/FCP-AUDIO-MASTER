@@ -67,6 +67,8 @@ struct AudioBalance {
         for index in timeline.clips.indices {
             let clip = timeline.clips[index]
             let seconds = Double(clip.frames) * timeline.frameSeconds
+            // A sound file with Loudness or Voice Isolation on is a voice by the editor's own hand: no need to listen.
+            if MixPlanner.markedAsVoice(clip) { timeline.clips[index].narration = true; continue }
             guard let measured = levels[clip.id], MixPlanner.mightBeNarration(clip, levels: measured, seconds: seconds),
                   let url = clip.media?.url(editor: editor) else { continue }
             try Task.checkCancellation()

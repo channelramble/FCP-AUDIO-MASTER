@@ -5,8 +5,8 @@ import Foundation
 /// Save the copy once with the probe (`copyall <file> <project>`), then run this as often as you like while
 /// working on the meter or the planner. It needs the media files, so run it on the Mac that has them.
 ///
-/// Build: swiftc -parse-as-library -O Helper/Sources/{BinaryPlist,KeyedArchive,ClipArchive,MediaLocator,MixTimeline,MixLevels,MixPlan,MixReport,MixCurve,MixRides}.swift Tools/Plan.swift -o /tmp/plan
-/// Usage: plan <timeline.archive> <output folder> [Final Cut's process id, to find media kept inside a library]
+/// Build: swiftc -parse-as-library -O Helper/Sources/{Accessibility,BinaryPlist,KeyedArchive,ClipArchive,MediaLocator,TitleArchive,Captions,FinalCut,MixTimeline,MixLevels,MixPlan,MixReport,MixCurve,MixRides,MixLoudness,MixUndo,LevelsDialog,Speech,SecondOpinion}.swift Tools/Plan.swift -o /tmp/plan
+/// Usage: plan <timeline.archive> <output folder> [Final Cut's process id, or 0] [voices | music] [language]
 /// Writes `audio-balance-plan.txt`, the report a balance would produce, and `clips.tsv`, one line per clip with
 /// what was measured and what would change.
 @main struct Plan {
@@ -15,8 +15,8 @@ import Foundation
         guard arguments.count >= 2 else { print("Usage: plan <timeline.archive> <output folder> [Final Cut pid]"); exit(2) }
         let editor = arguments.count > 2 ? pid_t(arguments[2]) ?? 0 : 0
         do {
-            let timeline = try MixTimeline(clipboard: try Data(contentsOf: URL(fileURLWithPath: arguments[0])))
-            let targets = MixTargets()
+            var timeline = try MixTimeline(clipboard: try Data(contentsOf: URL(fileURLWithPath: arguments[0])))
+            var targets = MixTargets()
             var urls = [String: URL?]()
             var jobs = [(id: String, url: URL, start: Double, duration: Double)]()
             var offline = Set<String>()
@@ -43,12 +43,48 @@ import Foundation
                     if next < jobs.count { add() }
                 }
             }
-            // Narration is not detected here: that takes speech recognition, which only the helper has.
-            let decisions = MixPlanner.decideAll(timeline.clips, levels: levels, frameSeconds: timeline.frameSeconds, targets: targets)
+            // With "voices" or "music" as a fourth argument the plan is the one that command would make: sound files that
+            // are someone talking are found by listening, as the helper does, voices are planned with Loudness, and music
+            // is set against the speech as it plays. Without it, the older plan with no listening.
+            let scope: BalanceScope? = arguments.count > 3 ? (arguments[3] == "music" ? .music : .voices) : nil
+            var decisions: [MixDecision]
+            if let scope {
+                let language = arguments.count > 4 ? arguments[4] : "en-US"
+                for index in timeline.clips.indices {
+                    let clip = timeline.clips[index]
+                    let seconds = Double(clip.frames) * timeline.frameSeconds
+                    if MixPlanner.markedAsVoice(clip) { timeline.clips[index].narration = true; continue }
+                    guard let measured = levels[clip.id], MixPlanner.mightBeNarration(clip, levels: measured, seconds: seconds),
+                          let url = urls[clip.mediaKey ?? clip.id] ?? nil else { continue }
+                    let from = clip.sourceStart, length = min(seconds, 30)
+                    guard let heard = try? await Transcriber.words(in: url, from: from, to: from + length, language: language) else { continue }
+                    let inside = CaptionBuilder.words(heard, from: from, to: from + length)
+                    let confidence = inside.isEmpty ? 0 : inside.map(\.confidence).reduce(0, +) / Double(inside.count)
+                    timeline.clips[index].narration = MixPlanner.isNarration(words: inside.count, confidence: confidence, seconds: length)
+                }
+                let spoken = Set(timeline.clips.filter(\.narration).compactMap(\.mediaKey))
+                for index in timeline.clips.indices where timeline.clips[index].audioOnly && timeline.clips[index].role != "music" {
+                    if let key = timeline.clips[index].mediaKey, spoken.contains(key) { timeline.clips[index].narration = true }
+                }
+                targets.keepLoudness = false
+                if scope == .music, let played = LoudnessPlanner.speechLevel(timeline.clips, levels: levels, frameSeconds: timeline.frameSeconds) {
+                    let under = targets.speech - targets.music
+                    targets.speech = played
+                    targets.music = played - under
+                    print(String(format: "speech plays at %.1f, music aimed at %.1f", played, played - under))
+                }
+                decisions = MixPlanner.decideAll(timeline.clips, levels: levels, frameSeconds: timeline.frameSeconds, targets: targets)
+                if scope == .voices { decisions = LoudnessPlanner.plan(decisions, frameSeconds: timeline.frameSeconds, wanted: BalanceLevels()) }
+                decisions = MixPlanner.limit(decisions, to: scope)
+                print("talking sound files: " + timeline.clips.filter(\.narration).map(\.name).joined(separator: ", "))
+            } else {
+                decisions = MixPlanner.decideAll(timeline.clips, levels: levels, frameSeconds: timeline.frameSeconds, targets: targets)
+            }
             let folder = URL(fileURLWithPath: arguments[1], isDirectory: true)
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             let report = MixReport.text(project: URL(fileURLWithPath: arguments[0]).deletingPathExtension().lastPathComponent, timeline: MixTimeline.keepingOrder(timeline),
-                                        decisions: decisions, gains: [:], offline: offline.sorted(), notes: ["Planned from a saved copy of the timeline. Nothing was changed."], targets: targets)
+                                        decisions: decisions, gains: [:], offline: offline.sorted(), notes: ["Planned from a saved copy of the timeline. Nothing was changed."], targets: targets,
+                                        scope: scope ?? .voices, wanted: BalanceLevels())
             try report.write(to: folder.appendingPathComponent("audio-balance-plan.txt"), atomically: true, encoding: .utf8)
 
             try MixReport.table(decisions).write(to: folder.appendingPathComponent("clips.tsv"), atomically: true, encoding: .utf8)
