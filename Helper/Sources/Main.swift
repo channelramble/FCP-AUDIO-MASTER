@@ -29,6 +29,8 @@ final class CaptionService: NSObject, NSApplicationDelegate {
     private var asking = false
     /// The levels for a voices balance started from the command line.
     private var levels = BalanceLevels()
+    /// Captions in accuracy mode: a second recognizer hears the clips the first is unsure of.
+    private var accurate = false
     /// The Voice Isolation Amount for an echo run started from the command line. Nil asks on screen.
     private var echoAmount: Int?
     /// How long the helper stays running with nothing to do, once it has served a command.
@@ -68,6 +70,10 @@ final class CaptionService: NSObject, NSApplicationDelegate {
         if let index = arguments.firstIndex(of: "--echo-amount"), index + 1 < arguments.count, let value = EchoDialog.parse(arguments[index + 1]) {
             echoAmount = value
             arguments.removeSubrange(index...(index + 1))
+        }
+        if let index = arguments.firstIndex(of: "--accurate") {
+            accurate = true
+            arguments.remove(at: index)
         }
         if let index = arguments.firstIndex(of: "--again") {
             again = true
@@ -137,6 +143,8 @@ final class CaptionService: NSObject, NSApplicationDelegate {
             }
             giveUp(silently: true)
         }
+        // The two caption commands differ only in this.
+        accurate = userData == "accurate"
         start(rehearsal: nil)
     }
 
@@ -266,6 +274,7 @@ final class CaptionService: NSObject, NSApplicationDelegate {
                 workflow.rehearsal = rehearsal
                 workflow.again = again
                 workflow.onlyProject = onlyProject
+                workflow.accurate = accurate
                 message = try await workflow.run()
             } catch {
                 failed = true

@@ -11,6 +11,8 @@ struct CaptionWorkflow {
     var language = UserDefaults.standard.string(forKey: "language") ?? "en-US"
     /// When set, the helper refuses to caption in any project but this one. Used when testing.
     var onlyProject: String?
+    /// The accuracy mode: where the system's recognizer is unsure of a clip, Whisper hears it too (`SecondOpinion`).
+    var accurate = false
 
     func run() async throws -> String {
         let fcp = try FinalCut()
@@ -54,7 +56,20 @@ struct CaptionWorkflow {
         let clip = try SourceClip(clipboard: copied)
         CaptionLog.note("clip copied: \(item.name)")
 
-        let words = try await Transcriber.clipWords(in: try clip.media(editor: fcp.process.processIdentifier), from: clip.mediaStart, to: clip.mediaStart + clip.duration, language: language)
+        let media = try clip.media(editor: fcp.process.processIdentifier)
+        var words = try await Transcriber.clipWords(in: media, from: clip.mediaStart, to: clip.mediaStart + clip.duration, language: language)
+        var mode = ""
+        if accurate {
+            if !SecondOpinion.available {
+                mode = " (standard hearing: Whisper is not installed)"
+            } else if SecondOpinion.needed(words) {
+                CaptionLog.note("unsure of \(words.count) words, asking Whisper")
+                if let second = await SecondOpinion.words(beside: words, media: media, from: clip.mediaStart, to: clip.mediaStart + clip.duration, language: language) {
+                    words = second
+                    mode = " (Whisper)"
+                }
+            }
+        }
         let titles = CaptionBuilder.titles(words: words, clipStart: clip.mediaStart, clipFrames: clip.frames, frame: clip.format.frameDuration.seconds)
         CaptionLog.note("heard \(words.count) words, \(titles.count) captions")
         if let rehearsal {
@@ -96,7 +111,7 @@ struct CaptionWorkflow {
         try await paste(data, type: type, onto: item, titles: titles, clip: clip, existing: existing, in: current)
         CaptionLog.note("pasted and checked")
         let summary = titles.count == 1 ? titles[0].text : "\(titles.count) captions"
-        return "Added \(summary)"
+        return "Added \(summary)\(mode)"
     }
 
     private func paste(_ data: Data, type: NSPasteboard.PasteboardType, onto item: TimelineItem, titles: [CaptionTitle], clip: SourceClip, existing: [TimelineItem], in fcp: FinalCut) async throws {

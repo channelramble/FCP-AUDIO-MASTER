@@ -5,7 +5,7 @@ import Foundation
 /// again, and score the two against the captions.
 ///
 /// Build: as CaptionLab, with this file in place of Tools/CaptionLab.swift.
-/// Usage: wavlab <lab.jsonl from CaptionLab> <folder of "<start>-wide.wav" clips> <out.jsonl> [language]
+/// Usage: wavlab <lab.jsonl from CaptionLab> <folder of "<start>-wide.wav" clips> <out.jsonl> [language] [accurate]
 /// One line of JSON per clip: its start, and under "final" the words the caption command would use, under "all"
 /// every word heard in the whole clip file. Each word: start and end in seconds from the clip's start, confidence, text.
 @main struct WavLab {
@@ -26,7 +26,16 @@ import Foundation
             var record: [String: Any] = ["start": start]
             func list(_ words: [SpokenWord]) -> [[Any]] { words.map { [$0.start - lead, $0.end - lead, $0.confidence, $0.text] } }
             let began = Date()
-            if let words = try? await Transcriber.clipWords(in: file, from: lead, to: lead + seconds, language: language) { record["final"] = list(words) }
+            if var words = try? await Transcriber.clipWords(in: file, from: lead, to: lead + seconds, language: language) {
+                record["standard"] = list(words)
+                // With "accurate" as a fifth argument: the accuracy mode, as the caption command runs it.
+                if arguments.count > 4, arguments[4] == "accurate",
+                   let second = await SecondOpinion.words(beside: words, media: file, from: lead, to: lead + seconds, language: language) {
+                    words = second
+                    record["second"] = true
+                }
+                record["final"] = list(words)
+            }
             record["time"] = Date().timeIntervalSince(began)
             var options = Transcriber.Options()
             options.context = 30

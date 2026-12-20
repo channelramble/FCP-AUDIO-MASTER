@@ -47,8 +47,18 @@ fi
 if ! /usr/bin/defaults read "$domain" NSUserKeyEquivalents 2>/dev/null | /usr/bin/grep -Fq '"Generate Quoted Captions"'; then
   /usr/bin/defaults write "$domain" NSUserKeyEquivalents -dict-add 'Generate Quoted Captions' '@$j'
 fi
+# The accuracy mode gets the same key with Option added.
+accurate='com.channelramble.sf-outline-captions.quotes - Generate Quoted Captions (Accuracy Mode) - quoteCaptions'
+if ! /usr/bin/defaults read pbs NSServicesStatus 2>/dev/null | /usr/bin/grep -Fq "$accurate"; then
+  /usr/bin/defaults write pbs NSServicesStatus -dict-add "$accurate" '{key_equivalent = "@~$j"; enabled_services_menu = 1; enabled_context_menu = 1;}'
+  /System/Library/CoreServices/pbs -update
+fi
+if ! /usr/bin/defaults read "$domain" NSUserKeyEquivalents 2>/dev/null | /usr/bin/grep -Fq 'Accuracy Mode'; then
+  /usr/bin/defaults write "$domain" NSUserKeyEquivalents -dict-add 'Generate Quoted Captions (Accuracy Mode)' '@~$j'
+fi
 print 'If Final Cut was open during installation, reopen it once to load the shortcut.'
 print 'In Final Cut, click a speaking clip and press Command–Shift–J for captions.'
+print 'Option–Command–Shift–J does the same in accuracy mode, if Whisper is installed (see the README).'
 print 'To level the voices of a project, choose Final Cut Pro → Services → Balance Project Audio.'
 print 'To set its music under them, choose Final Cut Pro → Services → Balance Project Music.'
 print 'To take a room’s echo off the voices, choose Final Cut Pro → Services → Reduce Project Echo.'

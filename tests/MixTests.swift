@@ -612,6 +612,15 @@ import Foundation
         expect(MixTimeline.isolationAmount(Data(isolation.utf8)) == 50 && MixTimeline.isolationAmount(Data("<parameter name=\"Compressor\"/>".utf8)) == nil, "the Voice Isolation Amount is read from its settings")
         expect(EchoDialog.parse("70") == 70 && EchoDialog.parse(" 62.6 % ") == 63 && EchoDialog.parse("0") == 0 && EchoDialog.parse("101") == nil && EchoDialog.parse("lots") == nil, "the Amount is read as typed")
 
+        // The accuracy mode's second opinion: when to ask, what Whisper's answer holds, and how its words are timed.
+        expect(SecondOpinion.needed([]) && SecondOpinion.needed([SpokenWord(text: "oh", start: 0, end: 0.3, confidence: 0.4)]) && !SecondOpinion.needed([SpokenWord(text: "oh", start: 0, end: 0.3, confidence: 0.9)]), "a second opinion is asked for when nothing was heard, or without conviction")
+        let whisper = #"{"transcription":[{"offsets":{"from":0,"to":30000},"text":" [BLANK_AUDIO] Not how it works, dawg. (laughs)"},{"text":" *sighs* Yeah. ♪"}]}"#
+        expect(SecondOpinion.parse(Data(whisper.utf8)) == ["Not", "how", "it", "works,", "dawg.", "Yeah."], "Whisper's words, without its remarks: \(SecondOpinion.parse(Data(whisper.utf8)))")
+        expect(SecondOpinion.parse(Data("{}".utf8)).isEmpty && SecondOpinion.parse(Data("no".utf8)).isEmpty, "nothing to read, no words")
+        let timed = SecondOpinion.spread(["Not", "how", "it", "works"], from: 10, to: 12)
+        expect(timed.count == 4 && timed[0].start == 10 && abs(timed[3].end - 12) < 0.001 && timed[0].text == "Not" && timed[1].text == " how" && timed[3].end - timed[3].start > timed[2].end - timed[2].start, "words are spread over the stretch by their length")
+        expect(SecondOpinion.spread([], from: 0, to: 1).isEmpty && SecondOpinion.spread(["a"], from: 1, to: 1).isEmpty, "nothing to spread")
+
         // Timecode to frames, including drop-frame.
         expect(MixDriver.frame(of: "00:27:13:36", rate: 60) == 98016, "60 fps timecode")
         expect(MixDriver.frame(of: "00:01:00;02", rate: 30) == 1800, "drop-frame minute")
