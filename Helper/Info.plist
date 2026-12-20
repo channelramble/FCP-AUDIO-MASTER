@@ -22,6 +22,11 @@
 	<true/>
 	<key>NSAccessibilityUsageDescription</key>
 	<string>Reads the selected Final Cut Pro clip and timeline, pastes captions, and adjusts clip volume.</string>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsLocalNetworking</key>
+		<true/>
+	</dict>
 	<key>NSServices</key>
 	<array>
 		<dict>
@@ -49,27 +54,6 @@
 			</dict>
 			<key>NSUserData</key>
 			<string>selection</string>
-		</dict>
-		<dict>
-			<key>NSMenuItem</key>
-			<dict>
-				<key>default</key>
-				<string>Generate Quoted Captions (Accuracy Mode)</string>
-			</dict>
-			<key>NSMessage</key>
-			<string>quoteCaptions</string>
-			<key>NSPortName</key>
-			<string>FCPAudioMaster</string>
-			<key>NSRequiredContext</key>
-			<dict>
-				<key>NSApplicationIdentifier</key>
-				<array>
-					<string>com.apple.FinalCutApp</string>
-					<string>com.apple.FinalCut</string>
-				</array>
-			</dict>
-			<key>NSUserData</key>
-			<string>accurate</string>
 		</dict>
 		<dict>
 			<key>NSPortName</key>

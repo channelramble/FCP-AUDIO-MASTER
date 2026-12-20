@@ -1,13 +1,12 @@
 import Foundation
 
-/// A second recognizer for captions, for the accuracy mode: Whisper, run through whisper.cpp's command-line tool
-/// when that and a model are on the Mac.
+/// A second recognizer for captions: Whisper, through whisper.cpp, when that and a model are on the Mac.
 ///
-/// The user asked for it on 2026-12-19, as a second command beside the standard one. Measured on 96 of their own
-/// corrected captions (AGENTS.md, "Captions"): Apple's recognizer and Whisper are about as good as each other, but they
-/// fail on different clips. Taking Apple's words when it is sure of them (a mean confidence of 0.6 or more) and
-/// Whisper's when it is not leaves a quarter fewer words wrong than Apple alone. Whisper hears the clip by itself, so
-/// what it returns starts and ends on the clip's own words.
+/// The user asked for it on 2026-12-19, first as an accuracy mode beside the standard command and then, having tried
+/// it, as the only way: "accuracy mode should be the default. get rid of normal mode." Measured on 96 of their own
+/// corrected captions (AGENTS.md, "Captions"): Apple's recognizer and Whisper are about as good as each other on fast
+/// banter, but they fail on different clips, and on clear talk Whisper is plainly better. Whisper hears the clip by
+/// itself, so what it returns starts and ends on the clip's own words.
 enum SecondOpinion {
     /// Apple's words are kept only when its mean confidence for the clip lies from `unsure` up to `sure`: 0.6 and 0.8
     /// unless the `whisperBelow` and `whisperAbove` settings say otherwise. A `whisperBelow` of 2 sends every clip
@@ -50,7 +49,12 @@ enum SecondOpinion {
         return others?.sorted { $0.lastPathComponent < $1.lastPathComponent }.first
     }
 
-    static var available: Bool { tool != nil && model != nil }
+    /// Whether there is a second opinion to be had: the tool and a model are here, and it has not been switched off
+    /// (`defaults write … whisper -bool false`).
+    static var available: Bool {
+        if UserDefaults.standard.object(forKey: "whisper") != nil, !UserDefaults.standard.bool(forKey: "whisper") { return false }
+        return tool != nil && model != nil
+    }
 
     /// Whether Whisper's hearing of a clip is to be used: when Apple heard nothing, or its confidence is outside the
     /// band in which its own words are the better ones.
@@ -65,7 +69,12 @@ enum SecondOpinion {
     static func parse(_ json: Data) -> [String] {
         guard let object = try? JSONSerialization.jsonObject(with: json) as? [String: Any],
               let segments = object["transcription"] as? [[String: Any]] else { return [] }
-        var text = segments.compactMap { $0["text"] as? String }.joined(separator: " ")
+        return words(in: segments.compactMap { $0["text"] as? String }.joined(separator: " "))
+    }
+
+    /// The words in what Whisper wrote, without its remarks on what is not speech.
+    static func words(in written: String) -> [String] {
+        var text = written
         for pattern in [#"\[[^\]]*\]"#, #"\([^)]*\)"#, #"\*[^*]*\*"#, "♪[^♪]*♪", "♪"] {
             text = text.replacingOccurrences(of: pattern, with: " ", options: .regularExpression)
         }
@@ -168,9 +177,154 @@ enum SecondOpinion {
         guard available, needed(heard), end > start else { return nil }
         guard let samples = try? await Transcriber.extract(media, from: start, to: end), let sound = try? Transcriber.write(samples) else { return nil }
         defer { try? FileManager.default.removeItem(at: sound) }
-        guard let texts = try? await hear(sound, language: language), !texts.isEmpty else { return nil }
+        // The server, with the model already loaded, when there is one. The command-line tool otherwise, or when the
+        // server lets the caption down.
+        var texts = [String]()
+        if WhisperServer.tool != nil {
+            WhisperServer.shared.warm(language: language)
+            if await WhisperServer.shared.ready(within: 30), let heard = try? await WhisperServer.shared.hear(sound) { texts = heard }
+            else { WhisperServer.shared.stop() }
+        }
+        if texts.isEmpty, !WhisperServer.shared.isRunning, let heard = try? await hear(sound, language: language) { texts = heard }
+        guard !texts.isEmpty else { return nil }
         let said = texts.joined(separator: " ").lowercased().filter { $0.isLetter || $0 == " " }.trimmingCharacters(in: .whitespaces)
         if heard.isEmpty, phantoms.contains(said) { return nil }
         return timed(texts, beside: heard, from: start, to: end)
+    }
+}
+
+/// Whisper kept loaded between captions: whisper.cpp's own server, on this Mac only, started when the first caption
+/// needs it. Loading the model takes seconds and a caption should not pay for that every time.
+///
+/// The model is let go of when the helper quits, and the helper quits when Final Cut does (`CaptionService`). The
+/// user asked for that on 2026-12-19: "make sure to unload the model when final cut pro is quit (should be baked in
+/// as part of the software)". The server is held on a leash, a pipe to a small shell that ends it when the pipe
+/// closes, so it cannot outlive the helper even if the helper is killed.
+final class WhisperServer: @unchecked Sendable {
+    static let shared = WhisperServer()
+
+    private let lock = NSLock()
+    private var process: Process?
+    private var leash: Pipe?
+    private var port = 0
+    private var language = ""
+
+    /// The server program: beside the command-line tool, where Homebrew puts both.
+    static var tool: URL? {
+        guard let cli = SecondOpinion.tool else { return nil }
+        let server = cli.deletingLastPathComponent().appendingPathComponent("whisper-server")
+        return FileManager.default.isExecutableFile(atPath: server.path) ? server : nil
+    }
+
+    var isRunning: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return process?.isRunning == true
+    }
+
+    /// A port nothing is listening on, from the system.
+    private static func freePort() -> Int {
+        let descriptor = socket(AF_INET, SOCK_STREAM, 0)
+        guard descriptor >= 0 else { return 0 }
+        defer { close(descriptor) }
+        var address = sockaddr_in()
+        address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_addr.s_addr = inet_addr("127.0.0.1")
+        address.sin_port = 0
+        let bound = withUnsafePointer(to: &address) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(descriptor, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) } }
+        guard bound == 0 else { return 0 }
+        var length = socklen_t(MemoryLayout<sockaddr_in>.size)
+        let named = withUnsafeMutablePointer(to: &address) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { getsockname(descriptor, $0, &length) } }
+        return named == 0 ? Int(UInt16(bigEndian: address.sin_port)) : 0
+    }
+
+    /// Starts the server if it is not running, or is running for another language. Returns at once: the model loads
+    /// in the server's own time (`ready`).
+    func warm(language: String) {
+        let short = String(language.prefix(2)).lowercased()
+        lock.lock()
+        if process?.isRunning == true, self.language == short { lock.unlock(); return }
+        lock.unlock()
+        stop()
+        guard let tool = Self.tool, let model = SecondOpinion.model else { return }
+        let port = Self.freePort()
+        guard port > 0 else { return }
+        let shell = Process()
+        shell.executableURL = URL(fileURLWithPath: "/bin/sh")
+        // The shell starts the server, then waits on the leash. When the helper closes it, or is gone, the read ends
+        // and the server is stopped. Beam search as the command-line tool does it: that is what was measured.
+        shell.arguments = ["-c", "\"$@\" </dev/null >/dev/null 2>&1 & pid=$!; cat >/dev/null; kill $pid 2>/dev/null; wait $pid 2>/dev/null",
+                           "sh", tool.path, "-m", model.path, "--host", "127.0.0.1", "--port", String(port), "-l", short, "-nt", "-bs", "5", "-bo", "5"]
+        let leash = Pipe()
+        shell.standardInput = leash
+        shell.standardOutput = FileHandle.nullDevice
+        shell.standardError = FileHandle.nullDevice
+        guard (try? shell.run()) != nil else { return }
+        lock.lock()
+        process = shell; self.leash = leash; self.port = port; self.language = short
+        lock.unlock()
+    }
+
+    /// Stops the server and lets go of the model.
+    func stop() {
+        lock.lock()
+        let running = process, held = leash
+        process = nil; leash = nil; port = 0
+        lock.unlock()
+        try? held?.fileHandleForWriting.close()
+        if let running, running.isRunning {
+            // The shell ends the server as soon as the leash is closed. Give it a moment, then make sure.
+            DispatchQueue.global().asyncAfter(deadline: .now() + 2) { if running.isRunning { running.terminate() } }
+        }
+    }
+
+    private var address: URL? {
+        lock.lock(); defer { lock.unlock() }
+        return port > 0 ? URL(string: "http://127.0.0.1:\(port)") : nil
+    }
+
+    private static let session: URLSession = {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.timeoutIntervalForRequest = 40
+        configuration.waitsForConnectivity = false
+        return URLSession(configuration: configuration)
+    }()
+
+    /// Waits until the server answers, which it does once the model is loaded. False when it has not within the time.
+    func ready(within seconds: Double) async -> Bool {
+        let until = Date().addingTimeInterval(seconds)
+        while Date() < until {
+            guard isRunning, let address else { return false }
+            var request = URLRequest(url: address)
+            request.timeoutInterval = 2
+            if let (_, response) = try? await Self.session.data(for: request), (response as? HTTPURLResponse)?.statusCode == 200 { return true }
+            try? await Task.sleep(nanoseconds: 250_000_000)
+        }
+        return false
+    }
+
+    /// The words the server hears in a 16 kHz sound file.
+    func hear(_ sound: URL) async throws -> [String] {
+        guard let address else { throw CaptionError("Whisper is not running.") }
+        let boundary = "fcp-audio-master-\(UUID().uuidString)"
+        var body = Data()
+        func field(_ name: String, _ value: String) {
+            body += Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"\(name)\"\r\n\r\n\(value)\r\n".utf8)
+        }
+        field("response_format", "json")
+        field("no_timestamps", "true")
+        field("temperature", "0.0")
+        body += Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"file\"; filename=\"clip.wav\"\r\nContent-Type: audio/wav\r\n\r\n".utf8)
+        body += try Data(contentsOf: sound)
+        body += Data("\r\n--\(boundary)--\r\n".utf8)
+        var request = URLRequest(url: address.appendingPathComponent("inference"))
+        request.httpMethod = "POST"
+        request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+        let (data, response) = try await Self.session.upload(for: request, from: body)
+        guard (response as? HTTPURLResponse)?.statusCode == 200,
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any], let text = object["text"] as? String else {
+            throw CaptionError("Whisper did not answer.")
+        }
+        return SecondOpinion.words(in: text)
     }
 }

@@ -11,8 +11,6 @@ struct CaptionWorkflow {
     var language = UserDefaults.standard.string(forKey: "language") ?? "en-US"
     /// When set, the helper refuses to caption in any project but this one. Used when testing.
     var onlyProject: String?
-    /// The accuracy mode: where the system's recognizer is unsure of a clip, Whisper hears it too (`SecondOpinion`).
-    var accurate = false
 
     func run() async throws -> String {
         let fcp = try FinalCut()
@@ -58,16 +56,13 @@ struct CaptionWorkflow {
 
         let media = try clip.media(editor: fcp.process.processIdentifier)
         var words = try await Transcriber.clipWords(in: media, from: clip.mediaStart, to: clip.mediaStart + clip.duration, language: language)
+        // Whisper hears the clip too, when it is on this Mac, and the better of the two hearings is used (`SecondOpinion`).
         var mode = ""
-        if accurate {
-            if !SecondOpinion.available {
-                mode = " (standard hearing: Whisper is not installed)"
-            } else if SecondOpinion.needed(words) {
-                CaptionLog.note("asking Whisper (\(words.count) words heard)")
-                if let second = await SecondOpinion.words(beside: words, media: media, from: clip.mediaStart, to: clip.mediaStart + clip.duration, language: language) {
-                    words = second
-                    mode = " (Whisper)"
-                }
+        if SecondOpinion.available, SecondOpinion.needed(words) {
+            CaptionLog.note("asking Whisper (\(words.count) words heard)")
+            if let second = await SecondOpinion.words(beside: words, media: media, from: clip.mediaStart, to: clip.mediaStart + clip.duration, language: language) {
+                words = second
+                mode = " (Whisper)"
             }
         }
         let titles = CaptionBuilder.titles(words: words, clipStart: clip.mediaStart, clipFrames: clip.frames, frame: clip.format.frameDuration.seconds)

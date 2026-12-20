@@ -29,8 +29,6 @@ final class CaptionService: NSObject, NSApplicationDelegate {
     private var asking = false
     /// The levels for a voices balance started from the command line.
     private var levels = BalanceLevels()
-    /// Captions in accuracy mode: a second recognizer hears the clips the first is unsure of.
-    private var accurate = false
     /// The Voice Isolation Amount for an echo run started from the command line. Nil asks on screen.
     private var echoAmount: Int?
     /// How long the helper stays running with nothing to do, once it has served a command.
@@ -40,7 +38,40 @@ final class CaptionService: NSObject, NSApplicationDelegate {
         NSApp.servicesProvider = self
     }
 
+    /// Final Cut has quit: there is nothing left to work on. The helper lets go of the Whisper model and quits, unless
+    /// a command is still writing its result.
+    @objc private func editorQuit(_ notification: Notification) {
+        guard let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+              let identifier = app.bundleIdentifier, finalCutIDs.contains(identifier) else { return }
+        WhisperServer.shared.stop()
+        if job == nil { NSApp.terminate(nil) } else { quit(after: 1) }
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        WhisperServer.shared.stop()
+    }
+
+    /// True once Final Cut has been seen running.
+    private var sawEditor = false
+    private var editorWatch: Timer?
+
+    /// The same, looked at every few seconds, in case the system's notice never comes: once Final Cut has been seen
+    /// and is gone, the helper goes too.
+    private func watchEditor() {
+        editorWatch = Timer.scheduledTimer(withTimeInterval: 10, repeats: true) { _ in
+            Task { @MainActor in
+                if FinalCut.running != nil { self.sawEditor = true; return }
+                guard self.sawEditor else { return }
+                WhisperServer.shared.stop()
+                if self.job == nil { NSApp.terminate(nil) }
+            }
+        }
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
+        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(editorQuit(_:)), name: NSWorkspace.didTerminateApplicationNotification, object: nil)
+        sawEditor = FinalCut.running != nil
+        watchEditor()
         var arguments = Array(CommandLine.arguments.dropFirst())
         if let index = arguments.firstIndex(of: "--status"), index + 1 < arguments.count {
             statusFile = URL(fileURLWithPath: arguments[index + 1])
@@ -70,10 +101,6 @@ final class CaptionService: NSObject, NSApplicationDelegate {
         if let index = arguments.firstIndex(of: "--echo-amount"), index + 1 < arguments.count, let value = EchoDialog.parse(arguments[index + 1]) {
             echoAmount = value
             arguments.removeSubrange(index...(index + 1))
-        }
-        if let index = arguments.firstIndex(of: "--accurate") {
-            accurate = true
-            arguments.remove(at: index)
         }
         if let index = arguments.firstIndex(of: "--again") {
             again = true
@@ -111,6 +138,32 @@ final class CaptionService: NSObject, NSApplicationDelegate {
             let chosen = LevelsDialog.ask()
             report(chosen.map { String(format: "Speech %g dB, limiter %g dB.", $0.speech, $0.limit) } ?? "Cancelled.", final: true)
             quit(after: 0.1)
+        case "--hear" where arguments.count > 1:
+            // What Whisper hears in a 16 kHz sound file, through the same server the captions use. For checking that
+            // the installed helper can start Whisper and talk to it.
+            let sound = URL(fileURLWithPath: arguments[1])
+            job = Task { @MainActor [weak self] in
+                guard let self else { return }
+                let began = Date()
+                WhisperServer.shared.warm(language: UserDefaults.standard.string(forKey: "language") ?? "en-US")
+                var said = "Whisper is not installed."
+                if SecondOpinion.available, WhisperServer.tool != nil {
+                    if await WhisperServer.shared.ready(within: 30), let words = try? await WhisperServer.shared.hear(sound) {
+                        said = String(format: "Whisper heard, in %.1f s: ", Date().timeIntervalSince(began)) + words.joined(separator: " ")
+                    } else { said = "Whisper did not answer." }
+                }
+                WhisperServer.shared.stop()
+                report(said, final: true)
+                job = nil
+                quit(after: 0.5)
+            }
+        case "--warm-whisper":
+            // Loads Whisper and stays, as after a Services command. For checking that the model is let go of again:
+            // when the helper quits, and when Final Cut does.
+            fromService = true
+            WhisperServer.shared.warm(language: UserDefaults.standard.string(forKey: "language") ?? "en-US")
+            report(SecondOpinion.available && WhisperServer.tool != nil ? "Whisper is loading." : "Whisper is not installed.", final: true)
+            quit(after: Self.linger)
         case "--check":
             // Says which version this is and whether macOS lets it drive Final Cut. It never asks for the permission.
             let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"
@@ -143,8 +196,6 @@ final class CaptionService: NSObject, NSApplicationDelegate {
             }
             giveUp(silently: true)
         }
-        // The two caption commands differ only in this.
-        accurate = userData == "accurate"
         start(rehearsal: nil)
     }
 
@@ -259,6 +310,8 @@ final class CaptionService: NSObject, NSApplicationDelegate {
         let mine = generation
         captionBegan = Date()
         CaptionLog.note("caption asked for")
+        // Whisper starts loading now, while the clip is copied and heard the first time.
+        if SecondOpinion.available, WhisperServer.tool != nil { WhisperServer.shared.warm(language: UserDefaults.standard.string(forKey: "language") ?? "en-US") }
         // A caption takes a second or two. One that has not come back in 45 is stuck, and must not block the next.
         watchdog?.invalidate()
         watchdog = Timer.scheduledTimer(withTimeInterval: 45, repeats: false) { _ in
@@ -274,7 +327,6 @@ final class CaptionService: NSObject, NSApplicationDelegate {
                 workflow.rehearsal = rehearsal
                 workflow.again = again
                 workflow.onlyProject = onlyProject
-                workflow.accurate = accurate
                 message = try await workflow.run()
             } catch {
                 failed = true

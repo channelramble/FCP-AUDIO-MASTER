@@ -47,19 +47,20 @@ fi
 if ! /usr/bin/defaults read "$domain" NSUserKeyEquivalents 2>/dev/null | /usr/bin/grep -Fq '"Generate Quoted Captions"'; then
   /usr/bin/defaults write "$domain" NSUserKeyEquivalents -dict-add 'Generate Quoted Captions' '@$j'
 fi
-# The accuracy mode gets the same key with Option added.
-accurate='com.channelramble.sf-outline-captions.quotes - Generate Quoted Captions (Accuracy Mode) - quoteCaptions'
-if ! /usr/bin/defaults read pbs NSServicesStatus 2>/dev/null | /usr/bin/grep -Fq "$accurate"; then
-  # The name has brackets in it, which defaults reads as the start of a list unless the whole key is quoted.
-  /usr/bin/defaults write pbs NSServicesStatus -dict-add "\"$accurate\"" '{key_equivalent = "@~$j"; enabled_services_menu = 1; enabled_context_menu = 1;}'
+# Version 3.2.0 was tried for a day with a second caption command, "(Accuracy Mode)". It is the only mode now:
+# what that test left in the shortcut settings is taken out again.
+old='com.channelramble.sf-outline-captions.quotes - Generate Quoted Captions (Accuracy Mode) - quoteCaptions'
+if /usr/bin/defaults read pbs NSServicesStatus 2>/dev/null | /usr/bin/grep -Fq "$old"; then
+  /usr/libexec/PlistBuddy -c "Delete :NSServicesStatus:'$old'" "$HOME/Library/Preferences/pbs.plist" 2>/dev/null || true
+  /usr/bin/killall -u "$USER" cfprefsd 2>/dev/null || true
   /System/Library/CoreServices/pbs -update
 fi
-if ! /usr/bin/defaults read "$domain" NSUserKeyEquivalents 2>/dev/null | /usr/bin/grep -Fq 'Accuracy Mode'; then
-  /usr/bin/defaults write "$domain" NSUserKeyEquivalents -dict-add '"Generate Quoted Captions (Accuracy Mode)"' '@~$j'
+if /usr/bin/defaults read "$domain" NSUserKeyEquivalents 2>/dev/null | /usr/bin/grep -Fq 'Accuracy Mode'; then
+  file=$(/usr/bin/find "$HOME/Library/Preferences" "$HOME/Library/Containers" -maxdepth 5 -name "$domain.plist" 2>/dev/null | /usr/bin/head -1)
+  [[ -n "$file" ]] && /usr/libexec/PlistBuddy -c "Delete :NSUserKeyEquivalents:'Generate Quoted Captions (Accuracy Mode)'" "$file" 2>/dev/null || true
 fi
 print 'If Final Cut was open during installation, reopen it once to load the shortcut.'
 print 'In Final Cut, click a speaking clip and press Command–Shift–J for captions.'
-print 'Option–Command–Shift–J does the same in accuracy mode, if Whisper is installed (see the README).'
 print 'To level the voices of a project, choose Final Cut Pro → Services → Balance Project Audio.'
 print 'To set its music under them, choose Final Cut Pro → Services → Balance Project Music.'
 print 'To take a room’s echo off the voices, choose Final Cut Pro → Services → Reduce Project Echo.'

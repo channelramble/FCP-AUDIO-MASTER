@@ -5,7 +5,7 @@ import Foundation
 /// again, and score the two against the captions.
 ///
 /// Build: as CaptionLab, with this file in place of Tools/CaptionLab.swift.
-/// Usage: wavlab <lab.jsonl from CaptionLab> <folder of "<start>-wide.wav" clips> <out.jsonl> [language] [accurate]
+/// Usage: wavlab <lab.jsonl from CaptionLab> <folder of "<start>-wide.wav" clips> <out.jsonl> [language] [standard]
 /// One line of JSON per clip: its start, and under "final" the words the caption command would use, under "all"
 /// every word heard in the whole clip file. Each word: start and end in seconds from the clip's start, confidence, text.
 @main struct WavLab {
@@ -28,8 +28,8 @@ import Foundation
             let began = Date()
             if var words = try? await Transcriber.clipWords(in: file, from: lead, to: lead + seconds, language: language) {
                 record["standard"] = list(words)
-                // With "accurate" as a fifth argument: the accuracy mode, as the caption command runs it.
-                if arguments.count > 4, arguments[4] == "accurate",
+                // Whisper's hearing where the caption command would use it. "standard" as a fifth argument leaves it out.
+                if !(arguments.count > 4 && arguments[4] == "standard"),
                    let second = await SecondOpinion.words(beside: words, media: file, from: lead, to: lead + seconds, language: language) {
                     words = second
                     record["second"] = true
@@ -44,6 +44,7 @@ import Foundation
             done += 1
             if done % 20 == 0 { FileHandle.standardError.write(Data("\(done) clips\n".utf8)) }
         }
+        WhisperServer.shared.stop()
         try? (out.joined(separator: "\n") + "\n").write(toFile: arguments[2], atomically: true, encoding: .utf8)
         print("\(done) clips heard")
     }
