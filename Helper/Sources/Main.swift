@@ -1,51 +1,6 @@
 import AppKit
 import ApplicationServices
 
-/// A small message near the bottom of the screen. It never takes focus from the editor.
-@MainActor
-final class Notice {
-    private var panel: NSPanel?
-    private let label = NSTextField(labelWithString: "")
-
-    func show(_ message: String) {
-        if panel == nil {
-            let panel = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
-            panel.level = .statusBar
-            panel.isOpaque = false
-            panel.backgroundColor = .clear
-            panel.hasShadow = true
-            panel.ignoresMouseEvents = true
-            panel.hidesOnDeactivate = false
-            panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
-            let back = NSVisualEffectView()
-            back.material = .hudWindow
-            back.state = .active
-            back.wantsLayer = true
-            back.layer?.cornerRadius = 12
-            back.layer?.masksToBounds = true
-            label.font = .systemFont(ofSize: 15, weight: .semibold)
-            label.textColor = .white
-            label.alignment = .center
-            label.lineBreakMode = .byTruncatingMiddle
-            label.translatesAutoresizingMaskIntoConstraints = false
-            back.addSubview(label)
-            NSLayoutConstraint.activate([
-                label.leadingAnchor.constraint(equalTo: back.leadingAnchor, constant: 18),
-                label.trailingAnchor.constraint(equalTo: back.trailingAnchor, constant: -18),
-                label.centerYAnchor.constraint(equalTo: back.centerYAnchor),
-            ])
-            panel.contentView = back
-            self.panel = panel
-        }
-        label.stringValue = message
-        let screen = NSScreen.main ?? NSScreen.screens.first
-        let area = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-        let width = min(max(label.intrinsicContentSize.width + 36, 220), area.width - 80)
-        panel?.setFrame(NSRect(x: area.midX - width / 2, y: area.minY + 90, width: width, height: 44), display: true)
-        panel?.orderFrontRegardless()
-    }
-}
-
 /// macOS launches this app for the Services command and it quits when the command is done.
 @MainActor
 final class CaptionService: NSObject, NSApplicationDelegate {
@@ -177,7 +132,7 @@ final class CaptionService: NSObject, NSApplicationDelegate {
         if job != nil {
             // A caption still being made: a second press waits for it, unless it has been at it too long to be healthy.
             guard let captionBegan, Date().timeIntervalSince(captionBegan) > 8 else {
-                notice.show(captionBegan == nil ? "A balance is running. Captions can be made when it has finished." : "Still captioning. One moment.")
+                notice.show(captionBegan == nil ? "A balance is running. Captions can be made when it has finished." : "Still captioning. One moment.", lasting: 4)
                 return
             }
             giveUp(silently: true)
@@ -204,8 +159,8 @@ final class CaptionService: NSObject, NSApplicationDelegate {
         // Choosing the same command again while it runs stops it. Choosing another one does not: it only says what is running.
         fromService = true
         if let job {
-            if captionBegan != nil { notice.show("A caption is being made. Choose the command again in a moment.") }
-            else if userData == running { job.cancel() } else { notice.show("Another balance is still running. Choose it again to stop it, or wait.") }
+            if captionBegan != nil { notice.show("A caption is being made. Choose the command again in a moment.", lasting: 4) }
+            else if userData == running { job.cancel() } else { notice.show("Another balance is still running. Choose it again to stop it, or wait.", lasting: 4) }
             return
         }
         guard !asking else { return }
@@ -229,7 +184,7 @@ final class CaptionService: NSObject, NSApplicationDelegate {
             asking = false
             guard let chosen else {
                 running = nil
-                notice.show("Cancelled. Nothing was changed.")
+                notice.show("Cancelled. Nothing was changed.", lasting: 4)
                 quit(after: Self.linger)
                 return
             }
@@ -319,7 +274,8 @@ final class CaptionService: NSObject, NSApplicationDelegate {
             // A job that was given up on says nothing more: a newer one may be running.
             guard generation == mine else { return }
             CaptionLog.note("caption done in \(String(format: "%.1f", Date().timeIntervalSince(captionBegan ?? Date()))) s: \(message)")
-            report(message, final: true)
+            // "Added …" is read at a glance. Something that went wrong stays a little longer.
+            report(message, final: true, lasting: failed ? 5 : 2.5)
             watchdog?.invalidate()
             captionBegan = nil
             job = nil
@@ -327,9 +283,11 @@ final class CaptionService: NSObject, NSApplicationDelegate {
         }
     }
 
-    private func report(_ message: String, final: Bool) {
+    /// Shows a message and notes it as the helper's last word. A final message leaves the screen after `lasting`
+    /// seconds, long enough to read a result. A progress message stays until the next one replaces it.
+    private func report(_ message: String, final: Bool, lasting: TimeInterval = 7) {
         UserDefaults.standard.set(message, forKey: "lastStatus")
-        notice.show(message)
+        notice.show(message, lasting: final ? lasting : nil)
         if final, let statusFile { try? message.write(to: statusFile, atomically: true, encoding: .utf8) }
         if !final, let stopAt, message.contains(stopAt) {
             self.stopAt = nil

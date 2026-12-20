@@ -108,6 +108,8 @@ Looked into for 2.6.0 and **not** adopted. Do not redo these without a new reaso
 
 ## How it works
 
+The message at the bottom of the screen (`Notice`) stays while a command reports progress and goes away by itself after a result: 2.5 seconds for "Added …", 5 for a caption that failed, 7 for a balance, echo or undo result, 4 for a passing remark such as "Still captioning". Until 3.1 nothing took it down. Before 3.0 that did not show, because the helper quit a moment after every command; once it stayed running for fifteen minutes, so did its last message, over the timeline (the user reported it on 2026-12-19). `tests/NoticeTests.swift` checks it.
+
 The helper makes no sound. It used to play a system sound when a command finished or failed. The user asked for it to go on 2026-12-04: the message on screen is enough. Do not bring it back.
 
 Choosing a balance command while a different one is running does not stop the running one: it shows a line saying so (`CaptionService.running`). Only the same command chosen again stops a run.
@@ -259,6 +261,12 @@ swiftc -parse-as-library Helper/Sources/{BinaryPlist,KeyedArchive,ClipArchive,Me
 swiftc -parse-as-library Helper/Sources/{Accessibility,BinaryPlist,KeyedArchive,ClipArchive,MediaLocator,TitleArchive,Captions,FinalCut,MixTimeline,MixLevels,MixPlan,MixDriver,MixReport,MixUndo,MixCurve,MixRides,MixLoudness,MixEcho,MixWorkflow,EchoWorkflow,Speech,Clipboard,LevelsDialog}.swift tests/MixTests.swift -o /tmp/mix-tests && /tmp/mix-tests
 ```
 
+The notice check shows a small message on this Mac's screen for a few seconds:
+
+```sh
+swiftc -parse-as-library Helper/Sources/Notice.swift tests/NoticeTests.swift -o /tmp/notice-tests && /tmp/notice-tests
+```
+
 ## Building, installing, releasing
 
 - `Helper/build.zsh out.app` builds and signs the helper. Set `FCP_AUDIO_MASTER_SIGN_ID` to the signing certificate, or the build is ad-hoc signed and loses the Accessibility permission.
@@ -272,7 +280,8 @@ swiftc -parse-as-library Helper/Sources/{Accessibility,BinaryPlist,KeyedArchive,
 ## Where things stand
 
 - **3.0.0 is released and installed on the user's MacBook.** Both test suites pass.
-- **Reduce Project Echo is on `main`, tested live, not released and not installed** (see "Echo" above). The user is to listen to the copies of their project and say which Amount sounds right. Then: set the planner's two figures by that, a version (3.1.0), the same live tests with the release build, install, release.
+- **3.1.0 is on `main`, not released and not installed** (see "Echo" above): Reduce Project Echo with its presets, the review's fixes, the message that no longer lingers. The first live tests were with an earlier build; the fixes since have only been unit-tested.
+- **Waiting on the user's OK before anything touches their Mac again** (2026-12-19, evening: they are editing). Owed then, with the release build: the screen's Cancel and a mistyped amount, a balance and an echo run sharing one undo record, a bladed piece, the commands through the real Services menu, the message going away after a caption. Then install and release 3.1.0.
 - **Waiting on the user:** whether to build Whisper into the helper as a second recognizer for captions (see "Captions" above).
 - **Not run on the user's projects by 3.0.** One of them was balanced by hand on 2026-12-18 with the same recipe, and the user liked it. Running 3.0 on it should find little to change.
 - Final Cut is the user's own session now, with their test project open in the timeline. Leave it running.
