@@ -63,7 +63,7 @@ struct CaptionWorkflow {
             if !SecondOpinion.available {
                 mode = " (standard hearing: Whisper is not installed)"
             } else if SecondOpinion.needed(words) {
-                CaptionLog.note("unsure of \(words.count) words, asking Whisper")
+                CaptionLog.note("asking Whisper (\(words.count) words heard)")
                 if let second = await SecondOpinion.words(beside: words, media: media, from: clip.mediaStart, to: clip.mediaStart + clip.duration, language: language) {
                     words = second
                     mode = " (Whisper)"

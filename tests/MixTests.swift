@@ -613,12 +613,23 @@ import Foundation
         expect(EchoDialog.parse("70") == 70 && EchoDialog.parse(" 62.6 % ") == 63 && EchoDialog.parse("0") == 0 && EchoDialog.parse("101") == nil && EchoDialog.parse("lots") == nil, "the Amount is read as typed")
 
         // The accuracy mode's second opinion: when to ask, what Whisper's answer holds, and how its words are timed.
-        expect(SecondOpinion.needed([]) && SecondOpinion.needed([SpokenWord(text: "oh", start: 0, end: 0.3, confidence: 0.4)]) && !SecondOpinion.needed([SpokenWord(text: "oh", start: 0, end: 0.3, confidence: 0.9)]), "a second opinion is asked for when nothing was heard, or without conviction")
+        func said(_ confidence: Double) -> [SpokenWord] { [SpokenWord(text: "oh", start: 0, end: 0.3, confidence: confidence)] }
+        expect(SecondOpinion.needed([]) && SecondOpinion.needed(said(0.4)) && !SecondOpinion.needed(said(0.7)) && SecondOpinion.needed(said(0.9)), "Whisper's words are used when nothing was heard, without conviction, or with full conviction: not in between")
         let whisper = #"{"transcription":[{"offsets":{"from":0,"to":30000},"text":" [BLANK_AUDIO] Not how it works, dawg. (laughs)"},{"text":" *sighs* Yeah. ♪"}]}"#
         expect(SecondOpinion.parse(Data(whisper.utf8)) == ["Not", "how", "it", "works,", "dawg.", "Yeah."], "Whisper's words, without its remarks: \(SecondOpinion.parse(Data(whisper.utf8)))")
         expect(SecondOpinion.parse(Data("{}".utf8)).isEmpty && SecondOpinion.parse(Data("no".utf8)).isEmpty, "nothing to read, no words")
         let timed = SecondOpinion.spread(["Not", "how", "it", "works"], from: 10, to: 12)
         expect(timed.count == 4 && timed[0].start == 10 && abs(timed[3].end - 12) < 0.001 && timed[0].text == "Not" && timed[1].text == " how" && timed[3].end - timed[3].start > timed[2].end - timed[2].start, "words are spread over the stretch by their length")
+        // Whisper's words take the times of the words Apple heard the same.
+        let apple = [SpokenWord(text: "all", start: 20.0, end: 20.2), SpokenWord(text: " those", start: 20.2, end: 20.5), SpokenWord(text: " bricks", start: 20.5, end: 21.0),
+                     SpokenWord(text: " with,", start: 21.0, end: 21.3), SpokenWord(text: " uh,", start: 21.3, end: 21.6), SpokenWord(text: " this", start: 22.0, end: 22.2),
+                     SpokenWord(text: " porn", start: 22.2, end: 22.6), SpokenWord(text: " works", start: 22.6, end: 23.0)]
+        let fitted = SecondOpinion.timed(["All", "those", "bricks", "with", "you,", "this", "port", "works."], beside: apple, from: 20, to: 23.5)
+        expect(fitted.map(\.text).joined() == "All those bricks with you, this port works." && fitted[2].start == 20.5 && fitted[5].start == 22.0 && fitted[7].start == 22.6, "words both heard keep Apple's times: \(fitted.map { String(format: "%@@%.2f", $0.text, $0.start) })")
+        expect(fitted[4].start >= 21.3 - 0.001 && fitted[4].end <= 22.0 + 0.001 && fitted[6].start >= 22.2 - 0.001 && fitted[6].end <= 22.6 + 0.001, "a word only Whisper heard sits between its neighbours")
+        expect(zip(fitted, fitted.dropFirst()).allSatisfy { $0.end <= $1.start + 0.001 && $0.start < $0.end }, "and the times run forward")
+        let alone = SecondOpinion.timed(["Yeah."], beside: [], from: 5, to: 6)
+        expect(alone.count == 1 && alone[0].start == 5 && abs(alone[0].end - 6) < 0.001, "with nothing from Apple the words fill the clip")
         expect(SecondOpinion.spread([], from: 0, to: 1).isEmpty && SecondOpinion.spread(["a"], from: 1, to: 1).isEmpty, "nothing to spread")
 
         // Timecode to frames, including drop-frame.

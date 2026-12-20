@@ -9,7 +9,7 @@ A Final Cut Pro extension that mixes a project's audio, sets the music under the
 | **Reduce Project Echo** | Echo. Measures how echoey the room of your recordings is and sets Final Cut's own Voice Isolation on every speaking clip, at an amount you confirm. |
 | **Undo Audio Balance** | Puts every clip back as it was before any of the three. |
 | **Generate Quoted Captions** (⇧⌘J) | Automatic captions. Transcribes the selected clip on your Mac and adds editable titles with the spoken words in quotation marks. |
-| **Generate Quoted Captions (Accuracy Mode)** (⌥⇧⌘J) | The same, with a second opinion: where the Mac's own recognizer is unsure of a clip, Whisper hears it too. Slower on those clips, and needs Whisper installed. |
+| **Generate Quoted Captions (Accuracy Mode)** (⌥⇧⌘J) | The same, with a second listener: Whisper hears the clip too, and the better of the two is used. About a second slower, and needs Whisper installed. |
 
 Everything runs on your Mac. Nothing is uploaded.
 
@@ -112,9 +112,9 @@ The titles are bold white SF Pro Display with a black outline, and the words sit
 
 ### Accuracy mode
 
-**Generate Quoted Captions (Accuracy Mode)**, Option–Command–Shift–J, captions the clip the same way and then checks how sure the Mac's recognizer was of what it heard. When it was unsure, or heard nothing, the clip is heard again by [Whisper](https://github.com/ggml-org/whisper.cpp), on your Mac like everything else, and Whisper's words are used. The message then ends in “(Whisper)”.
+**Generate Quoted Captions (Accuracy Mode)**, Option–Command–Shift–J, captions the clip the same way and then has it heard a second time by [Whisper](https://github.com/ggml-org/whisper.cpp), on your Mac like everything else. Whisper's words are used, timed by the first hearing, and the message ends in “(Whisper)”. The one exception: when the Mac's own recognizer is fairly sure of a clip but not very sure, its words are kept, because that is where it measured the more reliable of the two.
 
-The two recognizers are about as good as each other, but they go wrong on different clips. Measured on 96 clips of fast, casual talk whose captions had been corrected by hand: the standard command left 36 % of the words needing a fix, accuracy mode 28 %, and it asked Whisper on about four clips in ten. Those clips take two to three seconds instead of one or two.
+Measured on 96 clips of fast, casual talk whose captions had been corrected by hand: the standard command left 36 % of the words needing a fix, accuracy mode 28 %. On clear talk to a camera Whisper is plainly the better listener: “this port actually works both ways” where the standard command heard something else. A caption takes about two seconds instead of one, and the first one after a while takes a few seconds longer while the model loads.
 
 It needs two things that are not part of this download:
 
@@ -125,7 +125,7 @@ curl -L -o ~/Library/Application\ Support/FCP\ Audio\ Master/models/ggml-large-v
   https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-q5_0.bin
 ```
 
-The model is 1.1 GB. The smaller `ggml-large-v3-turbo-q5_0.bin` (0.6 GB) also works and is a little faster and a little less accurate; the full-size `ggml-large-v3.bin` (3.1 GB) measured no better than the 1.1 GB one. Without Whisper the command captions as the standard one does and says so. `whisperTool` and `whisperModel` in the helper's settings name another tool or model file.
+The model is 1.1 GB. The smaller `ggml-large-v3-turbo-q5_0.bin` (0.6 GB) also works and is a little faster and a little less accurate; the full-size `ggml-large-v3.bin` (3.1 GB) measured no better than the 1.1 GB one. Without Whisper the command captions as the standard one does and says so. `whisperTool` and `whisperModel` in the helper's settings name another tool or model file. `whisperBelow` and `whisperAbove` set the band of confidence in which the Mac's own words are kept: 0.6 to 0.8 unless you change them. `defaults write com.channelramble.sf-outline-captions.quotes whisperBelow -float 2` uses Whisper for every clip.
 
 Each sentence becomes one title. A sentence longer than about 40 characters is split near its middle. A cut that lasts less than a second still gets its caption, because the helper listens to the sentence around the cut and keeps only the words heard inside it.
 
