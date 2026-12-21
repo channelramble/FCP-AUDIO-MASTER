@@ -23,6 +23,12 @@ import Foundation
         expect(Updater.parse(feed(name: "something-else.zip")) == nil && Updater.parse(feed(name: "FCP-Audio-Master-3.3.0.dmg")) == nil, "only the release's own ZIP will do")
         expect(Updater.parse(feed(url: "http://example.com/FCP-Audio-Master-3.3.0.zip")) == nil, "and only over https")
         expect(Updater.parse(feed(digest: nil))?.digest == nil && Updater.parse(feed(digest: "md5:1"))?.digest == nil, "a release without a SHA-256 has none")
+        expect(Updater.parse(feed(url: "file:///tmp/FCP-Audio-Master-3.3.0.zip")) == nil && Updater.parse(feed(url: "http://127.0.0.1:8000/FCP-Audio-Master-3.3.0.zip")) == nil, "a file on this Mac is no archive for the real feed")
+        expect(Updater.parse(feed(url: "file:///tmp/FCP-Audio-Master-3.3.0.zip"), lenient: true)?.archive.isFileURL == true, "only for a feed set by hand")
+        let plain = "Archive:  x.zip\nZip file size: 5 bytes, number of entries: 3\ndrwxr-xr-x  2.1 unx        0 bx stor 26-Dec-20 01:10 FCP Audio Master/\n-rwxr-xr-x  2.1 unx     4442 bX defN 26-Dec-20 00:55 FCP Audio Master/Install.command\n3 files, 4442 bytes uncompressed, 1000 bytes compressed:  77.5%\n"
+        expect(Updater.safe(listing: plain), "an archive of files and folders may be unpacked")
+        expect(!Updater.safe(listing: plain + "lrwxr-xr-x  2.1 unx       11 bx stor 26-Dec-20 01:10 FCP Audio Master/Helper\n"), "one with a link in it may not")
+        expect(!Updater.safe(listing: plain.replacingOccurrences(of: "     4442 bX", with: " 900000000 bX")) && !Updater.safe(listing: ""), "nor one that unpacks to far more than a release, nor an empty one")
         expect(Updater.parse(Data("not json".utf8)) == nil && Updater.parse(Data("{}".utf8)) == nil && Updater.parse(feed(tag: "latest")) == nil, "nonsense is no release")
         // This test program is no installed, signed helper, so it must refuse to update itself.
         expect(Updater.reason != nil, "a program that is not the installed app does not update: \(Updater.reason ?? "nil")")

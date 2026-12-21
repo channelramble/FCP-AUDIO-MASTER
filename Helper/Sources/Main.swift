@@ -391,7 +391,8 @@ final class CaptionService: NSObject, NSApplicationDelegate {
 
     private func quit(after seconds: TimeInterval) {
         exit?.invalidate()
-        exit = Timer.scheduledTimer(withTimeInterval: seconds, repeats: false) { _ in
+        // A helper that has put an update in its own place is the old version, and does not stay around.
+        exit = Timer.scheduledTimer(withTimeInterval: replaced ? min(seconds, 4.3) : seconds, repeats: false) { _ in
             Task { @MainActor in if self.job == nil { self.leave() } }
         }
         // After a command is the time to look for an update: once a day, in the background, and it only goes in

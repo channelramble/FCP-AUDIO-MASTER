@@ -52,8 +52,9 @@ enum Updater {
     }
 
     /// The release a feed describes: GitHub's answer for a repository's latest release. Drafts and pre-releases are
-    /// not updates. The archive is the release's ZIP, and nothing else will do.
-    static func parse(_ json: Data) -> Release? {
+    /// not updates. The archive is the release's ZIP, over https, and nothing else will do. `lenient` also lets an archive
+    /// be a file on this Mac: only for a feed that was set by hand for a test (`updateFeed`), never for GitHub's.
+    static func parse(_ json: Data, lenient: Bool = false) -> Release? {
         guard let object = try? JSONSerialization.jsonObject(with: json) as? [String: Any],
               let tag = object["tag_name"] as? String, tag.range(of: #"^[vV]?\d+(\.\d+)+$"#, options: .regularExpression) != nil,
               object["draft"] as? Bool != true, object["prerelease"] as? Bool != true,
@@ -61,7 +62,7 @@ enum Updater {
         for asset in assets {
             guard let name = asset["name"] as? String, name.hasPrefix("FCP-Audio-Master-"), name.hasSuffix(".zip"),
                   let address = asset["browser_download_url"] as? String, let url = URL(string: address),
-                  url.scheme == "https" || url.isFileURL || url.host == "127.0.0.1" else { continue }
+                  url.scheme == "https" || (lenient && (url.isFileURL || url.host == "127.0.0.1")) else { continue }
             var digest = asset["digest"] as? String
             if let found = digest, found.hasPrefix("sha256:") { digest = String(found.dropFirst(7)) } else { digest = nil }
             return Release(version: tag.trimmingCharacters(in: CharacterSet(charactersIn: "vV ")), archive: url, digest: digest)
@@ -95,34 +96,35 @@ enum Updater {
     // MARK: Signature
 
     /// What code must satisfy to count as this helper's own: the running helper's designated requirement, which names
-    /// its identifier and the certificate it was signed with. Nil for an ad hoc signature, which names only one build.
+    /// its identifier and the certificate it was signed with. Nil for an ad hoc signature, which names only one build,
+    /// and nil when the running helper itself no longer checks out against its own signature.
     static func requirement() -> SecRequirement? {
         var code: SecCode?, fixed: SecStaticCode?, wanted: SecRequirement?
         guard SecCodeCopySelf([], &code) == errSecSuccess, let code,
               SecCodeCopyStaticCode(code, [], &fixed) == errSecSuccess, let fixed,
-              SecCodeCopyDesignatedRequirement(fixed, [], &wanted) == errSecSuccess, let wanted else { return nil }
+              SecCodeCopyDesignatedRequirement(fixed, [], &wanted) == errSecSuccess, let wanted,
+              SecCodeCheckValidity(code, [], wanted) == errSecSuccess else { return nil }
         var text: CFString?
         guard SecRequirementCopyString(wanted, [], &text) == errSecSuccess, let text = text as String?,
               text.contains("certificate leaf"), !text.contains("cdhash") else { return nil }
         return wanted
     }
 
-    /// Whether an app on disk is whole, and signed as this helper is.
-    static func signedLikeThis(_ app: URL) -> Bool {
-        guard let wanted = requirement() else { return false }
+    /// Whether an app on disk is whole, nested programs and resources included, and signed as the requirement says.
+    static func signed(_ app: URL, as wanted: SecRequirement) -> Bool {
         var code: SecStaticCode?
         guard SecStaticCodeCreateWithPath(app as CFURL, [], &code) == errSecSuccess, let code else { return false }
         let flags = SecCSFlags(rawValue: kSecCSCheckAllArchitectures | kSecCSStrictValidate | kSecCSCheckNestedCode)
         return SecStaticCodeCheckValidity(code, flags, wanted) == errSecSuccess
     }
 
-    /// What is wrong with an app as an update to a version. Nil when it can be used.
-    static func fault(in app: URL, version: String) -> String? {
+    /// What is wrong with an app as an update to a version, over the version that is running. Nil when it can be used.
+    static func fault(in app: URL, version: String, over installed: String = current, wanted: SecRequirement? = nil) -> String? {
         guard let info = NSDictionary(contentsOf: app.appendingPathComponent("Contents/Info.plist")) as? [String: Any] else { return "it is not an app" }
         guard info["CFBundleIdentifier"] as? String == identifier else { return "it is another app" }
         guard info["CFBundleShortVersionString"] as? String == version else { return "it is not version \(version)" }
-        guard isNewer(version, than: current) else { return "it is not newer than \(current)" }
-        guard signedLikeThis(app) else { return "it is not signed as this helper is" }
+        guard isNewer(version, than: installed) else { return "it is not newer than \(installed)" }
+        guard let wanted = wanted ?? requirement(), signed(app, as: wanted) else { return "it is not signed as this helper is" }
         return nil
     }
 
@@ -132,23 +134,39 @@ enum Updater {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("FCP Audio Master/update", isDirectory: true)
     }
 
+    /// The name an update waits under. Not ".app": an app lying about with the helper's identifier and Services
+    /// commands could be found by the system and listed, or started, beside the real one.
+    static let waitingName = "FCP Audio Master.waiting"
+
     /// The update that is fetched and waiting, if there is one.
     static func staged() -> (version: String, app: URL)? {
         let ready = folder.appendingPathComponent("ready", isDirectory: true)
         guard let versions = try? FileManager.default.contentsOfDirectory(atPath: ready.path) else { return nil }
-        for version in versions.sorted(by: { isNewer($0, than: $1) }) {
-            let app = ready.appendingPathComponent(version, isDirectory: true).appendingPathComponent(appName)
+        for version in versions.sorted(by: { isNewer($0, than: $1) }) where version.range(of: #"^\d+(\.\d+)+$"#, options: .regularExpression) != nil {
+            let app = ready.appendingPathComponent(version, isDirectory: true).appendingPathComponent(waitingName)
             if FileManager.default.fileExists(atPath: app.path), isNewer(version, than: current) { return (version, app) }
         }
         return nil
     }
 
-    private static func clear() { try? FileManager.default.removeItem(at: folder) }
+    /// Throws away what was fetched: the waiting update and anything half done.
+    private static func clear() {
+        for name in ["ready", "work"] { try? FileManager.default.removeItem(at: folder.appendingPathComponent(name)) }
+    }
+
+    /// One updater at a time, in this process and in any other copy of the helper: a lock on a file. Nil when another
+    /// holds it. Close the descriptor to let go.
+    private static func hold() -> Int32? {
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let descriptor = open(folder.appendingPathComponent("lock").path, O_CREAT | O_RDWR, 0o600)
+        guard descriptor >= 0 else { return nil }
+        guard flock(descriptor, LOCK_EX | LOCK_NB) == 0 else { close(descriptor); return nil }
+        return descriptor
+    }
 
     // MARK: Fetching
 
     private static let lock = NSLock()
-    nonisolated(unsafe) private static var busy = false
     nonisolated(unsafe) private static var looked = false
 
     /// Looks for an update in the background when it is time to: once a day, and once per launch at most.
@@ -166,23 +184,14 @@ enum Updater {
         }
     }
 
-    private static func begin() -> Bool {
-        lock.lock(); defer { lock.unlock() }
-        if busy { return false }
-        busy = true
-        return true
-    }
-
-    private static func end() {
-        lock.lock(); defer { lock.unlock() }
-        busy = false
-    }
-
     private static let session: URLSession = {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.timeoutIntervalForRequest = 30
         configuration.timeoutIntervalForResource = 600
-        configuration.httpAdditionalHeaders = ["User-Agent": "FCP-Audio-Master-Updater", "Accept": "application/vnd.github+json"]
+        // Nothing of the user's: not even the languages their Mac is set to, which the system would add.
+        configuration.httpAdditionalHeaders = ["User-Agent": "FCP-Audio-Master-Updater", "Accept": "application/vnd.github+json", "Accept-Language": "en"]
+        configuration.httpCookieStorage = nil
+        configuration.urlCache = nil
         return URLSession(configuration: configuration)
     }()
 
@@ -195,7 +204,12 @@ enum Updater {
         process.standardError = FileHandle.nullDevice
         process.standardInput = FileHandle.nullDevice
         guard (try? process.run()) != nil else { return (-1, "") }
-        let limit = DispatchWorkItem { if process.isRunning { process.terminate() } }
+        // Asked to stop when its time is up, and made to two seconds later.
+        let limit = DispatchWorkItem {
+            guard process.isRunning else { return }
+            process.terminate()
+            DispatchQueue.global().asyncAfter(deadline: .now() + 2) { if process.isRunning { kill(process.processIdentifier, SIGKILL) } }
+        }
         DispatchQueue.global().asyncAfter(deadline: .now() + seconds, execute: limit)
         let data = pipe.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
@@ -208,19 +222,33 @@ enum Updater {
         return result.status == 0 ? result.output.split(separator: " ").first.map(String.init) : nil
     }
 
+    /// What an archive holds, from its listing: nil when it holds a symbolic link, which no release does and which
+    /// could lead unpacking out of its folder, or when it would unpack to more than a release ever is.
+    static func safe(listing: String) -> Bool {
+        var total = 0
+        for line in listing.split(separator: "\n") {
+            let fields = line.split(separator: " ", omittingEmptySubsequences: true)
+            guard let kind = fields.first?.first else { continue }
+            if kind == "l" { return false }
+            if (kind == "-" || kind == "d"), fields.count > 3, let size = Int(fields[3]) { total += size }
+        }
+        return total > 0 && total < 500_000_000
+    }
+
     /// Asks the feed, and when it names a newer version fetches it, checks it and leaves it ready to be put in place.
     static func stage() async -> Outcome {
         if let reason { return .off(reason) }
-        guard begin() else { return .failed("an update is already being fetched") }
-        defer { end() }
+        guard let held = hold() else { return .failed("an update is already being fetched") }
+        defer { close(held) }
 
-        let address = UserDefaults.standard.string(forKey: "updateFeed") ?? feed
-        guard let url = URL(string: address) else { return .failed("the feed's address is not one") }
+        let override = UserDefaults.standard.string(forKey: "updateFeed")
+        guard let url = URL(string: override ?? feed) else { return .failed("the feed's address is not one") }
         guard let (json, _) = try? await session.data(from: url) else { return .failed("GitHub could not be reached") }
-        guard let release = parse(json) else { return .failed("the feed names no release that can be used") }
+        guard json.count < 1_000_000, let release = parse(json, lenient: override != nil) else { return .failed("the feed names no release that can be used") }
         UserDefaults.standard.set(Date(), forKey: "updateChecked")
         guard isNewer(release.version, than: current) else { clear(); return .upToDate(current) }
-        if let waiting = staged(), waiting.version == release.version, fault(in: waiting.app, version: waiting.version) == nil { return .staged(waiting.version) }
+        guard let wanted = requirement() else { return .off("this build is not signed by a developer certificate") }
+        if let waiting = staged(), waiting.version == release.version, fault(in: waiting.app, version: waiting.version, wanted: wanted) == nil { return .staged(waiting.version) }
 
         clear()
         let work = folder.appendingPathComponent("work", isDirectory: true)
@@ -233,21 +261,27 @@ enum Updater {
         let size = (try? FileManager.default.attributesOfItem(atPath: archive.path)[.size] as? Int) ?? 0
         guard size > 100_000, size < 300_000_000 else { return .failed("what was fetched is not a release") }
         if let digest = release.digest, sha256(of: archive) != digest { return .failed("what was fetched does not match the release's checksum") }
+        // Looked at before it is unpacked: no links, and no more than a release is.
+        let listing = run("/usr/bin/zipinfo", [archive.path], seconds: 30)
+        guard listing.status == 0, safe(listing: listing.output) else { return .failed("what was fetched is not laid out as a release is") }
         let unpacked = work.appendingPathComponent("unpacked", isDirectory: true)
         guard run("/usr/bin/ditto", ["-x", "-k", archive.path, unpacked.path], seconds: 120).status == 0 else { return .failed("the release could not be unpacked") }
-        // The app is where the release keeps it: <folder>/Helper/FCP Audio Master.app.
+        // The app is where the release keeps it: <folder>/Helper/FCP Audio Master.app. And really there: not somewhere
+        // else that a link points to.
         let tops = (try? FileManager.default.contentsOfDirectory(at: unpacked, includingPropertiesForKeys: nil)) ?? []
-        guard let app = tops.map({ $0.appendingPathComponent("Helper").appendingPathComponent(appName) }).first(where: { FileManager.default.fileExists(atPath: $0.path) }) else {
+        guard let app = tops.map({ $0.appendingPathComponent("Helper").appendingPathComponent(appName) }).first(where: { FileManager.default.fileExists(atPath: $0.path) }),
+              app.resolvingSymlinksInPath().path.hasPrefix(unpacked.resolvingSymlinksInPath().path + "/") else {
             return .failed("the release holds no helper app")
         }
-        if let fault = fault(in: app, version: release.version) { return .failed("version \(release.version) was not used: \(fault)") }
-        // Signed as this helper is: now it may be run. It must start and say which version it is.
+        if let fault = fault(in: app, version: release.version, wanted: wanted) { return .failed("version \(release.version) was not used: \(fault)") }
+        // Signed as this helper is: now it may be run. It must start and say which version it is, or putting it in
+        // place would leave a helper that does not work, with no way to update again.
         let said = run(app.appendingPathComponent("Contents/MacOS/FCPAudioMaster").path, ["--check"], seconds: 20)
         guard said.status == 0, said.output.contains("FCP Audio Master \(release.version).") else { return .failed("version \(release.version) did not start") }
         let home = folder.appendingPathComponent("ready", isDirectory: true).appendingPathComponent(release.version, isDirectory: true)
         do {
             try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
-            try FileManager.default.moveItem(at: app, to: home.appendingPathComponent(appName))
+            try FileManager.default.moveItem(at: app, to: home.appendingPathComponent(waitingName))
         } catch { return .failed("version \(release.version) could not be kept") }
         return .staged(release.version)
     }
@@ -257,37 +291,54 @@ enum Updater {
     /// Puts the waiting update where the running helper is, and returns its version. Nil when there is none, or it
     /// could not be done, in which case the helper that was there is there still. Call it only when the helper has
     /// nothing running and is about to quit: the program on disk changes under it.
+    ///
+    /// The update is first moved beside the installed app, into the same folder, and checked there in full. Then the
+    /// two change places in one step that either happens or does not (`renamex_np`, `RENAME_SWAP`), so there is no
+    /// moment with no app in place. What is then in the app's place is checked once more, against the requirement
+    /// taken from the running helper before anything moved, and the two are changed back if it fails.
     static func apply() -> String? {
         guard reason == nil, let waiting = staged() else { return nil }
-        guard fault(in: waiting.app, version: waiting.version) == nil else { clear(); return nil }
+        guard let held = hold() else { return nil }
+        defer { close(held) }
+        let was = current
+        guard let wanted = requirement() else { return nil }
         let target = Bundle.main.bundleURL
-        // Out of the way under a name that is no app, so that it is never listed beside the new one.
-        let aside = folder.appendingPathComponent("previous-\(current).bundle")
-        try? FileManager.default.removeItem(at: aside)
-        do {
-            try FileManager.default.moveItem(at: target, to: aside)
-        } catch {
-            CaptionLog.note("update: the helper could not be moved aside: \(error.localizedDescription)")
-            return nil
-        }
-        do {
-            try FileManager.default.moveItem(at: waiting.app, to: target)
-            guard signedLikeThis(target) else { throw CocoaError(.fileReadCorruptFile) }
-        } catch {
-            // Back as it was.
-            try? FileManager.default.removeItem(at: target)
-            try? FileManager.default.moveItem(at: aside, to: target)
-            CaptionLog.note("update: version \(waiting.version) did not go in, the helper is as it was: \(error.localizedDescription)")
+        let beside = target.deletingLastPathComponent().appendingPathComponent(".FCP Audio Master.update-\(waiting.version)")
+        try? FileManager.default.removeItem(at: beside)
+        defer { try? FileManager.default.removeItem(at: beside) }
+        do { try FileManager.default.moveItem(at: waiting.app, to: beside) } catch {
+            CaptionLog.note("update: version \(waiting.version) could not be brought beside the helper: \(error.localizedDescription)")
             clear()
             return nil
         }
-        // Final Cut's Services menu is told about the new one.
-        let register = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
-        _ = run(register, ["-f", target.path], seconds: 20)
-        _ = run("/System/Library/CoreServices/pbs", ["-update"], seconds: 20)
+        if let fault = fault(in: beside, version: waiting.version, over: was, wanted: wanted) {
+            CaptionLog.note("update: version \(waiting.version) was not used: \(fault)")
+            clear()
+            return nil
+        }
+        guard renamex_np(beside.path, target.path, UInt32(RENAME_SWAP)) == 0 else {
+            CaptionLog.note("update: the helper and version \(waiting.version) could not change places (\(String(cString: strerror(errno)))). The helper is as it was.")
+            clear()
+            return nil
+        }
+        // `beside` now holds the helper that was installed.
+        if let fault = fault(in: target, version: waiting.version, over: was, wanted: wanted) {
+            let back = renamex_np(beside.path, target.path, UInt32(RENAME_SWAP)) == 0
+            CaptionLog.note("update: version \(waiting.version) failed its check in place (\(fault)). \(back ? "The helper is as it was." : "It could not be changed back.")")
+            // If it could not be changed back, the old helper stays where it is, beside the app, for a person to find.
+            if !back { _ = try? FileManager.default.moveItem(at: beside, to: target.deletingLastPathComponent().appendingPathComponent("FCP Audio Master (previous).app")) }
+            clear()
+            return nil
+        }
         clear()
         UserDefaults.standard.set(waiting.version, forKey: "updatedTo")
-        CaptionLog.note("update: now version \(waiting.version), was \(current)")
+        CaptionLog.note("update: now version \(waiting.version), was \(was)")
+        // Final Cut's Services menu is told about the new one. Not on the caller's thread: it can take a while.
+        DispatchQueue.global(qos: .utility).async {
+            let register = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
+            _ = run(register, ["-f", target.path], seconds: 20)
+            _ = run("/System/Library/CoreServices/pbs", ["-update"], seconds: 20)
+        }
         return waiting.version
     }
 }
