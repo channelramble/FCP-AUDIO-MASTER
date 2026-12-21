@@ -25,7 +25,17 @@ This project was called SF Outline Captions before version 2.2. See [Updating fr
 
 That is all. Nothing else has to be installed: the release carries everything it needs, including [Whisper](https://github.com/ggml-org/whisper.cpp) for captions.
 
-To update, download the new ZIP and run its **Install.command** the same way. Your settings, the Accessibility permission and the speech model stay.
+### Updates
+
+From version 3.3 the helper keeps itself up to date. Once a day, after one of its commands, it asks GitHub whether there is a newer release. If there is, it fetches it in the background and puts it in place when it would be quitting anyway: fifteen minutes after your last command, or when you quit Final Cut. A message says “FCP Audio Master updated itself to …”, and the next command runs the new version. Nothing is interrupted, and your settings, the Accessibility permission and the speech model stay.
+
+- An update is only ever used if it is signed by the same developer as the helper you have, checked against the running helper's own signature, and if it starts and reports the version the release names. Anything else is thrown away and the helper stays as it is. No script from a download is run.
+- The request to GitHub carries nothing about you or your Mac.
+- `"/Applications/FCP Audio Master.app/Contents/MacOS/FCPAudioMaster" --update` looks for an update and puts it in place at once. `--check` says whether one is waiting.
+- `defaults write com.channelramble.sf-outline-captions.quotes autoUpdate -bool false` switches it off. Then, and for versions before 3.3, update by downloading the new ZIP and running its **Install.command**.
+- An update replaces the helper app. Should a release ever change the caption title or the shortcut as well, its notes will say to run **Install.command** once.
+- A helper you built yourself without a signing certificate does not update itself.
+
 
 macOS starts the helper when you choose one of its commands. It stays running for fifteen minutes after the last command, so that the next caption starts at once, and quits by itself after that, or as soon as you quit Final Cut.
 
@@ -37,7 +47,7 @@ The release helper is signed with an Apple Development certificate. It has not b
 | --- | --- |
 | The helper app | `/Applications/FCP Audio Master.app` (or `~/Applications`) |
 | The caption title | `~/Movies/Motion Templates.localized/Titles.localized/Outline Captions/SF Outline` |
-| The speech model, and the records Undo uses | `~/Library/Application Support/FCP Audio Master` |
+| The speech model, the records Undo uses, and an update while it waits | `~/Library/Application Support/FCP Audio Master` |
 | Reports of each balance | `~/Movies/Audio Balance Reports` |
 | A log of how long each caption took | `~/Library/Logs/FCP Audio Master.log` |
 
@@ -181,7 +191,7 @@ Start with this, which says what the helper finds on your Mac:
 "/Applications/FCP Audio Master.app/Contents/MacOS/FCPAudioMaster" --check
 ```
 
-It prints the version, whether the Accessibility permission is on, and whether Whisper and its model are ready.
+It prints the version, whether the Accessibility permission is on, whether Whisper and its model are ready, and whether updates are on.
 
 - **macOS will not open the app, or says it cannot check it.** The release is signed but not notarized. Open System Settings → Privacy & Security, find the line about FCP Audio Master near the bottom and choose Open Anyway, then run the installer again. If captions then never say “(Whisper)” although `--check` reports it ready, macOS may be holding back the two Whisper programs inside the app the same way: building the app yourself (see below) avoids that.
 - **A command does nothing, or the message says to turn on Accessibility.** Turn **FCP Audio Master** on in System Settings → Privacy & Security → Accessibility. If it is on already, switch it off and on again.
@@ -191,6 +201,7 @@ It prints the version, whether the Accessibility permission is on, and whether W
 - **“Final Cut has its … window open.”** A window such as Media Import is in the way. Close it and choose the command again.
 - **Captions never say “(Whisper)”.** `--check` says why: the model is not there yet (run `Helper/get-model.zsh` or the installer again), or the second listener is switched off. On clips where the Mac's recognizer is fairly sure of itself its own words are kept on purpose.
 - **A caption is slow.** The first one after a break loads the model. `~/Library/Logs/FCP Audio Master.log` has a line for each step of every caption with the time it took.
+- **It does not update itself.** `--check` says why when updates are off. `--update` tries now and says what happened: no newer release, GitHub not reachable, or a download that was not signed as your helper is. `~/Library/Logs/FCP Audio Master.log` keeps a line for each try.
 - **A balance changed something you did not want.** Final Cut Pro → Services → Undo Audio Balance puts every clip back, and each run leaves a snapshot of the project in the same event.
 
 ## Updating from SF Outline Captions
@@ -268,7 +279,8 @@ swiftc -parse-as-library Helper/Sources/{Accessibility,BinaryPlist,KeyedArchive,
 
 The helper has flags for trying things without changing a project. Run it as `"/Applications/FCP Audio Master.app/Contents/MacOS/FCPAudioMaster" <flag>`:
 
-- `--check` prints the installed version, whether the Accessibility permission is on, and whether Whisper and its model are ready.
+- `--check` prints the installed version, whether the Accessibility permission is on, whether Whisper and its model are ready, and whether an update is waiting.
+- `--update` looks for a newer release now and puts it in place.
 - `--hear <file.wav>` says what Whisper hears in a 16 kHz sound file, through the same server the captions use.
 - `--balance-music-plan <folder>` does the same for **Balance Project Music**.
 - `--echo-plan <folder>` does the same for **Reduce Project Echo** and writes `echo-plan.txt`. Add `--echo-amount <number>` to rehearse a given amount.

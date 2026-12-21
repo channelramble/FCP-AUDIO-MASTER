@@ -44,7 +44,24 @@ final class CaptionService: NSObject, NSApplicationDelegate {
         guard let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
               let identifier = app.bundleIdentifier, finalCutIDs.contains(identifier), FinalCut.running == nil else { return }
         WhisperServer.shared.stop()
-        if job == nil { NSApp.terminate(nil) } else { quit(after: 1) }
+        if job == nil { leave() } else { quit(after: 1) }
+    }
+
+    /// True once this helper has put an update in its own place. It is then the old version still in memory, and only
+    /// has to go.
+    private var replaced = false
+
+    /// The helper has nothing more to do and quits. This is the moment a waiting update goes in (`Updater.apply`):
+    /// nothing is running, and the next command starts whatever is in the app's place. Only for a helper that has
+    /// served a Services command: a run from the command line never changes the app it was started from.
+    private func leave() {
+        guard fromService, job == nil, !replaced, let version = Updater.apply() else { NSApp.terminate(nil); return }
+        replaced = true
+        WhisperServer.shared.stop()
+        report("FCP Audio Master updated itself to \(version).", final: true, lasting: 4)
+        // Gone when the message is. Through the usual timer: a command that arrives in these seconds is still served,
+        // by the version in memory, and the helper goes when that is done.
+        quit(after: 4.3)
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -63,7 +80,7 @@ final class CaptionService: NSObject, NSApplicationDelegate {
                 if FinalCut.running != nil { self.sawEditor = true; return }
                 guard self.sawEditor else { return }
                 WhisperServer.shared.stop()
-                if self.job == nil { NSApp.terminate(nil) }
+                if self.job == nil { self.leave() }
             }
         }
     }
@@ -157,6 +174,22 @@ final class CaptionService: NSObject, NSApplicationDelegate {
                 job = nil
                 quit(after: 0.5)
             }
+        case "--update":
+            // Looks for an update now and puts it in place at once. The same as the helper does by itself, without the wait.
+            job = Task { @MainActor [weak self] in
+                guard let self else { return }
+                report("Looking for an update…", final: false)
+                let message: String
+                switch await Updater.stage() {
+                case .staged(let version): message = Updater.apply().map { "Updated to \($0)." } ?? "Version \(version) is fetched but could not be put in place."
+                case .upToDate(let version): message = "FCP Audio Master \(version) is the latest version."
+                case .off(let why): message = "Updates are off: \(why)."
+                case .failed(let why): message = "No update: \(why)."
+                }
+                report(message, final: true)
+                job = nil
+                quit(after: 0.5)
+            }
         case "--warm-whisper":
             // Loads Whisper and stays, as after a Services command. For checking that the model is let go of again:
             // when the helper quits, and when Final Cut does.
@@ -167,7 +200,7 @@ final class CaptionService: NSObject, NSApplicationDelegate {
         case "--check":
             // Says which version this is and whether macOS lets it drive Final Cut. It never asks for the permission.
             let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"
-            let message = "FCP Audio Master \(version). Accessibility is \(AXIsProcessTrusted() ? "on" : "off"). \(SecondOpinion.state)"
+            let message = "FCP Audio Master \(version). Accessibility is \(AXIsProcessTrusted() ? "on" : "off"). \(SecondOpinion.state) \(Updater.state)"
             if let statusFile { try? message.write(to: statusFile, atomically: true, encoding: .utf8) } else { print(message) }
             quit(after: 0.1)
         case "--save-clipboard" where arguments.count > 1:
@@ -359,8 +392,11 @@ final class CaptionService: NSObject, NSApplicationDelegate {
     private func quit(after seconds: TimeInterval) {
         exit?.invalidate()
         exit = Timer.scheduledTimer(withTimeInterval: seconds, repeats: false) { _ in
-            Task { @MainActor in if self.job == nil { NSApp.terminate(nil) } }
+            Task { @MainActor in if self.job == nil { self.leave() } }
         }
+        // After a command is the time to look for an update: once a day, in the background, and it only goes in
+        // when the helper quits.
+        if fromService { Updater.lookSoon() }
     }
 }
 
