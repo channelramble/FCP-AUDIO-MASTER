@@ -239,6 +239,8 @@ final class CaptionService: NSObject, NSApplicationDelegate {
         fromService = true
         guard !asking else { notice.show("Close the FCP Audio Master window first.", lasting: 4); return }
         if job != nil {
+            // Apple's speech model is on its way. Starting over would only wait for the same one.
+            if captionBegan != nil, SpeechModel.isFetching { notice.show(SpeechModel.notice); return }
             // A caption still being made: a second press waits for it, unless it has been at it too long to be healthy.
             guard let captionBegan, Date().timeIntervalSince(captionBegan) > 8 else {
                 notice.show(captionBegan == nil ? "A balance is running. Captions can be made when it has finished." : "Still captioning. One moment.", lasting: 4)
@@ -378,8 +380,10 @@ final class CaptionService: NSObject, NSApplicationDelegate {
     /// Gives up on the running caption at its limit (`CaptionLimit`). Called again when the limit has moved.
     private func watch(_ limit: CaptionLimit) {
         let mine = generation
+        captionBegan = limit.began
         watchdog?.invalidate()
-        watchdog = Timer.scheduledTimer(withTimeInterval: max(0, limit.ends.timeIntervalSinceNow), repeats: false) { _ in
+        guard let ends = limit.ends else { return }
+        watchdog = Timer.scheduledTimer(withTimeInterval: max(0, ends.timeIntervalSinceNow), repeats: false) { _ in
             Task { @MainActor in if self.generation == mine, self.job != nil { self.giveUp(silently: false) } }
         }
     }
@@ -391,7 +395,6 @@ final class CaptionService: NSObject, NSApplicationDelegate {
         generation += 1
         let mine = generation
         let limit = CaptionLimit()
-        captionBegan = limit.began
         CaptionLog.note("caption asked for")
         // Whisper starts loading now, while the clip is copied and heard the first time.
         let language = UserDefaults.standard.string(forKey: "language") ?? "en-US"

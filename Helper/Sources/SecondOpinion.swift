@@ -251,16 +251,27 @@ enum SecondOpinion {
 /// takes longer to hear, so its caption has 15 % of the clip's length besides. Until 3.4.2 the limit was 45 seconds for
 /// every clip: a talk of a quarter of an hour ran into it each time, and trying again did the same work to the same end.
 struct CaptionLimit {
-    /// When the caption was asked for.
+    /// When the caption was asked for, later by the time it took to fetch Apple's speech model.
     private(set) var began = Date()
     /// The clip's length in seconds, once the clip has been read.
     var clip = 0.0
+    /// Since when Apple's speech model is being fetched, which can take minutes.
+    private var paused: Date?
 
-    /// When the caption is given up on.
-    var ends: Date { began.addingTimeInterval(45 + clip * 0.15) }
+    init(began: Date = Date()) { self.began = began }
+
+    private var full: Double { 45 + clip * 0.15 }
+    /// When the caption is given up on. Nil while Apple's speech model is being fetched: no limit runs then.
+    var ends: Date? { paused == nil ? began.addingTimeInterval(full) : nil }
     /// When Whisper must have answered (`SecondOpinion.words`): early enough to paste what Apple heard. A long clip has
     /// hundreds of captions, and those take Final Cut a while.
-    var whisperEnds: Date { ends.addingTimeInterval(-6 - clip * 0.02) }
+    var whisperEnds: Date { began.addingTimeInterval(full - 6 - clip * 0.02) }
+
+    mutating func pause() { if paused == nil { paused = Date() } }
+    mutating func resume() {
+        if let since = paused { began += Date().timeIntervalSince(since) }
+        paused = nil
+    }
 }
 
 /// Whisper kept loaded between captions: whisper.cpp's own server, on this Mac only, started when the first caption

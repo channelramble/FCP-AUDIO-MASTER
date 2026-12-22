@@ -2,7 +2,7 @@ import AppKit
 
 /// Checks for what goes on around listening: when Whisper is asked and for how long, how its words are timed, the limit on
 /// a caption, the fetching of Apple's speech model, and the clipboard. A stand-in takes Whisper's place, on this Mac only.
-/// Nothing is heard, fetched or shown. It takes about ten seconds.
+/// Nothing is heard, fetched or shown. It takes about twenty seconds.
 /// Run: swiftc -parse-as-library Helper/Sources/{BinaryPlist,KeyedArchive,ClipArchive,MediaLocator,TitleArchive,Captions,Speech,SecondOpinion,Clipboard}.swift tests/ListeningTests.swift -o /tmp/listening-tests && /tmp/listening-tests
 @main struct ListeningTests {
     static var failures = 0
@@ -44,6 +44,50 @@ import AppKit
         expect(after(limit.ends) == 45.6 && (37...41).contains(after(limit.whisperEnds)), "a clip of a few seconds has the time it had: \(after(limit.ends)) s, \(after(limit.whisperEnds)) s for Whisper")
         limit.clip = 600
         expect(after(limit.ends) == 135 && (105...125).contains(after(limit.whisperEnds)), "a clip of ten minutes: \(after(limit.ends)) s, \(after(limit.whisperEnds)) s for Whisper")
+
+        // Apple's speech model is fetched once, in a task of its own. Until 3.4.2 the caption that needed it fetched it, within
+        // its 45 seconds, and giving up on the caption gave up on that too. macOS mostly has the model and is done at once.
+        var fetches = 0, told = [Bool]()
+        func fetch(_ seconds: Double, failing: Bool = false, told tell: @escaping (Bool) -> Void = { _ in }) -> Task<String, Never> {
+            Task { @MainActor in
+                do {
+                    let ours = try await SpeechModel.fetch(progress: { 0 }, waiting: tell) {
+                        fetches += 1
+                        try await Task.sleep(nanoseconds: UInt64(seconds * 1e9))
+                        if failing { throw URLError(.notConnectedToInternet) }
+                    }
+                    return ours ? "fetched" : "waited"
+                } catch { return error is CancellationError ? "given up" : error.localizedDescription }
+            }
+        }
+        let quickly = await fetch(0.2) { told.append($0) }.value
+        expect(quickly == "fetched" && told.isEmpty && !SpeechModel.isFetching, "a model that is there at once is not spoken of: \(quickly), \(told)")
+        let one = fetch(3.5) { told.append($0) }, two = fetch(3.5)
+        try await Task.sleep(nanoseconds: 2_500_000_000)
+        expect(fetches == 2 && told == [true] && SpeechModel.isFetching, "two captions, one fetch, and the first says so: \(fetches), \(told)")
+        let left = Date()
+        one.cancel()
+        let first = await one.value
+        expect(first == "given up" && Date().timeIntervalSince(left) < 0.5 && told == [true, false] && SpeechModel.isFetching, "a caption that is given up on leaves at once, and the model is still on its way: \(first), \(told)")
+        let second = await two.value
+        expect(second == "waited" && fetches == 2 && !SpeechModel.isFetching, "whoever waits on gets it: \(second), \(fetches)")
+        let failed = await fetch(0.1, failing: true).value
+        expect(failed == SpeechModel.failure && failed.contains("internet") && !SpeechModel.fault.isEmpty, "a fetch that fails says what to do: \(failed)")
+        // One that stands still would keep every later caption waiting for good.
+        SpeechModel.stall = 1
+        let stuck = await fetch(60).value
+        expect(stuck == SpeechModel.failure && !SpeechModel.isFetching, "a fetch that stands still is given up on: \(stuck)")
+        let again = await fetch(0.1).value
+        expect(again == "fetched" && fetches == 5, "and the next press begins a new one: \(again), \(fetches)")
+
+        // While it is fetched no limit runs on the caption, and the time it took does not count afterwards.
+        limit = CaptionLimit(began: Date().addingTimeInterval(-10))
+        limit.pause()
+        expect(limit.ends == nil, "no limit while the model is fetched")
+        try await Task.sleep(nanoseconds: 1_000_000_000)
+        limit.resume()
+        began = Date()
+        expect((35.8...36.2).contains(after(limit.ends) + 1), "and the rest of it afterwards: \(after(limit.ends)) s")
 
         // Whisper that takes a minute. Until 3.4.2 the server had 40 seconds and the tool after it 40 more, and at 45 the caption
         // was given up on, Apple's words with it.

@@ -2,7 +2,7 @@ import AppKit
 
 /// Checks for the part of the app that starts a caption, waits for it and gives up on it (`CaptionService` in Main.swift).
 /// A caption itself needs Final Cut, so a stand-in takes the place of `CaptionWorkflow`, and one of `Notice`, so that nothing
-/// is shown. HOME is set because the app writes its log and its last message. It takes about five seconds.
+/// is shown. HOME is set because the app writes its log and its last message. It takes about ten seconds.
 /// Run: mkdir -p /tmp/service-tests && sed 's/^@main struct/struct/' Helper/Sources/Main.swift > /tmp/service-tests/App.swift && swiftc -parse-as-library -swift-version 5 $(ls Helper/Sources/*.swift | grep -v -e /Main.swift -e /Notice.swift -e /Workflow.swift) /tmp/service-tests/App.swift tests/CaptionServiceTests.swift -o /tmp/service-tests/run && HOME=/tmp/service-tests CFFIXED_USER_HOME=/tmp/service-tests /tmp/service-tests/run
 @MainActor final class Notice {
     static var said = [String]()
@@ -70,10 +70,44 @@ import AppKit
         press()
         try await wait(0.8)
         expect(Notice.said.isEmpty, "a long clip's caption goes on after 45 seconds: \(Notice.said)")
-        press()
-        expect(Notice.said == ["Still captioning. One moment."] && CaptionWorkflow.runs == 4, "a second press right after the first waits for it: \(Notice.said)")
         try await wait(0.8)
-        expect(Notice.said.last == "Added 1.2", "and it is made: \(Notice.said)")
+        expect(Notice.said == ["Added 1.2"], "and it is made: \(Notice.said)")
+
+        // A second press waits for a caption that has just begun, and takes the place of one that is eight seconds old.
+        for (ago, said, runs) in [(0.0, ["Still captioning. One moment.", "Added 0.5"], 1), (9.0, ["Added 0.1"], 2)] {
+            Notice.said = []
+            let before = CaptionWorkflow.runs
+            CaptionWorkflow.work = caption(0.5, ago: ago)
+            press()
+            try await wait(0.2)
+            CaptionWorkflow.work = caption(0.1)
+            press()
+            try await wait(0.8)
+            expect(Notice.said == said && CaptionWorkflow.runs - before == runs, "a second press after \(ago) s: \(Notice.said), \(CaptionWorkflow.runs - before) runs")
+        }
+
+        // The first caption in a language waits for Apple's speech model. Neither the limit nor a second press ends that wait.
+        Notice.said = []
+        CaptionWorkflow.work = { workflow in
+            var limit = CaptionLimit(began: Date().addingTimeInterval(-42.5))
+            workflow.limited(limit)
+            _ = try await SpeechModel.fetch(progress: { 0 }, waiting: { waiting in
+                if waiting { limit.pause() } else { limit.resume() }
+                workflow.limited(limit)
+                workflow.status(waiting ? SpeechModel.notice : "Captioning…")
+            }) { try await wait(4) }
+            try await wait(0.3)
+            return "Added"
+        }
+        let runs = CaptionWorkflow.runs
+        press()
+        // Without the wait the limit would come after two and a half seconds.
+        try await wait(3)
+        press()
+        expect(Notice.said == [SpeechModel.notice, SpeechModel.notice] && !Notice.passing && CaptionWorkflow.runs == runs + 1, "a second press says the same and does not start over: \(Notice.said), \(CaptionWorkflow.runs - runs) runs")
+        expect(SpeechModel.notice.contains("Apple's speech model") && SpeechModel.notice.contains("once") && SpeechModel.notice.contains("minutes"), "it says what is fetched, that it is once, and that it takes minutes")
+        try await wait(2.5)
+        expect(Notice.said.dropFirst(2) == ["Captioning…", "Added"], "and the caption is made when the model is there: \(Notice.said)")
 
         print(failures == 0 ? "All caption service checks passed." : "\(failures) caption service checks failed.")
         exit(failures == 0 ? 0 : 1)

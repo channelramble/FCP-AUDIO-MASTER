@@ -62,6 +62,18 @@ struct CaptionWorkflow {
         limited(limit)
 
         let media = try clip.media(editor: fcp.process.processIdentifier)
+        // The first caption in a language may have to wait for Apple's speech model. That is said, and has no limit.
+        do {
+            try await Transcriber.locale(for: language) { waiting in
+                if waiting { limit.pause() } else { limit.resume() }
+                limited(limit)
+                CaptionLog.note(waiting ? "waiting for Apple's speech model" : "no longer waiting for it")
+                status(waiting ? SpeechModel.notice : "Captioning “\(item.name)”…")
+            }
+        } catch {
+            if !SpeechModel.fault.isEmpty { CaptionLog.note("speech model: \(SpeechModel.fault)") }
+            throw error
+        }
         var words = try await Transcriber.clipWords(in: media, from: clip.mediaStart, to: clip.mediaStart + clip.duration, language: language)
         // Whisper hears the clip too, when it is on this Mac, and the better of the two hearings is used (`SecondOpinion`).
         var mode = ""
