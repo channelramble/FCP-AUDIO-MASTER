@@ -21,6 +21,9 @@ struct BalanceLevels: Equatable {
         if limit < -24 { return "The limiter cannot be lower than -24 dB." }
         if speech < -40 { return "The speech level cannot be lower than -40 dB." }
         if speech > limit { return "The speech level cannot be above the limiter." }
+        // Further under it a voice cannot be brought (`LoudnessPlanner.target` stops there). Until 3.4.2 such a pair was
+        // taken, and speech asked for at -12 under a limiter of -1 ended at -9 or higher. The hundredth is for rounding.
+        if limit - speech > 8.01 { return "The speech level cannot be more than 8 dB under the limiter." }
         return nil
     }
 }

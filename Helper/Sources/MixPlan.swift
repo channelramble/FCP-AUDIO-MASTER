@@ -99,16 +99,26 @@ struct MixDecision {
     var levelAfter: Double? { rides.isEmpty ? levels.map { $0.loud + volumeAfter + Double(gain) + (clip.gain ?? 0) } : nil }
 }
 
+extension MixClip {
+    /// A clip at this volume or lower counts as muted, in every place that asks: nothing in it can be heard. Until 3.4.2
+    /// only -90 and lower did, and a cough pulled down to -77 came back as loud as the speech around it.
+    static let mutedVolume = -50.0
+    var muted: Bool { volume <= Self.mutedVolume }
+}
+
 enum MixPlanner {
     /// Sound files shorter than this are treated as effects, not music.
     static let shortestMusic = 8.0
+    /// Music is never set lower than this. At `MixClip.mutedVolume` the next run would take it for muted and leave it there,
+    /// also when the speech has come up since. With speech at the usual levels music ends far above this, around -25.
+    static let lowestMusic = -49.0
     /// Changes smaller than this are not worth making.
     static let smallest = 1.5
 
     static func decide(_ clip: MixClip, levels: ClipLevels?, seconds: Double, targets: MixTargets) -> MixDecision {
         var decision = MixDecision(clip: clip, kind: .skipped, levels: levels)
         guard clip.hasAudio, let levels else { decision.kind = .silent; return decision }
-        if clip.volume <= -90 { decision.kind = .muted; return decision }
+        if clip.muted { decision.kind = .muted; return decision }
         if clip.keyframed {
             // Keyframes the balancer made itself are replaced by `ride`. Anyone else's are left alone.
             decision.note = clip.ridden ? "" : "has volume keyframes, left as it is"
@@ -116,6 +126,8 @@ enum MixPlanner {
             return decision
         }
         if clip.retimed { decision.note = "has a speed change, left as it is"; return decision }
+        // Neither command may guess here: taken for music a voice-over is turned far down, taken for a voice a song gets Loudness.
+        if let why = clip.unheard { decision.note = "could be someone talking, but could not be listened to, left as it is (\(why))"; return decision }
         if clip.loudness && targets.keepLoudness { decision.note = "has Loudness on, left as it is"; return decision }
 
         let existing = clip.gain ?? 0
@@ -125,10 +137,14 @@ enum MixPlanner {
         if (clip.audioOnly && !clip.narration) || clip.role == "music" {
             guard seconds >= shortestMusic || clip.role == "music" || clip.partOfMusic else { decision.kind = .effect; return decision }
             decision.kind = .music
+            // Loudness on the music plays on top of its volume, so it counts here as it does for the speech. Until 3.4.2 it
+            // was left out, and a song with Loudness on ended up to 19 dB too loud.
+            let played = clip.loudness ? LoudnessPlanner.level(of: clip, levels, after: clip.volume + existing) : level
             // The same overall level does not sound equally loud under talking: a track busy in the voice range gets in the way more.
             let lean = levels.presence.map { max(-3, min(1.5, targets.musicPresence - $0)) } ?? 0
-            wanted = targets.music + lean - level
+            wanted = targets.music + lean - played
             if abs(lean) >= 1 { decision.note = lean < 0 ? "busy in the voice range, set \(Int((-lean).rounded())) dB lower" : "little in the voice range, set \(Int(lean.rounded())) dB higher" }
+            if played - level >= 1 { decision.note += (decision.note.isEmpty ? "" : ", ") + "its Loudness adds \(Int((played - level).rounded())) dB" }
         } else if levels.soundsLikeSpeech || clip.narration {
             decision.kind = .speech
             if clip.narration { decision.note = "narration" }
@@ -148,7 +164,7 @@ enum MixPlanner {
             wanted = min(0, targets.ambience - level)
         }
 
-        let reachable = min(12, max(-96, clip.volume + wanted))
+        let reachable = min(12, max(decision.kind == .music ? lowestMusic : -96, clip.volume + wanted))
         // A change too small to hear is not made. One that Final Cut's +12 dB limit cuts short still is:
         // the clip needs it, and only a clip at the limit can go on to get a Gain effect.
         var change = abs(wanted) < smallest ? 0 : Int((reachable - clip.volume).rounded())
@@ -183,9 +199,16 @@ enum MixPlanner {
             guard let longest = indices.max(by: { decisions[$0].clip.frames < decisions[$1].clip.frames }) else { continue }
             // What counts is volume and Gain effect together: a piece with a Gain effect of its own needs less volume.
             let total = decisions[longest].volumeAfter + (decisions[longest].clip.gain ?? 0)
+            // So does a piece with more Loudness than the longest one. What each one's Loudness adds is taken at the same
+            // level, the longest piece's, because at a cut the track is equally loud on both sides.
+            func lift(_ clip: MixClip) -> Double {
+                guard clip.loudness, let measured = decisions[longest].levels else { return 0 }
+                return LoudnessPlanner.level(of: clip, measured, after: 0) - measured.loud
+            }
+            let own = lift(decisions[longest].clip)
             for index in indices where index != longest {
                 let piece = decisions[index].clip
-                let reachable = min(12, max(-96, total - (piece.gain ?? 0)))
+                let reachable = min(12, max(lowestMusic, total - (piece.gain ?? 0) + (own - lift(piece))))
                 let change = Int((reachable - piece.volume).rounded())
                 if change != decisions[index].change || decisions[index].note != decisions[longest].note {
                     decisions[index].change = change
@@ -204,7 +227,7 @@ enum MixPlanner {
     /// effect on the whole clip, and every stretch's volume comes down by that much, so only the quiet ones gain.
     static func ride(_ decision: MixDecision, stretches: [Stretch], levels: [ClipLevels?], targets: MixTargets, extra: [Int: Int] = [:]) -> MixDecision? {
         let clip = decision.clip
-        guard decision.kind == .speech, !clip.retimed, clip.volume > -90, !clip.keyframed || clip.ridden, stretches.count == levels.count, stretches.count > 1 else { return nil }
+        guard decision.kind == .speech, !clip.retimed, !clip.muted, !clip.keyframed || clip.ridden, stretches.count == levels.count, stretches.count > 1 else { return nil }
         var volumes = [Double](), current = [Double]()
         var decisions = [MixDecision?]()
         let lift = extra.values.max() ?? 0

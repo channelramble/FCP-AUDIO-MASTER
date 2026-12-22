@@ -105,7 +105,7 @@ enum LoudnessPlanner {
     /// Whether a clip is dialogue that Loudness should level. Music, sound effects, muted and silent clips are not,
     /// and neither is steady sound with no speech in it.
     static func isDialogue(_ clip: MixClip, levels: ClipLevels?, seconds: Double) -> Bool {
-        guard clip.hasAudio, clip.volume > -90, clip.role != "music", !(clip.audioOnly && !clip.narration), let levels else { return false }
+        guard clip.hasAudio, !clip.muted, clip.role != "music", !(clip.audioOnly && !clip.narration), let levels else { return false }
         guard levels.loud >= -50 else { return false }
         if clip.narration { return true }
         // A short clip has no pause to show a floor. Longer sound that never rises clear of its floor is not speech.
@@ -116,11 +116,13 @@ enum LoudnessPlanner {
     /// The settings for every clip of dialogue, by clip identifier.
     static func settings(for clips: [MixClip], levels: [String: ClipLevels], frameSeconds: Double, wanted: BalanceLevels) -> [String: LoudnessSetting] {
         let target = self.target(wanted)
+        // The recordings with dialogue at normal speed. A clip with a speed change goes by those clips, and only by those.
+        let spoken = Set(clips.filter { !$0.retimed && isDialogue($0, levels: levels[$0.id], seconds: Double($0.frames) * frameSeconds) }.compactMap(\.mediaKey))
         // A recording's own background: the middle floor of the clips cut from it. A clip with no pause in it has no
         // floor of its own, only the quietest part of its speech.
         var floors = [String: [Double]]()
         for clip in clips {
-            guard let key = clip.mediaKey, let measured = levels[clip.id], measured.loud > -50, !clip.retimed else { continue }
+            guard let key = clip.mediaKey, let measured = levels[clip.id], measured.loud > -50, !clip.retimed || !spoken.contains(key) else { continue }
             floors[key, default: []].append(measured.floor)
         }
         func middle(_ values: [Double]) -> Double? {
@@ -133,8 +135,11 @@ enum LoudnessPlanner {
         for clip in clips {
             let seconds = Double(clip.frames) * frameSeconds
             // A clip with a speed change starts somewhere else in its media than the timeline says, so what was measured
-            // is not what it plays. It gets the Amount of its neighbours from the same recording, below.
-            if clip.retimed, clip.hasAudio, clip.volume > -90, clip.role != "music", !clip.audioOnly { late.append(clip); continue }
+            // is not what it plays. It gets the Amount of its neighbours from the same recording, below. With none at
+            // normal speed it is planned like any other clip: what was measured is still a stretch of its own recording.
+            // Until 3.4.2 it then got the middle Amount of the whole timeline and the volume of any clip that came to
+            // hand, also when it held no speech, and a talk that was sped up throughout was not balanced at all.
+            if clip.retimed, clip.hasAudio, !clip.muted, clip.role != "music", !clip.audioOnly, let key = clip.mediaKey, spoken.contains(key) { late.append(clip); continue }
             guard let measured = levels[clip.id], isDialogue(clip, levels: measured, seconds: seconds) else { continue }
             // The quietest real stretch of speech, a second or longer.
             var lowest = measured.loud
@@ -159,13 +164,12 @@ enum LoudnessPlanner {
             let expected = LoudnessCurve.level(perChannel + crest, amount: Double(amount)) + played - 0.3
             result[clip.id] = LoudnessSetting(amount: amount, volume: volume, wanted: asked, expectedPeak: expected)
         }
-        let everything = result.values.map { Double($0.amount) }
         for clip in late {
-            let siblings = clips.filter { $0.mediaKey != nil && $0.mediaKey == clip.mediaKey }.compactMap { result[$0.id] }
-            guard let amount = middle(siblings.map { Double($0.amount) }) ?? middle(everything) else { continue }
-            let model = siblings.first ?? result.values.first
-            let volume = model?.volume ?? self.volume(oneChannel: levels[clip.id]?.oneChannel ?? false, limit: wanted.limit)
-            result[clip.id] = LoudnessSetting(amount: Int(amount.rounded()), volume: volume, wanted: Int(amount.rounded()), expectedPeak: model?.expectedPeak ?? wanted.speech)
+            let siblings = clips.filter { $0.mediaKey == clip.mediaKey && !$0.retimed }.compactMap { result[$0.id] }
+            guard let model = siblings.first, let amount = middle(siblings.map { Double($0.amount) }) else { continue }
+            // Slowed down, a clip can seem to lie past the end of its file. Then nothing was measured, and the channels are its neighbours'.
+            let volume = levels[clip.id].map { self.volume(oneChannel: $0.oneChannel, limit: wanted.limit) } ?? model.volume
+            result[clip.id] = LoudnessSetting(amount: Int(amount.rounded()), volume: volume, wanted: Int(amount.rounded()), expectedPeak: model.expectedPeak)
         }
         return result
     }
@@ -197,7 +201,8 @@ enum LoudnessPlanner {
                 // Not dialogue. Only sound that is too loud and has no Loudness on it is still turned down.
                 if !(old.kind == .ambience && !clip.loudness && old.change < 0) { decision.change = 0 }
                 // What the old plan took for speech and this one does not is sound too faint or too steady to level.
-                if old.kind == .speech { decision.kind = .ambience; decision.note = "" }
+                // The old plan passes over a clip with a speed change. Measured and found to be no dialogue, it is the same.
+                if old.kind == .speech || (old.kind == .skipped && clip.retimed && !clip.keyframed && !clip.audioOnly && clip.role != "music") { decision.kind = .ambience; decision.note = "" }
                 return decision
             }
             decision.kind = .speech
@@ -220,25 +225,33 @@ enum LoudnessPlanner {
         }
     }
 
+    /// How loud a clip's louder moments play with whatever Loudness it has now. `after` is what its volume and Gain effect
+    /// add, in decibels. Worked out on voices, and used for music too, so that both are weighed on the same scales.
+    static func level(of clip: MixClip, _ measured: ClipLevels, after: Double) -> Double {
+        var level = measured.loud + after
+        if clip.loudness, let amount = clip.loudnessAmount, let uniformity = clip.loudnessUniformity {
+            let perChannel = measured.oneChannel ? measured.loud + 3.01 : measured.loud - 3.01
+            let peak = LoudnessCurve.level(perChannel + crest, amount: amount) + (measured.oneChannel ? 0 : 6.02) - 0.3
+            // Louder moments sat 6.4 dB under the peaks on the clips balanced by hand.
+            let full = peak - 6.4 + after
+            // Under a Uniformity of 50 Loudness does less, and at 0 nothing. Taken as a straight line between.
+            level += (full - level) * min(1, uniformity / 50)
+        }
+        return level
+    }
+
     /// How loud the dialogue of a timeline plays, with whatever Loudness and volume each clip has now: the level of the
     /// louder moments, the measure the music level is set against. Nil when the timeline has no dialogue.
     static func speechLevel(_ clips: [MixClip], levels: [String: ClipLevels], frameSeconds: Double) -> Double? {
-        var found = [(level: Double, seconds: Double)]()
+        var found = [(level: Double, seconds: Double)](), sped = [(level: Double, seconds: Double)]()
         for clip in clips {
             let seconds = Double(clip.frames) * frameSeconds
-            guard !clip.retimed, let measured = levels[clip.id], isDialogue(clip, levels: measured, seconds: seconds), measured.soundsLikeSpeech || clip.narration else { continue }
-            let after = clip.volume(at: seconds / 2) + (clip.gain ?? 0)
-            var level = measured.loud + after
-            if clip.loudness, let amount = clip.loudnessAmount, let uniformity = clip.loudnessUniformity {
-                let perChannel = measured.oneChannel ? measured.loud + 3.01 : measured.loud - 3.01
-                let peak = LoudnessCurve.level(perChannel + crest, amount: amount) + (measured.oneChannel ? 0 : 6.02) - 0.3
-                // Louder moments sat 6.4 dB under the peaks on the clips balanced by hand.
-                let full = peak - 6.4 + after
-                // Under a Uniformity of 50 Loudness does less, and at 0 nothing. Taken as a straight line between.
-                level += (full - level) * min(1, uniformity / 50)
-            }
-            found.append((level, seconds))
+            guard let measured = levels[clip.id], isDialogue(clip, levels: measured, seconds: seconds), measured.soundsLikeSpeech || clip.narration else { continue }
+            let level = self.level(of: clip, measured, after: clip.volume(at: seconds / 2) + (clip.gain ?? 0))
+            if clip.retimed { sped.append((level, seconds)) } else { found.append((level, seconds)) }
         }
+        // What was measured of a clip with a speed change may not be the part it plays, so those only count when there are no others.
+        if found.isEmpty { found = sped }
         guard !found.isEmpty else { return nil }
         // The middle clip by running time, so a few odd clips do not move it.
         let sorted = found.sorted { $0.level < $1.level }
