@@ -1876,6 +1876,150 @@ import AppKit
         }
     }
 
+    /// A run is stopped, and the editor goes on by hand: some clips change places or go, others get just what the command had
+    /// been giving. Whatever is set by hand on a clip no command ever changed stays.
+    @MainActor static func goneOnByHand() async {
+        func row(_ change: (inout MixClip) -> Void = { _ in }) -> [MixClip] {
+            ["A", "B", "C", "D", "E", "F"].enumerated().map { place, id in clip(id, "near.wav", Double(place) * 3, [150, 140, 170, 130, 160, 120][place]) { change(&$0) } }
+        }
+        func move(_ id: String, to index: Int) { StandIn.clips.insert(StandIn.clips.remove(at: StandIn.index(id)!), at: index); StandIn.layOut() }
+        func isolate(_ ids: [String], _ amount: Double = 45) { for id in ids { StandIn.edit(id) { ($0.voiceIsolation, $0.isolationAmount) = (true, amount) } } }
+        func trim() { StandIn.edit("A") { $0.frames -= 10 } }
+        func off(_ id: String) { StandIn.edit(id) { $0.voiceIsolation = false } }
+        // Stopped with C in hand, before (false) or after (true) it had got it.
+        let days: [(String, Bool, () -> Void, [String])] = [
+            ("the first clip trimmed, D moved before C and set by hand", false, { trim(); move("D", to: 2); isolate(["D"]) }, ["D"]),
+            ("C moved behind D and switched off, the rest by hand", true, { move("C", to: 3); off("C"); isolate(["D", "E", "F"]) }, ["D", "E", "F"]),
+            ("the same, the first clip trimmed", true, { trim(); move("C", to: 3); off("C"); isolate(["D", "E", "F"]) }, ["D", "E", "F"]),
+            ("B deleted, C moved behind D, the rest by hand", true, { StandIn.delete("B"); move("C", to: 2); isolate(["D", "E", "F"]) }, ["D", "E", "F"]),
+            ("the same, the first clip trimmed", true, { trim(); StandIn.delete("B"); move("C", to: 2); isolate(["D", "E", "F"]) }, ["D", "E", "F"]),
+            ("C deleted, the rest by hand", true, { StandIn.delete("C"); isolate(["D", "E", "F"]) }, ["D", "E", "F"]),
+            ("the same, the first clip trimmed", true, { trim(); StandIn.delete("C"); isolate(["D", "E", "F"]) }, ["D", "E", "F"]),
+            ("the first clip trimmed, B to 30, C moved behind D, the rest by hand", true, { trim(); isolate(["B"], 30); move("C", to: 3); isolate(["D", "E", "F"]) }, ["D", "E", "F"]),
+            ("the first clip trimmed, C moved to the end and switched off, the rest by hand", true, { trim(); move("C", to: 5); off("C"); isolate(["D", "E", "F"]) }, ["D", "E", "F"]),
+            ("the first clip trimmed, C moved to the end, the rest by hand", false, { trim(); move("C", to: 5); isolate(["D", "E", "F"]) }, ["D", "E", "F"]),
+            ("the first clip trimmed, the rest by hand", false, { trim(); isolate(["D", "E", "F"]) }, ["D", "E", "F"]),
+            ("the first clip trimmed, F moved to the front, the rest by hand", false, { trim(); move("F", to: 0); isolate(["D", "E", "F"]) }, ["D", "E", "F"]),
+            ("the first clip trimmed, D moved to the front, the rest by hand", false, { trim(); move("D", to: 0); isolate(["D", "E", "F"]) }, ["D", "E", "F"]),
+            ("a clip put in at the front, C moved to the end, D by hand", false, { StandIn.clips.insert(clip("N", "far.wav", 3, 80), at: 0); StandIn.layOut(); move("C", to: 6); isolate(["D"]) }, ["D"]),
+            // It began where it was sent, so it got it, and the editor took it off.
+            ("the first clip switched off, C moved behind D, D by hand", true, { off("A"); move("C", to: 3); isolate(["D"]) }, ["D"]),
+        ]
+        for (what, late, edit, mine) in days {
+            for next in ["undo", "echo 70 and Undo", "a balance and Undo"] {
+                fresh(row())
+                StandIn.stop = (2, late)
+                await echo(45)
+                StandIn.stop = nil
+                edit()
+                if next.hasPrefix("echo") { await echo(70) } else if next.hasPrefix("a balance") { await balance() }
+                await undo()
+                expect(mine.allSatisfy { StandIn[$0].map { $0.voiceIsolation && $0.isolationAmount == 45 } == true }, "stopped with C in hand, \(what), \(next): \(StandIn.clips.map(describe))")
+            }
+        }
+        // The same with volumes: stopped in the middle of the sweep, with the first two in hand.
+        for part in 1...3 {
+            for lengths in [[150, 150, 150, 170], [150, 120, 150, 170], [150, 120, 130, 170]] {
+                fresh([clip("W", "near.wav", 0, lengths[0]) { $0.volume = 9 }, clip("X", "near.wav", 5, lengths[1]) { $0.volume = 9 }, clip("Y", "near.wav", 10, lengths[2]) { $0.volume = 5 }, clip("Z", "near.wav", 15, lengths[3]) { $0.volume = 5 }])
+                var start = originals()
+                (StandIn.grouped, StandIn.stop, StandIn.part) = (true, (0, true), part)
+                await balance()
+                (StandIn.grouped, StandIn.stop, StandIn.part) = (false, nil, nil)
+                StandIn.delete("W")
+                StandIn.edit("Y") { $0.volume = 3 }
+                start["Y"] = StandIn["Y"]
+                await undo()
+                expectBack(start, "stopped after \(part) dB, the first clip deleted, the third turned down by 2 dB by hand, lengths \(lengths)")
+            }
+            // Another take in the place of one that was in hand, with a volume of its own.
+            for (gone, volume) in [("B", -4.0), ("C", -4), ("B", 0), ("C", -2)] {
+                fresh([clip("A", "near.wav", 0, 150) { $0.volume = 5 }, clip("B", "near.wav", 4, 121) { $0.volume = 5 }, clip("C", "near.wav", 8, 133) { $0.volume = 5 }, clip("D", "near.wav", 12, 170) { $0.volume = 5 }])
+                var start = originals()
+                (StandIn.grouped, StandIn.stop, StandIn.part) = (true, (0, true), part)
+                await balance()
+                (StandIn.grouped, StandIn.stop, StandIn.part) = (false, nil, nil)
+                let at = StandIn.index(gone)!
+                StandIn.delete(gone)
+                StandIn.clips.insert(clip("N", "near.wav", 18, 110) { $0.volume = volume }, at: at)
+                StandIn.layOut()
+                start["N"] = StandIn["N"]
+                await undo()
+                expectBack(start, "stopped after \(part) dB, another take at \(volume) dB in the place of \(gone)")
+            }
+        }
+        // The clip that was in hand is cut out and pasted somewhere else, with the decibels it had got by then.
+        // Back in its old place, a part of a change cannot be told from the volume of another take put there: the editor's.
+        for (id, place) in [("B", 0), ("B", 1), ("B", 3), ("C", 0), ("C", 2), ("C", 3), ("A", 0), ("A", 2), ("A", 3)] {
+            for part in [1, 3, 5, 7] {
+                for grouped in [false, true] {
+                    for next in ["undo", "a balance and Undo"] {
+                        fresh([clip("A", "near.wav", 1, 167) { $0.volume = -6 }, clip("B", "near.wav", 4, 176) { $0.volume = -6 }, clip("C", "near.wav", 8, 136) { $0.volume = -6 }, clip("D", "near.wav", 12, 133)])
+                        var was = originals(["X": id])
+                        (StandIn.grouped, StandIn.stop, StandIn.part) = (grouped, (grouped ? 1 : ["A", "B", "C"].firstIndex(of: id)!, true), part)
+                        await balance()
+                        let log = StandIn.log
+                        (StandIn.grouped, StandIn.stop, StandIn.part) = (false, nil, nil)
+                        expect(StandIn[id]?.volume == Double(part - 6), "stopped \(part) dB on the way with \(id): \(StandIn.clips.map(describe))")
+                        var pasted = StandIn[id]!
+                        pasted.id = "X"
+                        StandIn.delete(id)
+                        StandIn.clips.insert(pasted, at: place)
+                        StandIn.layOut()
+                        if part < 7, ["A", "B", "C"].firstIndex(of: id) == place { was["X"] = pasted }
+                        if next != "undo" { await balance() }
+                        await undo()
+                        expectBack(was, "\(log), \(id) cut out with \(part) of 7 dB and pasted at \(place), \(next)")
+                    }
+                }
+            }
+        }
+        // A copy at the front, and the first clip put in again from the browser, with nothing on it.
+        fresh([clip("A", "near.wav", 0, 120) { $0.volume = 3 }, clip("B", "near.wav", 3, 120) { $0.volume = 3 }, clip("C", "far.wav", 6, 120) { $0.volume = -4 }])
+        var start = originals(["A1": "A"])
+        (StandIn.grouped, StandIn.stop, StandIn.part) = (true, (0, true), 2)
+        await balance()
+        (StandIn.grouped, StandIn.stop, StandIn.part) = (false, nil, nil)
+        var other = StandIn["A"]!
+        other.id = "A1"
+        StandIn.clips.insert(other, at: 0)
+        (other.id, other.volume) = ("A2", 0)
+        StandIn.clips[StandIn.index("A")!] = other
+        StandIn.layOut()
+        start["A2"] = StandIn["A2"]
+        await undo()
+        expectBack(start, "a copy at the front, and the take put in again from the browser")
+        // Loudness of the editor's own, on a clip a balance had changed only in its volume. It is gone while the music is
+        // balanced, and comes back as it was.
+        fresh([clip("A", "near.wav", 0, 150) { ($0.volume, $0.loudness, $0.loudnessAmount, $0.loudnessUniformity) = (5, true, 36, 100) }, clip("B", "near.wav", 3, 140) { ($0.volume, $0.loudness, $0.loudnessAmount, $0.loudnessUniformity) = (5, true, 36, 100) },
+               clip("C", "near.wav", 6, 170) { $0.volume = 5 }, music("M", at: 100, 330)])
+        start = originals(["B1": "B"])
+        await balance()
+        StandIn.edit("B") { $0.loudnessAmount = 28 }
+        await balance(.music)
+        var back = StandIn["B"]!
+        back.id = "B1"
+        StandIn.delete("B")
+        await balance(.music)
+        StandIn.clips.insert(back, at: 1)
+        StandIn.layOut()
+        await undo()
+        start["B1"]!.loudnessAmount = 28
+        expectBack(start, "Loudness by hand on a clip that was gone while the music was balanced")
+        // Voice Isolation of the editor's own on a clip that plays more than the one an echo run of an older version changed.
+        for older in [false, true] {
+            fresh([clip("A", "far.wav", 13.5, 166) { ($0.voiceIsolation, $0.isolationAmount) = (true, 45) }, clip("B", "near.wav", 2, 132), clip("E", "far.wav", 8.5, 263)])
+            await echo(45)
+            if older {
+                var old = record!
+                old.seen = nil
+                for index in old.entries.indices { (old.entries[index].isolationEarlier, old.entries[index].keyed) = (nil, nil) }
+                old.save()
+            }
+            await undo()
+            expect(StandIn["A"]?.voiceIsolation == true && StandIn["E"]?.voiceIsolation == false, "Voice Isolation by hand on a clip that overlaps a changed one\(older ? ", record of an older version" : ""): \(StandIn.clips.map(describe))")
+        }
+    }
+
     /// Editing after a balance the way it is done all day: pauses cut out, pieces used elsewhere and drawn out.
     @MainActor static func editingDays() async {
         // The pieces behind deleted pauses no longer stand where they were cut. Loudness is changed by hand on some of them.
@@ -2487,6 +2631,7 @@ import AppKit
         await astrayUneven()
         await astrayInGroups()
         await afterStop()
+        await goneOnByHand()
         await editingDays()
         await echoMessages()
         await echoUnheard()

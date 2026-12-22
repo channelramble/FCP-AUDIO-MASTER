@@ -224,7 +224,7 @@ struct MixErrand: Codable {
     /// After a run was `stopped` the place decides: what it had sent is held against the timeline when the next command is
     /// chosen, and that can be days later. A clip the editor has since set to just what the others had got is theirs. A part of
     /// something counts only for what was in hand at the stop, only in its place, and only while the right clip is still there
-    /// without it.
+    /// without it. When in doubt a clip is left alone: to take back what was set by hand is the worse mistake.
     static func strays(_ clips: [MixClip], seen: [MixStanding], errands: [MixErrand], stopped: Bool, frameSeconds: Double) -> [(clip: MixClip, was: MixStanding)] {
         guard !errands.isEmpty else { return [] }
         let now = Dictionary(clips.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first }), before = Dictionary(seen.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
@@ -239,6 +239,8 @@ struct MixErrand: Codable {
         var heirs = [String: String]()
         for errand in errands {
             guard let was = before[errand.id], was.connected == false, let start = was.start, let long = was.long else { continue }
+            // Every stop finds one clip in hand. When that one shows nothing of it, nothing had been done yet, on any clip.
+            if stopped, errand.halfway == true, let clip = now[errand.id], errand.sign(on: clip, since: was) == .none { continue }
             let ahead = ending[frame(start)], behind = beginning[frame(start + long)]
             func passed(_ other: String?, _ order: (Int, Int) -> Bool) -> Bool { other.flatMap { now[$0] }.map { other in now[errand.id].map { order($0.start, other.start) } ?? false } ?? false }
             if passed(ahead, <) { heirs[errand.id] = ahead } else if now[errand.id] == nil || passed(behind, >) { heirs[errand.id] = behind }
@@ -247,14 +249,35 @@ struct MixErrand: Codable {
             let start = clip.start - clip.startPad
             return abs(start - errand.start) <= 1 || abs(start + clip.frames - errand.end) <= 1 || heirs[errand.id] == clip.id
         }
+        // After a stop, a setting on a clip nothing was sent to is the editor's. When it is just what an errand did, they went on
+        // with it by hand, and then the clip that shows it in the place of another is as likely to be one of theirs.
+        let own = Dictionary(grouping: errands, by: \.id)
+        let hands = !stopped ? [] : clips.flatMap { clip -> [(clip: MixClip, was: MixStanding, setting: Setting)] in
+            guard let was = before[clip.id] else { return [] }
+            return changed(clip, since: was).filter { setting in
+                !(own[clip.id] ?? []).contains { $0.setting == setting } && !others(clip).contains { $0.setting == setting && stands(clip, for: $0) && $0.sign(on: clip, since: was) == .all }
+            }.map { (clip, was, $0) }
+        }
+        var known = [[Double?]: Bool]()
+        func byHand(_ errand: MixErrand) -> Bool {
+            guard !hands.isEmpty else { return false }
+            let kind = [errand.steps.map(Double.init), errand.volume, errand.loudness, errand.uniformity, errand.isolation, errand.gain]
+            if let known = known[kind] { return known }
+            let found = hands.contains { $0.setting == errand.setting && errand.sign(on: $0.clip, since: $0.was) == .all }
+            known[kind] = found
+            return found
+        }
         func half(_ errand: MixErrand, on clip: MixClip, since was: MixStanding) -> Bool {
             errand.halfway == true && now[errand.id] != nil && stands(clip, for: errand) && errand.sign(on: clip, since: was) == .part
         }
         let astray = Dictionary(grouping: errands.compactMap { errand -> (errand: MixErrand, certain: Bool)? in
             guard let clip = now[errand.id], let was = before[errand.id] else { return (errand, false) }
+            // The driver goes by the place. A clip that still begins there got it, and what it does not show the editor took off.
+            if stopped, abs(clip.start - clip.startPad - errand.start) <= 1 { return nil }
             let others = others(clip), sign = errand.sign(on: clip, since: was)
-            // What it shows can also be what was meant for a third clip, or a part of that.
-            func another(_ sign: Sign) -> Bool { others.contains { ($0.halfway == true || sign == .all) && $0.sign(on: clip, since: was) == sign && stands(clip, for: $0) } }
+            // What it shows can also be what was meant for a third clip, or a part of that. After a stop, one that has gone since
+            // says nothing about a part: this one closed up when it was deleted.
+            func another(_ sign: Sign) -> Bool { others.contains { ($0.halfway == true || sign == .all) && (!stopped || sign == .all || now[$0.id] != nil) && $0.sign(on: clip, since: was) == sign && stands(clip, for: $0) } }
             switch sign {
             case .all: return another(.part) || (errand.halfway == true && another(.all)) ? (errand, false) : nil
             case .part where errand.halfway == true: return another(.all) || another(.part) ? (errand, false) : nil
@@ -270,13 +293,13 @@ struct MixErrand: Codable {
                 func shows(_ errand: MixErrand) -> Bool { errand.sign(on: clip, since: was) == .all }
                 if missing.contains(where: { half($0.errand, on: clip, since: was) }) { return (clip, was) }
                 guard missing.contains(where: { shows($0.errand) }) else { return nil }
-                return others.contains { stands(clip, for: $0) && shows($0) } || (!stopped && missing.contains { $0.certain && shows($0.errand) }) ? (clip, was) : nil
+                return others.contains { stands(clip, for: $0) && shows($0) && !byHand($0) } || (!stopped && missing.contains { $0.certain && shows($0.errand) }) ? (clip, was) : nil
             }
             // Of a clip that came in since then nobody saw what it had. It stands where the driver was sent, and what it has now
             // is what it had and what it got. Put in after a stop, in the place of one that has gone, it is the editor's.
-            let likely = stopped ? missing.filter { now[$0.errand.id] != nil } : missing
-            guard others.contains(where: { stands(clip, for: $0) }), var was = MixStanding(clip, frameSeconds: frameSeconds) else { return nil }
-            func got(_ errand: MixErrand, on base: MixStanding) -> Bool { errand.sign(on: clip, since: base) == .all || half(errand, on: clip, since: base) }
+            let likely = stopped ? missing.filter { now[$0.errand.id] != nil && ($0.errand.halfway != true || stands(clip, for: $0.errand)) } : missing
+            guard !clip.bare, others.contains(where: { stands(clip, for: $0) }), var was = MixStanding(clip, frameSeconds: frameSeconds) else { return nil }
+            func got(_ errand: MixErrand, on base: MixStanding) -> Bool { (errand.sign(on: clip, since: base) == .all && !byHand(errand)) || half(errand, on: clip, since: base) }
             // Cut out and pasted, copied or cut from a clip that was there, it had what that one had, at the last reading or since.
             let near = 1.5 * frameSeconds * max(1, was.pace)
             // One that has gone may have had what was meant for it. Then that did not go to this one as well. By two clocks
@@ -465,6 +488,9 @@ extension MixUndoEntry {
 }
 
 extension MixClip {
+    /// Nothing is set on it, as when it comes from the browser.
+    var bare: Bool { !keyframed && abs(volume) < 0.05 && gain == nil && !loudness && loudnessAmount == nil && !voiceIsolation && isolationAmount == nil }
+
     /// The clip with the settings it had at another moment.
     func like(_ was: MixStanding) -> MixClip {
         guard let state = was.state else { return self }
@@ -701,10 +727,16 @@ struct MixUndoRecord: Codable {
             }
             // A clip as it comes from the browser, with nothing on it. No run left it halfway, and it is a piece of a clip that
             // was changed only if a run left that one just so.
-            let untouched = !clip.keyframed && abs(clip.volume) < 0.05 && clip.gain == nil && !clip.loudness && clip.loudnessAmount == nil && !clip.voiceIsolation && clip.isolationAmount == nil
+            let untouched = clip.bare
             // After a run that was stopped halfway with the other clip, a piece has what that one has now. Only when that one has
-            // gone can it have anything on the way.
-            func partway(_ origin: Origin) -> Bool { origin.entry?.halfway == true && (underway || !origin.stands) && origin.piece && origin.foreign < new.seconds && !untouched }
+            // gone can it have anything on the way. So can the whole of it, cut out and pasted somewhere else. A song put in again
+            // from the browser is the same from end to end too, but that begins where its file does, and a take that stands
+            // just where the other one stood was put there by the editor, with a volume of their own.
+            func partway(_ origin: Origin) -> Bool {
+                let moved = origin.place.start.flatMap { start in new.start.map { abs($0 - start) > 1.5 * frameSeconds } } ?? false
+                let pasted = !origin.stands && origin.ends == 2 && moved && new.from > 0.1
+                return origin.entry?.halfway == true && (underway || !origin.stands) && (origin.piece || pasted) && origin.foreign < new.seconds && !untouched
+            }
             var again = false
             func compared(_ origin: Origin) -> Origin? {
                 var origin = origin
@@ -761,6 +793,9 @@ struct MixUndoRecord: Codable {
             // What the echo command set.
             func isolated(_ origin: Origin) -> Bool {
                 guard clip.voiceIsolation, let amount = clip.isolationAmount else { return false }
+                // A record from before 3.4.2 does not say which clips had Voice Isolation from the editor. There only a clip that
+                // plays nothing else than the one that was changed goes with it.
+                guard seen != nil || origin.step == .cut || origin.foreign == 0 else { return false }
                 let set = origin.entry?.isolated == true ? [origin.entry?.isolationSet, origin.entry?.isolationEarlier] + (ticked[origin.place.id] ?? []) : [origin.place.isolation]
                 return set.contains { $0.map { abs($0 - amount) <= 1 } ?? false }
             }
@@ -820,9 +855,10 @@ struct MixUndoRecord: Codable {
         let standing = Dictionary(clips.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         for index in entries.indices where entries[index].echoOnly != true {
             if let clip = standing[entries[index].id] { entries[index].mark(clip, frameSeconds: frameSeconds, [MixState(clip)]) }
-            else if balanced, let goal = entries[index].balanced?.last {
+            else if balanced, let states = entries[index].balanced, let goal = states.last {
                 (entries[index].balanced, entries[index].halfway) = ([goal], nil)
-                if goal.loudness, !entries[index].loudness || abs((goal.amount ?? -9) - (entries[index].amount ?? -9)) > 1 { entries[index].dialled = true }
+                // Only when it was to get Loudness from this run. Any other it had from the editor.
+                if states.count == 2, goal.loudness, !states[0].loudness || abs((goal.amount ?? -9) - (states[0].amount ?? -9)) > 1 { entries[index].dialled = true }
             }
         }
         see(clips, frameSeconds: frameSeconds)
