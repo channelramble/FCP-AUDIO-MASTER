@@ -394,7 +394,10 @@ private struct Reader {
         }
         media.libraryID = archive.string(reference, "library")
         clip.media = media
-        clip.hasAudio = assetHasAudio[identifier] ?? true
+        // A clip with a picture and no sound, such as a still image, is a bare media component that says so itself. Its file
+        // does not: Final Cut leaves the mark out there. Until 3.4.2 only the file was asked, so such a clip counted as
+        // having sound, and one with a speed change was planned as dialogue.
+        clip.hasAudio = archive.fields(component)["hasAudio"]?.bool != false && (assetHasAudio[identifier] ?? true)
         clip.sourceStart = componentTime - media.origin
         clip.role = archive.string(component, "roleUID").flatMap { roles[$0] }
 

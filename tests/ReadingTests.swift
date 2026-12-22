@@ -13,6 +13,7 @@ import AVFoundation
     static func main() async throws {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         try await channels()
+        try pictures()
         try? FileManager.default.removeItem(at: folder)
         print(failures == 0 ? "All reading checks passed." : "\(failures) reading checks failed.")
         exit(failures == 0 ? 0 : 1)
@@ -103,5 +104,51 @@ import AVFoundation
         let mono = await LevelMeter.levels(of: alone, from: 1, duration: 6)
         expect(mono?.oneChannel == true && near(mono?.loud, (oneSide?.loud ?? 0) - 3.01) && near(mono?.peak, (oneSide?.peak ?? 0) - 6.02), "one channel counts as Final Cut plays it: \(text(mono?.loud)), \(text(mono?.peak))")
         expect(oneSide?.side == .left && oneSide?.oneChannel == false, "a two-channel file with one silent side says so")
+    }
+
+    // MARK: Timelines
+
+    /// A speed change as Final Cut stores it: an effect with a map of moments, each the clip's own time and the moment of
+    /// the media that plays then, in seconds.
+    static func speedChange(_ copy: inout ClipFixture, _ moments: [(own: Double, plays: Double)]) -> Plist {
+        let points = moments.map { "<keypoint interpolation=\"18\" flags=\"128\"><time>\(Int64(($0.own * 600).rounded())) 600 1 0</time><value>\($0.plays)</value><inputTangentTime>0</inputTangentTime><inputTangentValue>-1</inputTangentValue><outputTangentTime>0</outputTangentTime><outputTangentValue>-1</outputTangentValue></keypoint>" }
+        let xml = "<ozml version=\"5.15\"><parameter name=\"Retiming\" id=\"817009658\" factoryID=\"3\"><flags>4198416</flags><parameter name=\"Time Map\" id=\"1002\" factoryID=\"6\"><flags>4194320</flags>"
+            + "<curve type=\"1\" default=\"0\" value=\"0\" round=\"0\"><numberOfKeypoints>\(moments.count)</numberOfKeypoints>\(points.joined())</curve></parameter>"
+            + "<parameter name=\"Speed\" id=\"1007\" factoryID=\"6\"><flags>16</flags><curve type=\"0\" default=\"100\" value=\"100\" round=\"0\"><min>0</min></curve></parameter></parameter></ozml>"
+        let data = copy.add(.data(Data(xml.utf8)))
+        let effect = copy.object("FFRetimingVideoEffect", ["displayName": .string("Retiming"), "channelData": data])
+        return copy.object("FFEffectStack", ["intrinsicEffects": copy.list([effect])])
+    }
+
+    /// The levels of an ordinary clip of talk, given to every clip named.
+    static func talking(_ clips: [MixClip]) -> [String: ClipLevels] {
+        let voice = ClipLevels(peak: -15, trimmedPeak: -17, loud: -26, floor: -47, count: 100, spread: 0, voice: nil)
+        return Dictionary(clips.map { ($0.id, voice) }, uniquingKeysWith: { first, _ in first })
+    }
+
+    static func plan(_ timeline: MixTimeline, _ levels: [String: ClipLevels]) -> [MixDecision] {
+        let targets = MixTargets(defaults: UserDefaults(suiteName: "fcp-audio-master-tests-\(UUID().uuidString)")!)
+        let decisions = MixPlanner.decideAll(timeline.clips, levels: levels, frameSeconds: timeline.frameSeconds, targets: targets)
+        return MixPlanner.limit(LoudnessPlanner.plan(decisions, frameSeconds: timeline.frameSeconds, wanted: BalanceLevels()), to: .voices)
+    }
+
+    /// Final Cut keeps a clip with a picture and no sound, a still image for one, as a bare media component that says it has
+    /// no sound. Until 3.4.2 the reader did not look: with a speed change such a clip was planned as dialogue.
+    static func pictures() throws {
+        var copy = ClipFixture()
+        let camera = copy.media("Original Media/talk.mov"), photo = copy.media("Original Media/photo.png")
+        let change = speedChange(&copy, [(0, 0), (20, 40)])
+        func bare(_ name: String, sound: Bool, _ extra: [String: Plist] = [:]) -> Plist {
+            copy.object("FFAnchoredMediaComponent", ["displayName": .string(name), "persistentID": .string("id-" + name), "hasVideo": .bool(true), "hasAudio": .bool(sound), "media": sound ? camera : photo,
+                                                     "clippedRange": ClipFixture.range(2, 4)].merging(extra) { _, new in new })
+        }
+        let talk = copy.clip("Talk", media: camera, from: 12, seconds: 6)
+        let still = bare("Photo", sound: false), slow = bare("Slow photo", sound: false, ["effectStack": change]), film = bare("Film", sound: true)
+        let timeline = try MixTimeline(clipboard: copy.timeline([talk, still, slow, film], seconds: 18))
+        expect(timeline.clips.map(\.name) == ["Talk", "Photo", "Slow photo", "Film"], "every clip is still read: \(timeline.clips.map(\.name))")
+        expect(timeline.clips.map(\.hasAudio) == [true, false, false, true], "only the clips with sound have sound: \(timeline.clips.map(\.hasAudio))")
+        expect(timeline.clips.allSatisfy { $0.media != nil } && timeline.clips[2].retimed, "a picture keeps its file and its speed change")
+        let planned = plan(timeline, talking([timeline.clips[0], timeline.clips[3]]))
+        expect(planned.map { $0.loudness != nil } == [true, false, false, true], "Loudness goes to the clips with sound: \(planned.map { $0.loudness != nil })")
     }
 }
