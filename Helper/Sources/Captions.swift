@@ -20,14 +20,20 @@ enum CaptionBuilder {
     /// left inside are someone quoting someone else: a pair becomes single quotes, and a mark without a partner is dropped,
     /// being half of a quotation that was divided over two captions. Until 3.4.2 every mark at either end came off, so
     /// one of a pair was lost: He was like, "What?
+    /// An inch mark (a 27" monitor) is no quotation mark and stays.
     static func quoted(_ text: String) -> String {
         let marks: Set<Character> = ["\"", "“", "”", "„"]
         let body = Array(text.trimmingCharacters(in: .whitespacesAndNewlines))
-        var partner = [Int: Int](), open = [Int]()
+        var partner = [Int: Int](), open = [Int](), inches = Set<Int>()
+        func leads(_ index: Int) -> Bool { body[..<index].last { !marks.contains($0) }.map { $0.isWhitespace || "([{—–-/".contains($0) } ?? true }
         for index in body.indices where marks.contains(body[index]) {
+            // Right after a digit it is an inch mark, unless a quotation is open that nothing else closes.
+            if index > 0, body[index - 1].isNumber, "\"”".contains(body[index]) {
+                let next = body[(index + 1)...].firstIndex { marks.contains($0) }
+                if open.isEmpty || next.map({ !leads($0) }) == true { inches.insert(index); continue }
+            }
             // A mark before a word opens and one after a word closes. When the place does not say, the mark itself does.
-            let before = body[..<index].last { !marks.contains($0) }, after = body[(index + 1)...].first { !marks.contains($0) }
-            let leads = before.map { $0.isWhitespace || "([{—–-/".contains($0) } ?? true, ends = after?.isWhitespace ?? true
+            let leads = leads(index), ends = body[(index + 1)...].first { !marks.contains($0) }?.isWhitespace ?? true
             let opens = leads != ends ? leads : body[index] == "”" ? false : body[index] == "\"" ? open.isEmpty : true
             if opens { open.append(index) } else if let start = open.popLast() { partner[start] = index; partner[index] = start }
         }
@@ -36,7 +42,7 @@ enum CaptionBuilder {
             if body[first].isWhitespace { inside.removeFirst() } else if body[last].isWhitespace { inside.removeLast() }
             else if first < last, partner[first] == last { inside = inside.dropFirst().dropLast() } else { break }
         }
-        let words = String(inside.compactMap { !marks.contains(body[$0]) ? body[$0] : partner[$0] == nil ? nil : "'" })
+        let words = String(inside.compactMap { !marks.contains(body[$0]) || inches.contains($0) ? body[$0] : partner[$0] == nil ? nil : "'" })
         return "\"" + words.trimmingCharacters(in: .whitespacesAndNewlines) + "\""
     }
 

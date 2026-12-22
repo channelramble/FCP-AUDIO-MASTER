@@ -21,20 +21,21 @@ import Foundation
             var jobs = [(id: String, url: URL, start: Double, duration: Double)]()
             var offline = Set<String>()
             for clip in timeline.clips where clip.hasAudio {
-                guard let media = clip.media else { continue }
+                guard let media = clip.media, let stretch = clip.stretch(timeline.frameSeconds) else { continue }
                 let key = clip.mediaKey ?? clip.id
                 if urls[key] == nil { urls[key] = .some(media.url(editor: editor)) }
                 guard let url = urls[key] ?? nil else { offline.insert(clip.name); continue }
-                jobs.append((clip.id, url, clip.sourceStart, Double(clip.frames) * timeline.frameSeconds))
+                jobs.append((clip.id, url, stretch.start, stretch.seconds))
             }
+            let tracks = try await LevelMeter.tracks(in: jobs.map { ($0.url, $0.start, $0.duration) })
             var levels = [String: ClipLevels]()
             await withTaskGroup(of: (String, ClipLevels?).self) { group in
                 var next = 0
                 func add() {
-                    let job = jobs[next]
+                    let job = jobs[next], which = tracks[job.url]
                     next += 1
                     group.addTask {
-                        return (job.id, await LevelMeter.levels(of: job.url, from: job.start, duration: job.duration))
+                        return (job.id, await LevelMeter.levels(of: job.url, from: job.start, duration: job.duration, tracks: which))
                     }
                 }
                 for _ in 0..<min(8, jobs.count) { add() }

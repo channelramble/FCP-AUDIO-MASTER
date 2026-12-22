@@ -19,6 +19,7 @@ import AVFoundation
         try auditions()
         try nested()
         try speed()
+        try await alike()
         try? FileManager.default.removeItem(at: folder)
         print(failures == 0 ? "All reading checks passed." : "\(failures) reading checks failed.")
         exit(failures == 0 ? 0 : 1)
@@ -319,5 +320,67 @@ import AVFoundation
             let clip = timeline.clips.first { $0.name == map.name }
             expect(clip?.retimed == map.retimed, "\(map.name): \(clip?.retimed == true ? "a" : "no") speed change")
         }
+
+        // Where in its file such a clip plays. Final Cut stretches the clip's whole clock, the recording's first timecode with
+        // it, so the clip's own start names some other place: until 3.4.2 talk with a speed change was measured past the end of
+        // its file, or in its first seconds, and left out. The first two are real clips, with their numbers.
+        let places: [(name: String, first: Double, own: Double, seconds: Double, moments: [(own: Double, plays: Double)], place: ClosedRange<Double>?)] = [
+            ("Half speed", 68670.0333, 137354.0667, 2.3333, [(137340.0667, 68670.0333), (137381.9667, 68690.9833)], 7.0...8.1667),
+            ("Very slow", 65014.0333, 433573.1117, 0.9, [(433426.89, 65014.0333), (433575.445, 65036.3167)], 21.933...22.068),
+            ("Fast", 3600, 1810, 5, [(1800, 3600), (2100, 4200)], 20...30), ("Fast, no timecode", 0, 10, 5, [(0, 0), (300, 600)], 20...30),
+            ("Played backwards", 3600, 3610, 10, [(3600, 3700), (3700, 3600)], 80...90), ("Slow, then fast", 0, 8, 5, [(0, 0), (10, 10), (15, 20)], 8...16),
+            ("There and back", 0, 5, 7, [(0, 0), (10, 10), (20, 0)], 5...10), ("After the fast part", 0, 14, 2, [(0, 0), (5, 10), (30, 35)], 19...21),
+            ("Off the map", 0, 12, 6, [(10, 10), (15, 20)], nil), ("One point", 0, 12, 6, [(12, 13)], nil),
+        ]
+        for place in places {
+            var copy = ClipFixture()
+            let media = copy.media("Original Media/talk.mov", origin: place.first)
+            let clip = copy.clip(place.name, media: media, from: place.own, seconds: place.seconds, extra: ["effectStack": speedChange(&copy, place.moments)])
+            let read = try MixTimeline(clipboard: copy.timeline([clip], seconds: place.seconds)).clips.first
+            let found = read?.stretch(0.04), told = found.map { String(format: "%.3f s, %.3f s long", $0.start, $0.seconds) } ?? "nowhere"
+            if let wanted = place.place {
+                expect(read?.retimed == true && found.map { abs($0.start - wanted.lowerBound) < 0.02 && abs($0.start + $0.seconds - wanted.upperBound) < 0.02 } == true, "\(place.name) plays from \(wanted.lowerBound) to \(wanted.upperBound) of its file, not \(told)")
+            } else { expect(read?.retimed == true && found == nil, "\(place.name): the place cannot be told, and is not made up: \(told)") }
+        }
+        // Sped up further on, and cut before that: the clip plays as it was recorded, from where its clock says.
+        var cut = ClipFixture()
+        let whole = cut.media("Original Media/talk.mov", origin: 100)
+        let piece = cut.clip("Before the fast part", media: whole, from: 102, seconds: 6, extra: ["effectStack": speedChange(&cut, [(100, 100), (110, 110), (115, 120)])])
+        let before = try MixTimeline(clipboard: cut.timeline([piece], seconds: 6)).clips.first
+        expect(before?.retimed == false && before?.stretch(0.04)?.start == 2, "a speed change after the clip's end is not its own: \(String(describing: before?.stretch(0.04)))")
+    }
+
+    // MARK: What is measured of a file
+
+    /// Every clip of a recording is measured with the same tracks. A microphone that is silent in one part of it made that
+    /// part a one-channel recording, 3 dB louder and set to another volume than the clip before the cut.
+    @MainActor static func alike() async throws {
+        let voice = talk(), half = voice.enumerated().map { $0.offset < rate * 4 ? $0.element : 0 }, never = [Double](repeating: 0, count: voice.count)
+        let one = try wav("first microphone.wav", [voice]), stops = try wav("second microphone.wav", [half]), none = try wav("no microphone.wav", [never])
+        func clip(_ name: String, _ url: URL, from start: Double, frames: Int = 75) throws -> MixClip {
+            var clip = MixClip(id: name, name: name, row: .main, start: 0, frames: frames)
+            clip.media = MediaReference(relativePath: url.lastPathComponent, fileSize: 1, bookmark: try url.bookmarkData())
+            clip.sourceStart = start
+            return clip
+        }
+        func timeline(_ clips: [MixClip]) -> MixTimeline { var timeline = MixTimeline(frame: RationalTime(1, 25)); timeline.clips = clips; return timeline }
+        let two = try await movie("two microphones.mov", [one, stops]), lone = try await movie("one microphone.mov", [one, none])
+        var found = try await AudioBalance().measure(timeline([try clip("Both", two, from: 0), try clip("One", two, from: 5), try clip("Alone", lone, from: 0), try clip("Alone too", lone, from: 5)]), editor: 0).levels
+        expect(found["Both"]?.oneChannel == false && found["One"]?.oneChannel == false && near(found["One"]?.loud, (found["Both"]?.loud ?? 0) - 6.02), "both clips are measured on both tracks: \(text(found["Both"]?.loud)) and \(text(found["One"]?.loud))")
+        expect(found["Alone"]?.oneChannel == true && found["Alone too"]?.oneChannel == true && found["Alone"]?.loud == found["Alone too"]?.loud, "and with a track that is silent throughout, both on the other one")
+        // Only the parts a timeline uses decide.
+        found = try await AudioBalance().measure(timeline([try clip("One", two, from: 5), try clip("One more", two, from: 4.5)]), editor: 0).levels
+        expect(found["One"]?.oneChannel == true && found["One more"]?.oneChannel == true, "a track that is silent wherever the file is used does not count")
+
+        // A clip with a speed change is measured where it plays. One whose place cannot be told is not measured, and is named.
+        let loudThenQuiet = try wav("loud then quiet.wav", [talk(0.2, seconds: 4) + talk(0.02, seconds: 4)])
+        var slow = try clip("Slow", loudThenQuiet, from: 0), lost = try clip("Lost", loudThenQuiet, from: 0)
+        slow.retimed = true; slow.played = 4.5...7.5
+        lost.retimed = true
+        let project = timeline([try clip("Loud", loudThenQuiet, from: 0.5), try clip("Quiet", loudThenQuiet, from: 4.5), slow, lost])
+        let measured = try await AudioBalance().measure(project, editor: 0)
+        found = measured.levels
+        expect(found["Slow"]?.loud == found["Quiet"]?.loud && near(found["Slow"]?.loud, (found["Loud"]?.loud ?? 0) - 20), "a slowed clip is measured where it plays: \(text(found["Slow"]?.loud)), not \(text(found["Quiet"]?.loud))")
+        expect(found["Lost"] == nil && measured.offline.isEmpty && measured.unreadable.isEmpty, "one that cannot be followed is not measured, and its file is not to blame")
     }
 }

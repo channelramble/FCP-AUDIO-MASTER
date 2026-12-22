@@ -41,7 +41,8 @@ import AppKit
         func row(_ count: Int, _ start: (Int) -> Double) -> [SpokenWord] { (0..<count).map { SpokenWord(text: "word\($0)", start: start($0), end: start($0) + 0.28, confidence: 0.9) } }
         expect(pieces([], 5, 33).count == 1, "a clip that fits in one window stays whole")
         let breaths = row(330) { Double($0) * 0.3 + Double($0 / 20) * 0.7 }     // twenty words, then a breath of 0.7 s
-        for (what, words, end) in [("breaths", breaths, 111.0), ("no pause at all", row(400) { Double($0) * 0.3 }, 120.0), ("nothing heard", [], 100.0), ("half a second too long", breaths, 28.5),
+        for (what, words, end) in [("breaths", breaths, 111.0), ("no pause at all", row(400) { Double($0) * 0.3 }, 120.0),
+                                   ("words that touch", (0..<480).map { SpokenWord(text: "word\($0)", start: Double($0) / 4, end: Double($0 + 1) / 4, confidence: 0.9) }, 120.0), ("nothing heard", [], 100.0), ("half a second too long", breaths, 28.5),
                                    ("a long silence", row(66) { Double($0) * 0.3 } + said([(75, 76, "Bye")]), 90.0)] {
             let cut = pieces(words, 0, end)
             expect(cut.first?.start == 0 && cut.last?.end == end && zip(cut, cut.dropFirst()).allSatisfy { $0.end == $1.start }, "\(what): the pieces cover the clip")

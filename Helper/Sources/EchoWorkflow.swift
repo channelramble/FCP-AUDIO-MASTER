@@ -117,9 +117,9 @@ struct EchoReduction {
                 try Task.checkCancellation()
                 listened += 1
                 if listened % 5 == 1 { status("Reducing echo: listening for words…") }
-                let seconds = min(Double(clip.frames) * frameSeconds, 30), from = clip.sourceStart
+                let stretch = clip.stretch(frameSeconds) ?? (0, 0), seconds = min(stretch.seconds, 30), from = stretch.start
                 var spoken = false
-                if let url = urls[clip.mediaKey ?? clip.id], let words = try? await Transcriber.words(in: url, from: from, to: from + seconds, language: language) {
+                if seconds > 0, let url = urls[clip.mediaKey ?? clip.id], let words = try? await Transcriber.words(in: url, from: from, to: from + seconds, language: language) {
                     let inside = CaptionBuilder.words(words, from: from, to: from + seconds)
                     let confidence = inside.isEmpty ? 0 : inside.map(\.confidence).reduce(0, +) / Double(inside.count)
                     spoken = MixPlanner.isNarration(words: inside.count, confidence: confidence, seconds: seconds)

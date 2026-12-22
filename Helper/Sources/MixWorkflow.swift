@@ -36,24 +36,27 @@ struct AudioBalance {
         // Clips there was something to measure of, and how many of them were heard, be it only silence.
         var wanted = 0, heard = 0
         for clip in timeline.clips where clip.hasAudio {
-            guard let media = clip.media else { continue }
+            // A clip with a speed change is measured where it really plays. Until 3.4.2 it was measured at a place its clock
+            // seemed to name: past the end of the file, or at the file's opening seconds.
+            guard let media = clip.media, let stretch = clip.stretch(timeline.frameSeconds) else { continue }
             // Clips cut from one file share one lookup. A file with nothing to tell it by is looked up on its own.
             let key = clip.mediaKey ?? clip.id
             wanted += 1
             if urls[key] == nil { urls[key] = .some(media.url(editor: editor)) }
             guard let url = urls[key] ?? nil else { offline.insert(clip.name); continue }
-            jobs.append((clip.id, clip.name, url, clip.sourceStart, Double(clip.frames) * timeline.frameSeconds))
+            jobs.append((clip.id, clip.name, url, stretch.start, stretch.seconds))
         }
+        let tracks = try await LevelMeter.tracks(in: jobs.map { ($0.url, $0.start, $0.duration) })
         var levels = [String: ClipLevels]()
         var finished = 0
         try await withThrowingTaskGroup(of: (String, String, LevelMeter.Reading).self) { group in
             var next = 0
             func add() {
-                let job = jobs[next]
+                let job = jobs[next], which = tracks[job.url]
                 next += 1
                 group.addTask {
                     try Task.checkCancellation()
-                    return (job.id, job.name, await LevelMeter.read(job.url, from: job.start, duration: job.duration))
+                    return (job.id, job.name, await LevelMeter.read(job.url, from: job.start, duration: job.duration, tracks: which))
                 }
             }
             for _ in 0..<min(8, jobs.count) { add() }
@@ -86,6 +89,7 @@ struct AudioBalance {
         for index in timeline.clips.indices {
             let clip = timeline.clips[index]
             let seconds = Double(clip.frames) * timeline.frameSeconds
+            guard let stretch = clip.stretch(timeline.frameSeconds) else { timeline.clips[index].narration = MixPlanner.markedAsVoice(clip); continue }
             // A sound file with Loudness or Voice Isolation on is a voice by the editor's own hand: no need to listen.
             if MixPlanner.markedAsVoice(clip) { timeline.clips[index].narration = true; continue }
             guard let measured = levels[clip.id], MixPlanner.mightBeNarration(clip, levels: measured, seconds: seconds),
@@ -93,7 +97,7 @@ struct AudioBalance {
             try Task.checkCancellation()
             status("Balancing audio: listening to “\(clip.name)”…")
             // Half a minute is enough to tell talking from music.
-            let from = clip.sourceStart, length = min(seconds, 30)
+            let from = stretch.start, length = min(stretch.seconds, 30)
             let heard: [SpokenWord]
             do {
                 heard = try await Transcriber.words(in: url, from: from, to: from + length, language: language)
@@ -147,7 +151,7 @@ struct AudioBalance {
             }
             return
         }
-        var jobs = [(clip: Int, stretch: Int, url: URL, start: Double, duration: Double)]()
+        var jobs = [(clip: Int, stretch: Int, url: URL, start: Double, duration: Double, tracks: LevelMeter.Tracks?)]()
         var stretches = [Int: [Stretch]]()
         for (index, decision) in decisions.enumerated() {
             let clip = decision.clip
@@ -156,7 +160,7 @@ struct AudioBalance {
             let found = RidePlanner.stretches(windows: measured.windows, loud: measured.loud, floor: measured.floor)
             guard found.count > 1 else { continue }
             stretches[index] = found
-            for (number, stretch) in found.enumerated() { jobs.append((index, number, url, clip.sourceStart + stretch.start, stretch.seconds)) }
+            for (number, stretch) in found.enumerated() { jobs.append((index, number, url, clip.sourceStart + stretch.start, stretch.seconds, measured.tracks)) }
         }
         guard !jobs.isEmpty else { return }
         status("Balancing audio: measuring the parts of \(MixReport.count(stretches.count, "clip"))…")
@@ -169,7 +173,7 @@ struct AudioBalance {
                 next += 1
                 group.addTask {
                     try Task.checkCancellation()
-                    return (job.clip, job.stretch, await LevelMeter.levels(of: job.url, from: job.start, duration: job.duration))
+                    return (job.clip, job.stretch, await LevelMeter.levels(of: job.url, from: job.start, duration: job.duration, tracks: job.tracks))
                 }
             }
             for _ in 0..<min(8, jobs.count) { add() }

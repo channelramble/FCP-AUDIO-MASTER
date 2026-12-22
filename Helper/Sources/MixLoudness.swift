@@ -134,11 +134,10 @@ enum LoudnessPlanner {
         var late = [MixClip]()
         for clip in clips {
             let seconds = Double(clip.frames) * frameSeconds
-            // A clip with a speed change starts somewhere else in its media than the timeline says, so what was measured
-            // is not what it plays. It gets the Amount of its neighbours from the same recording, below. With none at
-            // normal speed it is planned like any other clip: what was measured is still a stretch of its own recording.
-            // Until 3.4.2 it then got the middle Amount of the whole timeline and the volume of any clip that came to
-            // hand, also when it held no speech, and a talk that was sped up throughout was not balanced at all.
+            // A clip with a speed change gets the Amount of its neighbours from the same recording, below. With none at
+            // normal speed it is planned like any other clip, by what it plays (`MixClip.played`). Until 3.4.2 it then got
+            // the middle Amount of the whole timeline and the volume of any clip that came to hand, also when it held no
+            // speech, and a talk that was sped up throughout was not balanced at all.
             if clip.retimed, clip.hasAudio, !clip.muted, clip.role != "music", !clip.audioOnly, let key = clip.mediaKey, spoken.contains(key) { late.append(clip); continue }
             guard let measured = levels[clip.id], isDialogue(clip, levels: measured, seconds: seconds) else { continue }
             // The quietest real stretch of speech, a second or longer.
@@ -167,7 +166,7 @@ enum LoudnessPlanner {
         for clip in late {
             let siblings = clips.filter { $0.mediaKey == clip.mediaKey && !$0.retimed }.compactMap { result[$0.id] }
             guard let model = siblings.first, let amount = middle(siblings.map { Double($0.amount) }) else { continue }
-            // Slowed down, a clip can seem to lie past the end of its file. Then nothing was measured, and the channels are its neighbours'.
+            // When nothing could be measured of it, the channels are its neighbours'.
             let volume = levels[clip.id].map { self.volume(oneChannel: $0.oneChannel, limit: wanted.limit) } ?? model.volume
             result[clip.id] = LoudnessSetting(amount: Int(amount.rounded()), volume: volume, wanted: Int(amount.rounded()), expectedPeak: model.expectedPeak)
         }
@@ -202,7 +201,7 @@ enum LoudnessPlanner {
                 if !(old.kind == .ambience && !clip.loudness && old.change < 0) { decision.change = 0 }
                 // What the old plan took for speech and this one does not is sound too faint or too steady to level.
                 // The old plan passes over a clip with a speed change. Measured and found to be no dialogue, it is the same.
-                if old.kind == .speech || (old.kind == .skipped && clip.retimed && !clip.keyframed && !clip.audioOnly && clip.role != "music") { decision.kind = .ambience; decision.note = "" }
+                if old.kind == .speech || (old.kind == .skipped && clip.retimed && old.levels != nil && !clip.keyframed && !clip.audioOnly && clip.role != "music") { decision.kind = .ambience; decision.note = "" }
                 return decision
             }
             decision.kind = .speech

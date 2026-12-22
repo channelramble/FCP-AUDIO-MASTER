@@ -89,6 +89,19 @@ import AppKit
             expect(own.volumeAfter == (oneChannel ? 1 : -4), "its volume follows its own channels: \(own.volumeAfter)")
         }
 
+        // Nobody can say what part of its recording it plays: nothing is measured, nothing changed, and the reports say so.
+        var lost = fast
+        lost.played = nil
+        levels["fast"] = nil
+        for scope in [BalanceScope.voices, .music] {
+            lost.audioOnly = scope == .music
+            lost.role = scope == .music ? "music" : ""
+            let plan = scope == .voices ? voices(clips + [lost], levels) : music(clips + [lost], levels).decisions, text = report(plan, scope: scope)
+            expect(plan.last!.kind == .skipped && plan.last!.change == 0 && plan.last!.loudness == nil, "a clip that cannot be followed is left alone")
+            expect(text.contains("00:01:20:00  fast: has a speed change that could not be followed"), "the \(scope.rawValue) report names it: \(text)")
+            expect(!text.contains("with no speech"), "and it is not counted as silent")
+        }
+
         // From a recording that is used at normal speed too it takes the middle Amount there, as before, whatever it measures.
         for (file, oneChannel) in [("mono.mov", true), ("cam.mov", false)] {
             fast.media = MediaReference(relativePath: file, fileSize: 1)
@@ -248,6 +261,14 @@ import AppKit
             expect(text.contains("MUSIC LEFT ALONE (1)") && text.contains("00:00:00:00  song: \(why)"), "a song left alone is named, \(why): \(text)")
             expect(!text.contains("under the speech"), "and no level is claimed for it")
         }
+
+        // Speech so quiet that the music cannot be set far enough under it: said on the song, and no distance claimed that is not kept.
+        var faint = talk
+        faint.volume = -25
+        let floored = music([faint, song], both), low = report(floored.decisions, floored.targets, scope: .music)
+        expect(floored.decisions[1].volumeAfter == MixPlanner.lowestMusic && floored.targets.music < -61, "the song is as low as music is set: \(floored.decisions[1].volumeAfter), for \(floored.targets.music)")
+        expect(low.contains("as low as music is set and still \(Int((MixPlanner.lowestMusic - 12 - floored.targets.music).rounded())) dB louder than aimed for") && low.contains("or at -49 dB, the lowest it is set"), "and the report says so: \(low)")
+        expect(!ordinary.contains("as low as") && !ordinary.contains("the lowest it is set"), "which an ordinary run does not")
 
         // A track in pieces: the one with keyframes is named, and so is a short one when no piece of its track was set.
         // A sound effect, a voice-over and the sound of a picture are not music, and are not named.

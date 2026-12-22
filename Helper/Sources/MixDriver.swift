@@ -770,7 +770,7 @@ final class MixDriver {
                 try await pause(220)
                 guard let now = shown() else {
                     // Nothing to go by: the first step alone would leave the clip at +6 dB, so it is taken back.
-                    if round == 0, let was { _ = slider.set("AXValue", was) }
+                    if round == 0, let was, !selectionMoved() { _ = slider.set("AXValue", was) }
                     break
                 }
                 if abs(now - decibels) < 0.06 { done.insert(target.id); break }
@@ -929,16 +929,17 @@ final class MixDriver {
             try await pause(250)
             try await openAudioInspector()
             if control("gain check box") == nil {
-                guard !existing.contains(target.id), let gainThumbnail, let apply,
+                guard !selectionMoved(), !existing.contains(target.id), let gainThumbnail, let apply,
                       AXUIElementPerformAction(gainThumbnail, apply as CFString) == .success else { continue }
                 try await pause(700)
             }
             if control("gain [db] slider") == nil {
+                guard !selectionMoved() else { continue }
                 _ = control("toggle parameters")?.press()
                 try await pause(500)
             }
             // The slider runs from -96 dB to +24 dB.
-            guard let slider = control("gain [db] slider"), slider.set("AXValue", ((Double(target.value) + 96) / 120) as CFNumber) else { continue }
+            guard let slider = control("gain [db] slider"), !selectionMoved(), slider.set("AXValue", ((Double(target.value) + 96) / 120) as CFNumber) else { continue }
             try await pause(350)
             done.insert(target.id)
         }

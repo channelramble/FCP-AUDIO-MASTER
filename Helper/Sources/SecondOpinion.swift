@@ -231,7 +231,8 @@ enum SecondOpinion {
             let limit = min(at + longest, end - longest / 4)
             var best = (quiet: -1, cut: limit), last = at
             for (from, to) in heard.map({ ($0.start, $0.end) }) + [(end, end)] where to > at {
-                if from > last {
+                // With no pause in reach the cut goes between two words that touch, and never through one.
+                if from >= last {
                     let cut = min((last + from) / 2, limit)
                     // The silence around the cut, in twentieths of a second. More than 0.6 s is no better than 0.6 s.
                     let quiet = Int((20 * min(0.6, 2 * min(cut - last, from - cut))).rounded())

@@ -51,6 +51,14 @@ struct MixClip {
     /// The Amount of Voice Isolation, 0 to 100, when the clip carries the enhancement (ticked or not).
     var isolationAmount: Double?
     var retimed = false
+    /// For a clip with a speed change: from where to where in its media file it plays, in seconds. `sourceStart` is of no
+    /// use then, because Final Cut stretches the clip's whole clock, the recording's first timecode with it. Nil when the
+    /// place cannot be told.
+    var played: ClosedRange<Double>?
+    /// The stretch of its media file the clip plays. Nil for a clip with a speed change whose place cannot be told.
+    func stretch(_ frameSeconds: Double) -> (start: Double, seconds: Double)? {
+        retimed ? played.map { ($0.lowerBound, $0.upperBound - $0.lowerBound) } : (sourceStart, Double(frames) * frameSeconds)
+    }
     /// A sound file with no picture: music, or a sound effect.
     var audioOnly = false
     var hasAudio = true
@@ -199,7 +207,8 @@ extension MixTimeline {
     ///
     /// Set back to normal speed, a clip can keep the effect (one in a real project of 496 clips had such a map). Until
     /// 3.4.2 it still counted as a speed change, and the clip got its neighbours' Amount and not one of its own. The map
-    /// has to be exact to a thousandth of a second, cover the clip and run straight, or the speed change counts.
+    /// has to be exact to a thousandth of a second, cover the clip and run straight, or the speed change counts. What the
+    /// map says after the clip's end is about another piece of the recording.
     static func keepsTime(_ settings: Data?, from start: Double, to end: Double) -> Bool {
         guard let settings, let xml = String(data: settings, encoding: .utf8),
               let map = xml.range(of: "<parameter name=\"Time Map\""),
@@ -215,6 +224,7 @@ extension MixTimeline {
             guard time.count >= 2, time[1] > 0, let plays = value("value").flatMap({ Double($0) }), abs(time[0] / time[1] - plays) < 0.001,
                   value("inputTangentValue") == "-1", value("outputTangentValue") == "-1" else { return false }
             moments.append(time[0] / time[1])
+            if time[0] / time[1] >= end - 0.001 { break }
         }
         guard moments.count >= 2, let first = moments.min(), let last = moments.max() else { return false }
         return first <= start + 0.001 && last >= end - 0.001
@@ -464,10 +474,29 @@ private struct Reader {
             default: break
             }
         }
+        if clip.retimed, let map = archive.timeMaps(index).first(where: { $0.count > 1 }), let moments = Self.moments(map, from: own.start, to: own.start + own.duration) {
+            // `sourceStart` takes the clip's clock for the recording's. The map says how far it is from that.
+            let start = clip.sourceStart + moments.lowerBound - own.start, end = clip.sourceStart + moments.upperBound - own.start
+            if start > -0.05, end - start > 0.01 { clip.played = max(0, start)...max(0.01, end) }
+        }
         clip.loudnessAmount = loudnessFound?.amount
         clip.loudnessUniformity = loudnessFound?.uniformity
         clip.isolationAmount = isolationFound
         clips.append(clip)
+    }
+
+    /// The moments of the recording that go by while an item plays from `start` to `end` of its own clock.
+    static func moments(_ map: [(time: Double, media: Double)], from start: Double, to end: Double) -> ClosedRange<Double>? {
+        func moment(_ time: Double) -> Double? {
+            for (here, next) in zip(map, map.dropFirst()) where next.time > here.time && time > here.time - 0.05 && time < next.time + 0.05 {
+                return here.media + (next.media - here.media) * (time - here.time) / (next.time - here.time)
+            }
+            return nil
+        }
+        guard let first = moment(start), let last = moment(end) else { return nil }
+        // A clip can play backwards, or turn around on the way.
+        let all = [first, last] + map.filter { $0.time > start && $0.time < end }.map(\.media)
+        return all.min()!...all.max()!
     }
 
     /// Whether a clip for which no sound file was found is one that holds other clips: compound, multicam or synchronized.

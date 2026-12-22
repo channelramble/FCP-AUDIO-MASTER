@@ -60,6 +60,9 @@ import Foundation
             ("\"\"Twice wrapped\"\"", "\"Twice wrapped\""), ("“ Room inside ”", "\"Room inside\""), ("Er sagte: „Was?“", "\"Er sagte: 'Was?'\""), ("(\"Really?\")", "\"('Really?')\""),
             // Half of a quotation that was divided over two captions has nothing to pair with.
             ("And he was like, \"I don't know.", "\"And he was like, I don't know.\""), ("Maybe tomorrow.\"", "\"Maybe tomorrow.\""), ("“Well", "\"Well\""),
+            // Inches are no quotation. A mark after a number still closes one that nothing else closes.
+            ("a 4\" by 6\" card", "\"a 4\" by 6\" card\""), ("He's 6'2\" tall and heavy.", "\"He's 6'2\" tall and heavy.\""), ("He said \"I'm 6'2\" tall\" and left.", "\"He said 'I'm 6'2\" tall' and left.\""),
+            ("It's 27\"", "\"It's 27\"\""), ("She said \"route 66\" twice.", "\"She said 'route 66' twice.\""), ("“Chapter 4” and “Chapter 5”", "\"'Chapter 4' and 'Chapter 5'\""),
             // Nothing to change.
             ("It's what you're after, isn't it?", "\"It's what you're after, isn't it?\""), ("  spaces around ", "\"spaces around\""), ("", "\"\""), ("\"", "\"\""),
         ] {
@@ -216,6 +219,11 @@ import Foundation
         // The effect stays on a clip that was put back to 100 %. Such a clip plays as recorded.
         expect(timed([(100, 7200), (120.95, 7220.95)]) == asRecorded, "a clip at 100 % is captioned: \(timed([(100, 7200), (120.95, 7220.95)]))")
         expect(timed([]) == asRecorded, "a map that says nothing changes nothing: \(timed([]))")
+        // A clip that is sped up further on, cut before that: every piece keeps the map of the whole clip. This one plays as recorded.
+        expect(timed([(0, 0), (16, 16), (20, 24)]) == asRecorded, "a speed change after the clip's end is not its own: \(timed([(0, 0), (16, 16), (20, 24)]))")
+        expect(timed([(0, 0), (15.96, 15.96), (20, 24)]) == asRecorded, "nor is one that begins with its last frame: \(timed([(0, 0), (15.96, 15.96), (20, 24)]))")
+        expect(timed([(0, 0), (15, 15), (20, 24)]) == refused, "one that begins inside it is: \(timed([(0, 0), (15, 15), (20, 24)]))")
+        expect(timed([(0, 0), (5, 10), (30, 35)]) == refused, "and so is one before it, which moves it to another place in the recording: \(timed([(0, 0), (5, 10), (30, 35)]))")
         expect(timed([(0, 0), (40, 20)], onPicture: true) == asRecorded, "a slowed picture beside sound at its own speed is captioned: \(timed([(0, 0), (40, 20)], onPicture: true))")
 
         // A clip whose own file is out of reach is not captioned from another file of the same name. Cameras number their

@@ -44,29 +44,38 @@ extension KeyedArchive {
         return fields(index)["audioComponentsLayoutMap"] != nil || hung.count == 1
     }
 
-    /// Whether an item plays at another speed than it was recorded. Final Cut keeps the speed as an effect named
-    /// "Retiming" with a "Time Map": points that say which moment of the recording plays at which moment of the item's
-    /// own clock. The effect also stays on an item that was put back to 100 %, so its presence says nothing. The map does:
-    /// between any two of its points as much of the recording must go by as time.
-    func hasSpeedChange(_ index: Int) -> Bool {
+    /// The speed of an item as Final Cut keeps it: an effect named "Retiming" with a "Time Map", points that say which moment
+    /// of the recording (`media`) plays at which moment of the item's own clock (`time`), both in seconds. One for each
+    /// place the item keeps effects in. A piece cut from a clip carries the points of the whole clip.
+    func timeMaps(_ index: Int) -> [[(time: Double, media: Double)]] {
         let effects = ["audioEffects", "videoEffects", "effectStack"].flatMap { key in reference(index, key).map { members(reference($0, "intrinsicEffects")) } ?? [] }
-        return effects.contains { effect in
+        return effects.compactMap { effect in
             guard string(effect, "displayName") == "Retiming" || className(effect).hasPrefix("FFRetiming"),
                   let xml = field(effect, "channelData")?.data.flatMap({ String(data: $0, encoding: .utf8) }),
-                  let name = xml.range(of: "name=\"Time Map\""), let end = xml.range(of: "</curve>", range: name.upperBound..<xml.endIndex) else { return false }
+                  let name = xml.range(of: "name=\"Time Map\""), let end = xml.range(of: "</curve>", range: name.upperBound..<xml.endIndex) else { return nil }
             func number(_ tag: String, in point: String) -> String? {
                 guard let open = point.range(of: "<\(tag)>"), let close = point.range(of: "</\(tag)>", range: open.upperBound..<point.endIndex) else { return nil }
                 return String(point[open.upperBound..<close.lowerBound])
             }
-            let points = xml[name.upperBound..<end.lowerBound].components(separatedBy: "<keypoint ").dropFirst().compactMap { point -> (time: Double, media: Double)? in
+            return xml[name.upperBound..<end.lowerBound].components(separatedBy: "<keypoint ").dropFirst().compactMap { point -> (time: Double, media: Double)? in
                 // A time is written "value timescale flags epoch".
                 let time = number("time", in: point)?.split(separator: " ").compactMap { Double($0) } ?? []
                 guard time.count >= 2, time[1] > 0, let media = number("value", in: point).flatMap({ Double($0) }) else { return nil }
                 return (time[0] / time[1], media)
             }
-            return zip(points, points.dropFirst()).contains { here, next in
+        }
+    }
+
+    /// Whether an item plays at another speed than it was recorded, or another part of the recording than its clock says.
+    /// The effect also stays on an item that was put back to 100 %, so its presence says nothing. The map does: between any
+    /// two of its points as much of the recording must go by as time. What comes after the item's end does not count,
+    /// give or take a frame: a clip that is sped up further on, and cut before that, plays as it was recorded.
+    func hasSpeedChange(_ index: Int) -> Bool {
+        let end = parseTimeRange(string(index, "clippedRange")).map { $0.start.seconds + $0.duration.seconds } ?? .infinity
+        return timeMaps(index).contains { points in
+            zip(points, points.dropFirst()).contains { here, next in
                 let time = next.time - here.time, media = next.media - here.media
-                return abs(media - time) > max(0.005, abs(time) * 0.001)
+                return here.time < end - 0.05 && abs(media - time) > max(0.005, abs(time) * 0.001)
             }
         }
     }

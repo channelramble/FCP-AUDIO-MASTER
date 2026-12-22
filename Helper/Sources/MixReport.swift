@@ -117,6 +117,7 @@ enum MixReport {
         let played = LoudnessPlanner.speechLevel(decisions.map(\.clip), levels: measured, frameSeconds: timeline.frameSeconds)
         var aim = ", set to a fixed level\(played == nil ? " (no speech was found to set it under)" : "")"
         if let played, abs(played - targets.speech) < 0.05 { aim = ", set about \(Int((targets.speech - targets.music).rounded())) dB under the speech as it plays now" }
+        if music.contains(where: MixPlanner.atLowest) { aim += String(format: ", or at %.0f dB, the lowest it is set", MixPlanner.lowestMusic) }
         let musicLine = "Music: \(count(music.count, "clip")), \(music.filter { $0.change != 0 }.count) changed\(music.isEmpty ? "" : aim)\(leaned > 0 ? ", with \(leaned) adjusted for how much \(leaned == 1 ? "it sits" : "they sit") in the voice range" : "")\(matched > 0 ? ", and \(count(matched, "piece")) set to match the rest of \(matched == 1 ? "its track" : "their tracks")" : "")."
         if scope == .music {
             // The music command's report: what it set, and that it touched nothing else.
@@ -175,7 +176,7 @@ enum MixReport {
                 limits += short.prefix(15).map { "    \(time($0.clip.start))  \($0.clip.name)  about \(String(format: "%.0f", wanted.speech - ($0.loudness?.expectedPeak ?? 0))) dB under" }
             }
             let failed = decisions.filter { $0.note == "Loudness could not be set" }
-            limits += decisions.filter { $0.clip.unheard != nil && $0.kind == .skipped }.sorted { $0.clip.start < $1.clip.start }.map { "\(time($0.clip.start))  \($0.clip.name): \($0.note)" }
+            limits += decisions.filter { $0.kind == .skipped && ($0.clip.unheard != nil || ($0.note == MixPlanner.unfollowed && !$0.clip.audioOnly && $0.clip.role != "music")) }.sorted { $0.clip.start < $1.clip.start }.map { "\(time($0.clip.start))  \($0.clip.name): \($0.note)" }
             if !failed.isEmpty { limits.append("Loudness could not be set on: " + failed.prefix(10).map { "\($0.clip.name) at \(time($0.clip.start))" }.joined(separator: ", ")) }
             let distorted = dialled.filter { hitFullLevel($0.levels) }
             if !distorted.isEmpty { limits.append("\(count(distorted.count, "clip")) hit full level in the recording itself. Nothing removes that distortion.") }

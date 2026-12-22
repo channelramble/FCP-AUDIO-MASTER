@@ -109,15 +109,26 @@ extension MixClip {
 enum MixPlanner {
     /// Sound files shorter than this are treated as effects, not music.
     static let shortestMusic = 8.0
+    /// The note on a clip whose place in its recording a speed change hides (`MixClip.played`).
+    static let unfollowed = "has a speed change that could not be followed into its recording, left as it is"
+
     /// Music is never set lower than this. At `MixClip.mutedVolume` the next run would take it for muted and leave it there,
     /// also when the speech has come up since. With speech at the usual levels music ends far above this, around -25.
     static let lowestMusic = -49.0
+    private static let lowest = "as low as music is set"
+    /// Whether a piece of music could not be set as far under the speech as it should be.
+    static func atLowest(_ decision: MixDecision) -> Bool { decision.kind == .music && decision.note.contains(lowest) }
     /// Changes smaller than this are not worth making.
     static let smallest = 1.5
 
     static func decide(_ clip: MixClip, levels: ClipLevels?, seconds: Double, targets: MixTargets) -> MixDecision {
         var decision = MixDecision(clip: clip, kind: .skipped, levels: levels)
-        guard clip.hasAudio, let levels else { decision.kind = .silent; return decision }
+        guard clip.hasAudio, let levels else {
+            decision.kind = .silent
+            // Nothing was measured, because nobody can say what the clip plays. That is not silence.
+            if clip.hasAudio, clip.retimed, clip.played == nil, !clip.muted { (decision.kind, decision.note) = (.skipped, unfollowed) }
+            return decision
+        }
         if clip.muted { decision.kind = .muted; return decision }
         // Neither command may guess here: taken for music a voice-over is turned far down, taken for a voice a song gets Loudness.
         if let why = clip.unheard { decision.note = "could be someone talking, but could not be listened to, left as it is (\(why))"; return decision }
@@ -145,6 +156,8 @@ enum MixPlanner {
             wanted = targets.music + lean - played
             if abs(lean) >= 1 { decision.note = lean < 0 ? "busy in the voice range, set \(Int((-lean).rounded())) dB lower" : "little in the voice range, set \(Int(lean.rounded())) dB higher" }
             if played - level >= 1 { decision.note += (decision.note.isEmpty ? "" : ", ") + "its Loudness adds \(Int((played - level).rounded())) dB" }
+            let over = lowestMusic - (clip.volume + wanted)
+            if over >= 1 { decision.note += (decision.note.isEmpty ? "" : ", ") + "\(lowest) and still \(Int(over.rounded())) dB louder than aimed for: the speech is very quiet. Balance the voices first, then the music again" }
         } else if levels.soundsLikeSpeech || clip.narration {
             decision.kind = .speech
             if clip.narration { decision.note = "narration" }

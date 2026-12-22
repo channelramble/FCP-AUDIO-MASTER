@@ -34,6 +34,8 @@ struct ClipLevels {
     var windows = [Float]()
     /// True for a file with a single channel, which Final Cut plays on both sides at half strength.
     var oneChannel = false
+    /// Which tracks of the file were measured, for measuring parts of the same stretch again.
+    var tracks: LevelMeter.Tracks?
     /// Seconds one entry of `windows` covers.
     static let window = 0.05
 
@@ -247,9 +249,15 @@ enum LevelMeter {
         case unreadable
     }
 
+    /// Which of a file's audio tracks are measured: every one, mixed, or only one of them (`tracks(of:in:)`).
+    enum Tracks: Equatable {
+        case all
+        case one(CMPersistentTrackID)
+    }
+
     /// Measures a stretch of a file's audio. Nil when the file has no sound there, or could not be read.
-    static func levels(of url: URL, from start: Double, duration: Double) async -> ClipLevels? {
-        if case .measured(let levels) = await read(url, from: start, duration: duration) { return levels }
+    static func levels(of url: URL, from start: Double, duration: Double, tracks: Tracks? = nil) async -> ClipLevels? {
+        if case .measured(let levels) = await read(url, from: start, duration: duration, tracks: tracks) { return levels }
         return nil
     }
 
@@ -259,15 +267,19 @@ enum LevelMeter {
     /// The audio is read at the file's own sample rate. Asking the system to change the rate gives slightly
     /// different samples on every read, and a different peak with them.
     /// One track keeps its channels apart, however many it has. Several tracks are mixed to one channel, but a track that
-    /// holds no sound there does not count: with one left, the file is measured as if it had that track alone.
+    /// holds no sound does not count: with one left, the file is measured as if it had that track alone. `which` says so for
+    /// a file several clips are cut from (`tracks(in:)`). Without it only this stretch decides.
     /// A file with a single channel is reported the way Final Cut plays it (`ClipLevels.playedFromOneChannel`).
-    static func read(_ url: URL, from start: Double, duration: Double) async -> Reading {
+    static func read(_ url: URL, from start: Double, duration: Double, tracks which: Tracks? = nil) async -> Reading {
         let asset = AVURLAsset(url: url)
         guard var tracks = try? await asset.loadTracks(withMediaType: .audio) else { return .unreadable }
         guard !tracks.isEmpty else { return .nothing }
-        let range = CMTimeRange(start: CMTime(seconds: max(0, start), preferredTimescale: 48_000),
-                                duration: CMTime(seconds: max(duration, 0.01), preferredTimescale: 48_000))
-        if tracks.count > 1, let only = await onlySounding(tracks, of: asset, in: range) { tracks = [only] }
+        let range = range(from: start, duration: duration)
+        var used = Tracks.all
+        if tracks.count > 1 {
+            if let which { used = which } else { used = await sounding(tracks, of: asset, in: [range]) }
+            if case .one(let id) = used, let track = tracks.first(where: { $0.trackID == id }) { tracks = [track] }
+        }
         guard let reader = try? AVAssetReader(asset: asset) else { return .unreadable }
         // Mixing two channels into one adds them. Two matching channels then read 3 dB high and clip, one-sided sound
         // reads 3 dB low, and channels that are out of phase read as silence. So a stereo file is measured per channel.
@@ -316,35 +328,72 @@ enum LevelMeter {
         // Reading waits on the system's decoder. Swift runs tasks on one thread per processor core, and when every
         // one of those threads waits here the decoder never answers: the whole run stops. So wait on another thread.
         nonisolated(unsafe) let source = reader, samples = output
-        let one = single, channels = many ? nil : count
+        let one = single, channels = many ? nil : count, chosen = used
         return await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
-                let reading = drain(source, samples, channels: channels)
-                if one, case .measured(let levels) = reading { continuation.resume(returning: .measured(levels.playedFromOneChannel)) }
-                else { continuation.resume(returning: reading) }
+                var reading = drain(source, samples, channels: channels)
+                if case .measured(var levels) = reading {
+                    if one { levels = levels.playedFromOneChannel }
+                    levels.tracks = chosen
+                    reading = .measured(levels)
+                }
+                continuation.resume(returning: reading)
             }
         }
     }
 
-    /// The one track of several that holds sound in a stretch. Nil when two or more do, or none.
+    /// Which tracks count, for every file with something to measure in it. Settled once for all the stretches that are used
+    /// of a file: a clip cut where the second microphone is silent must not be measured, and set, in another way than the
+    /// clip before it from the same recording.
+    static func tracks(in stretches: [(url: URL, start: Double, duration: Double)]) async throws -> [URL: Tracks] {
+        var files = [(url: URL, ranges: [CMTimeRange])](), places = [URL: Int]()
+        for stretch in stretches {
+            if places[stretch.url] == nil { places[stretch.url] = files.count; files.append((stretch.url, [])) }
+            files[places[stretch.url]!].ranges.append(range(from: stretch.start, duration: stretch.duration))
+        }
+        var found = [URL: Tracks]()
+        try await withThrowingTaskGroup(of: (URL, Tracks).self) { group in
+            var next = 0
+            func add() {
+                guard next < files.count else { return }
+                let file = files[next]
+                next += 1
+                group.addTask {
+                    try Task.checkCancellation()
+                    let asset = AVURLAsset(url: file.url)
+                    guard let tracks = try? await asset.loadTracks(withMediaType: .audio), tracks.count > 1 else { return (file.url, .all) }
+                    return (file.url, await sounding(tracks, of: asset, in: file.ranges))
+                }
+            }
+            for _ in 0..<8 { add() }
+            for try await (url, tracks) in group { found[url] = tracks; add() }
+        }
+        return found
+    }
+
+    private static func range(from start: Double, duration: Double) -> CMTimeRange {
+        CMTimeRange(start: CMTime(seconds: max(0, start), preferredTimescale: 48_000), duration: CMTime(seconds: max(duration, 0.01), preferredTimescale: 48_000))
+    }
+
+    /// The one track of several that holds sound in these stretches, or all of them when two or more do, or none.
     ///
     /// A camera or recorder writes a track for every input, also for those with nothing plugged in. Until 3.4.2 the silent
     /// ones counted when the tracks were turned down before mixing them: one microphone beside three empty inputs read
     /// 9 dB too quiet and was given far too high an Amount. Only files with several tracks come here, and as soon as a
     /// second track with sound turns up the looking stops: some 8 ms a clip for two live microphones.
-    private static func onlySounding(_ tracks: [AVAssetTrack], of asset: AVAsset, in range: CMTimeRange) async -> AVAssetTrack? {
+    private static func sounding(_ tracks: [AVAssetTrack], of asset: AVAsset, in ranges: [CMTimeRange]) async -> Tracks {
         var only: AVAssetTrack?
         for track in tracks {
             nonisolated(unsafe) let asset = asset, track = track
             // Off Swift's own threads, as for every read (see `read`).
             let sounds = await withCheckedContinuation { continuation in
-                DispatchQueue.global(qos: .userInitiated).async { continuation.resume(returning: holdsSound(track, of: asset, in: range)) }
+                DispatchQueue.global(qos: .userInitiated).async { continuation.resume(returning: ranges.contains { holdsSound(track, of: asset, in: $0) }) }
             }
             guard sounds else { continue }
-            if only != nil { return nil }
+            if only != nil { return .all }
             only = track
         }
-        return only
+        return only.map { .one($0.trackID) } ?? .all
     }
 
     /// Whether a track holds sound in a stretch: more than -70 dB on the whole, the line under which one side of a stereo
