@@ -193,6 +193,31 @@ extension MixTimeline {
         return curved >= mix ? mix : curved
     }
 
+    /// True when a speed change changes nothing: its time map gives every moment from `start` to `end` as itself.
+    ///
+    /// Set back to normal speed, a clip can keep the effect (one in a real project of 496 clips had such a map). Until
+    /// 3.4.2 it still counted as a speed change, and the clip got its neighbours' Amount and not one of its own. The map
+    /// has to be exact to a thousandth of a second, cover the clip and run straight, or the speed change counts.
+    static func keepsTime(_ settings: Data?, from start: Double, to end: Double) -> Bool {
+        guard let settings, let xml = String(data: settings, encoding: .utf8),
+              let map = xml.range(of: "<parameter name=\"Time Map\""),
+              let close = xml.range(of: "</curve>", range: map.upperBound..<xml.endIndex) else { return false }
+        var moments = [Double]()
+        for point in xml[map.upperBound..<close.lowerBound].components(separatedBy: "<keypoint ").dropFirst() {
+            func value(_ name: String) -> String? {
+                guard let open = point.range(of: "<\(name)>"), let end = point.range(of: "</\(name)>", range: open.upperBound..<point.endIndex) else { return nil }
+                return String(point[open.upperBound..<end.lowerBound])
+            }
+            // A time is written as "value timescale flags epoch". Tangents of -1 are ones nobody has set.
+            let time = (value("time") ?? "").split(separator: " ").compactMap { Double($0) }
+            guard time.count >= 2, time[1] > 0, let plays = value("value").flatMap({ Double($0) }), abs(time[0] / time[1] - plays) < 0.001,
+                  value("inputTangentValue") == "-1", value("outputTangentValue") == "-1" else { return false }
+            moments.append(time[0] / time[1])
+        }
+        guard moments.count >= 2, let first = moments.min(), let last = moments.max() else { return false }
+        return first <= start + 0.001 && last >= end - 0.001
+    }
+
     static func switchedOff(_ settings: Data?) -> Bool {
         guard let settings, let xml = String(data: settings, encoding: .utf8),
               let parameter = xml.range(of: "<parameter name="),
@@ -469,10 +494,12 @@ private struct Reader {
         var seen = Set<Int>()
         var queue: [(Int, Int)] = [(clip, 0)]
         let skipped: Set<String> = ["$class", "media", "persistedAnchoredObject", "metadata", "videoEffects", "savedAnalyzingAudioEffects", "effects"]
+        let own = range(clip)
         while let (index, depth) = queue.popLast() {
             guard seen.insert(index).inserted, depth <= 7, seen.count < 600 else { continue }
             let item = archive.fields(index)
             for effect in archive.members(item["intrinsicEffects"]?.uid) {
+                if archive.string(effect, "displayName") == "Retiming", let own, MixTimeline.keepsTime(archive.field(effect, "channelData")?.data, from: own.start, to: own.start + own.duration) { continue }
                 if let name = archive.string(effect, "displayName"), !MixTimeline.switchedOff(archive.field(effect, "channelData")?.data) { names.insert(name) }
                 if archive.string(effect, "displayName") == "Compressor", let settings = MixTimeline.loudnessSettings(archive.field(effect, "channelData")?.data) {
                     loudnessFound = settings

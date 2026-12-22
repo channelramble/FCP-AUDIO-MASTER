@@ -18,6 +18,7 @@ import AVFoundation
         try pictures()
         try auditions()
         try nested()
+        try speed()
         try? FileManager.default.removeItem(at: folder)
         print(failures == 0 ? "All reading checks passed." : "\(failures) reading checks failed.")
         exit(failures == 0 ? 0 : 1)
@@ -297,6 +298,26 @@ import AVFoundation
             }
             let nothing = MixReport.text(project: "Test", timeline: timeline, decisions: plan(timeline, [:]), gains: [:], offline: [], notes: [], targets: MixTargets())
             expect(nothing.contains("2 clips hold other clips"), "a project with no other dialogue names them too")
+        }
+    }
+
+    /// A speed change that was taken back leaves its effect on the clip, with a map that gives every moment as itself (one
+    /// clip of a real project carries one). Such a clip plays at its own speed and is set by its own sound. Any other map
+    /// is a speed change, and so is one that does not cover the clip.
+    static func speed() throws {
+        let maps: [(name: String, moments: [(own: Double, plays: Double)], retimed: Bool)] = [
+            ("As it was", [(10, 10), (20, 20)], false), ("In three parts", [(10, 10), (14, 14), (20, 20)], false),
+            ("Twice as fast", [(10, 10), (20, 30)], true), ("A little slow", [(10, 10), (20, 19.9)], true), ("Backwards", [(10, 20), (20, 10)], true),
+            ("Held in the middle", [(10, 10), (13, 13), (15, 13), (20, 18)], true), ("Shifted", [(10, 12), (20, 22)], true),
+            ("Too short a map", [(10, 10), (15, 15)], true), ("One moment", [(12, 12)], true), ("No map", [], true),
+        ]
+        var copy = ClipFixture()
+        let camera = copy.media("Original Media/talk.mov")
+        let clips = maps.map { map in copy.clip(map.name, media: camera, from: 12, seconds: 6, extra: ["effectStack": speedChange(&copy, map.moments)]) }
+        let timeline = try MixTimeline(clipboard: copy.timeline(clips, seconds: Double(maps.count) * 6))
+        for map in maps {
+            let clip = timeline.clips.first { $0.name == map.name }
+            expect(clip?.retimed == map.retimed, "\(map.name): \(clip?.retimed == true ? "a" : "no") speed change")
         }
     }
 }
