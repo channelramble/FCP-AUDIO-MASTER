@@ -643,9 +643,11 @@ import AppKit
         expect(said == "Balanced 1 music clip. 3 left alone (keyframes, missing file, speed change), see the report.", "music of every kind: \(said)")
         said = await balance()
         expect(said.hasPrefix("Balanced 3 clips. Report"), "none of which concerns the voices: \(said)")
-        fresh(talk().map { clip in var clip = clip; clip.media = recordings["gone.wav"]; return clip })
+        fresh(talk().map { clip in var clip = clip; if clip.id != "A" { clip.media = recordings["gone.wav"] }; return clip })
         said = await balance()
-        expect(said == "No clip was changed. 3 left alone (missing file), see the report.", "every recording missing: \(said)")
+        expect(said == "Balanced 1 clip. 2 left alone (missing file), see the report.", "two recordings missing: \(said)")
+        said = await balance()
+        expect(said == "No clip was changed. 2 left alone (missing file), see the report.", "and again: \(said)")
 
         // The echo command.
         fresh(talk())

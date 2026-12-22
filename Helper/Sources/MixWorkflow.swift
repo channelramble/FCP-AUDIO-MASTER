@@ -192,7 +192,7 @@ struct AudioBalance {
         }
         if decision.levels == nil { return offline.contains(clip.name) ? "missing file" : nil }
         guard decision.kind == .skipped else { return nil }
-        return clip.keyframed ? "keyframes" : clip.retimed ? "speed change" : "Loudness on"
+        return clip.keyframed ? "keyframes" : clip.retimed ? "speed change" : clip.loudness ? "Loudness on" : "could not be listened to"
     }
 
     func run() async throws -> String {
@@ -355,11 +355,10 @@ struct AudioBalance {
             guard plan.allSatisfy({ clip in standing[clip.id].map { Self.same($0, clip) } ?? false }) else {
                 throw CaptionError("The timeline was edited while the balance was reading it, so nothing was changed. Choose the command again.")
             }
+            // A clip the plan does not change may have another volume by now, and keeps it.
             for index in decisions.indices {
-                // The clip as it is now, with what was found out about it by listening.
-                let clip = decisions[index].clip
-                decisions[index].clip = standing[clip.id] ?? clip
-                (decisions[index].clip.narration, decisions[index].clip.partOfMusic, decisions[index].clip.ridden) = (clip.narration, clip.partOfMusic, clip.ridden)
+                guard let clip = standing[decisions[index].clip.id] else { continue }
+                (decisions[index].clip.start, decisions[index].clip.startPad, decisions[index].clip.volume) = (clip.start, clip.startPad, clip.volume)
             }
             original = standing
             undo.see(timeline.clips)
@@ -672,7 +671,7 @@ struct AudioBalance {
             _ = undo.save()
 
             // Clips changed by this run. The undo record can hold more, from earlier runs.
-            let changed = decisions.filter { !unset.contains($0.clip.id) && ($0.change != 0 || $0.gain != 0 || $0.loudnessOff || $0.rideIsNew || $0.loudnessNew) }.count
+            let changed = decisions.filter { $0.change != 0 || $0.gain != 0 || $0.loudnessOff || $0.rideIsNew || $0.loudnessNew }.count
             let text = MixReport.text(project: fcp.projectName, timeline: MixTimeline.keepingOrder(timeline), decisions: decisions, gains: gains, offline: measured.offline, notes: notes, targets: targets,
                                       origin: driver.origin ?? 0, dropFrame: driver.dropFrame, scope: scope, wanted: levels)
             let folder = FileManager.default.urls(for: .moviesDirectory, in: .userDomainMask)[0].appendingPathComponent("Audio Balance Reports", isDirectory: true)
@@ -689,7 +688,9 @@ struct AudioBalance {
             }
             let songs = Set(decisions.filter { $0.kind == .music }.compactMap(\.clip.mediaKey))
             let alone = decisions.compactMap { Self.leftAlone($0, scope: scope, seconds: Double($0.clip.frames) * frameSeconds, songs: songs, offline: measured.offline) }
-            result = Self.closing(scope, changed: changed, missed: decisions.filter { unset.contains($0.clip.id) }.count, alone: alone)
+            // A clip that got only part of its change is counted with the ones that could not be reached.
+            let partly = decisions.filter { unset.contains($0.clip.id) && ($0.change != 0 || $0.gain != 0 || $0.loudnessOff || $0.rideIsNew || $0.loudnessNew) }.count
+            result = Self.closing(scope, changed: changed - partly, missed: decisions.filter { unset.contains($0.clip.id) }.count, alone: alone)
         } catch {
             _ = undo.save()
             await driver.restoreView(selecting: selection)
