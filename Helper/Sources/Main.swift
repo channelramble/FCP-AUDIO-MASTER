@@ -393,21 +393,28 @@ final class CaptionService: NSObject, NSApplicationDelegate {
         }
     }
 
+    /// Gives up on the running caption at its limit (`CaptionLimit`). Called again when the limit has moved.
+    private func watch(_ limit: CaptionLimit) {
+        let mine = generation
+        watchdog?.invalidate()
+        watchdog = Timer.scheduledTimer(withTimeInterval: max(0, limit.ends.timeIntervalSinceNow), repeats: false) { _ in
+            Task { @MainActor in if self.generation == mine, self.job != nil { self.giveUp(silently: false) } }
+        }
+    }
+
     private func start(rehearsal: URL?) {
         guard job == nil else { return }
         exit?.invalidate()
         // Return to the caller first: Final Cut cannot answer accessibility requests while it waits on the service.
         generation += 1
         let mine = generation
-        captionBegan = Date()
+        let limit = CaptionLimit()
+        captionBegan = limit.began
         CaptionLog.note("caption asked for")
         // Whisper starts loading now, while the clip is copied and heard the first time.
-        if SecondOpinion.available, WhisperServer.tool != nil { WhisperServer.shared.warm(language: UserDefaults.standard.string(forKey: "language") ?? "en-US") }
-        // A caption takes a second or two. One that has not come back in 45 is stuck, and must not block the next.
-        watchdog?.invalidate()
-        watchdog = Timer.scheduledTimer(withTimeInterval: 45, repeats: false) { _ in
-            Task { @MainActor in if self.generation == mine, self.job != nil { self.giveUp(silently: false) } }
-        }
+        let language = UserDefaults.standard.string(forKey: "language") ?? "en-US"
+        if SecondOpinion.available, SecondOpinion.hears(language), WhisperServer.tool != nil { WhisperServer.shared.warm(language: language) }
+        watch(limit)
         job = Task { @MainActor [weak self] in
             guard let self else { return }
             var failed = false
@@ -418,6 +425,8 @@ final class CaptionService: NSObject, NSApplicationDelegate {
                 workflow.rehearsal = rehearsal
                 workflow.again = again
                 workflow.onlyProject = onlyProject
+                workflow.limit = limit
+                workflow.limited = { [weak self] in if self?.generation == mine { self?.watch($0) } }
                 message = try await workflow.run()
             } catch {
                 failed = true

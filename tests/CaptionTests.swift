@@ -52,6 +52,36 @@ import Foundation
         expect(CaptionBuilder.text(CaptionBuilder.words(clear, from: 0.9, to: 1.8)) == "ring this up.", "clear edge word stays out")
         expect(CaptionBuilder.quoted("“Already quoted”") == "\"Already quoted\"", "one pair of quotes")
 
+        // Someone quoting someone else. Until 3.4.2 every mark came off both ends of the text, whether they belonged together or
+        // not, and one of a pair was lost. Now the caption's own marks are double, and a pair inside them single.
+        for (heard, caption) in [
+            ("He was like, \"What?\"", "\"He was like, 'What?'\""), ("\"Stop!\" he said.", "\"'Stop!' he said.\""), ("“Hi” and “bye”", "\"'Hi' and 'bye'\""),
+            ("\"Hi\" and \"bye\"", "\"'Hi' and 'bye'\""), ("She said “no,” twice.", "\"She said 'no,' twice.\""), ("“He said “hi” to me.”", "\"He said 'hi' to me.\""),
+            ("\"\"Twice wrapped\"\"", "\"Twice wrapped\""), ("“ Room inside ”", "\"Room inside\""), ("Er sagte: „Was?“", "\"Er sagte: 'Was?'\""), ("(\"Really?\")", "\"('Really?')\""),
+            // Half of a quotation that was divided over two captions has nothing to pair with.
+            ("And he was like, \"I don't know.", "\"And he was like, I don't know.\""), ("Maybe tomorrow.\"", "\"Maybe tomorrow.\""), ("“Well", "\"Well\""),
+            // Nothing to change.
+            ("It's what you're after, isn't it?", "\"It's what you're after, isn't it?\""), ("  spaces around ", "\"spaces around\""), ("", "\"\""), ("\"", "\"\""),
+        ] {
+            expect(CaptionBuilder.quoted(heard) == caption, "quoted: \(heard) gives \(CaptionBuilder.quoted(heard)), not \(caption)")
+        }
+        let reported = CaptionBuilder.titles(words: words([(0, 0.3, "And"), (0.3, 0.5, "he"), (0.5, 0.7, "was"), (0.7, 0.9, "like,"), (0.9, 1.1, "\"I"), (1.1, 1.3, "don't"), (1.3, 1.6, "know."), (1.6, 1.9, "Maybe"), (1.9, 2.4, "tomorrow.\"")]), clipStart: 0, clipFrames: 180, frame: frame)
+        expect(reported.map(\.text) == ["\"And he was like, I don't know.\"", "\"Maybe tomorrow.\""], "a quotation over two captions leaves no stray mark: \(reported.map(\.text))")
+
+        // Japanese and Chinese are written without spaces, and end a sentence with a full stop of their own. Until 3.4.2 there
+        // was a space between every two words, and the sentences ran together. Korean has spaces.
+        func spaced(_ list: [String]) -> [String] { CaptionBuilder.titles(words: list.enumerated().map { SpokenWord(text: $0.element, start: Double($0.offset) * 0.4, end: Double($0.offset) * 0.4 + 0.4) }, clipStart: 0, clipFrames: list.count * 12, frame: 1.0 / 30).map(\.text) }
+        let japanese = spaced(["今日", "は", "天気", "が", "いい", "です", "ね", "。", "散歩", "に", "行き", "ましょう", "。"])
+        expect(japanese == ["\"今日は天気がいいですね。\"", "\"散歩に行きましょう。\""], "Japanese: \(japanese)")
+        let chinese = spaced(["你", "好", "吗", "？", "我", "很", "好", "！", "谢谢"])
+        expect(chinese == ["\"你好吗？\"", "\"我很好！\"", "\"谢谢\""], "Chinese: \(chinese)")
+        let mixed = spaced(["この", "カメラ", "は", "USB", "port", "が", "あります", "。"])
+        expect(mixed == ["\"このカメラは USB port があります。\""], "other letters keep their spaces: \(mixed)")
+        let korean = spaced(["오늘", "날씨가", "좋네요."])
+        expect(korean == ["\"오늘 날씨가 좋네요.\""], "Korean: \(korean)")
+        let run = spaced(Array(repeating: "今日", count: 24))
+        expect(run.count == 2 && run[0].count == run[1].count, "a long sentence is divided in its middle: \(run)")
+
         // The property-list writer round-trips keyed-archive references.
         let sample = Plist.dict(["a": .array([.uid(3), .int(-1), .int(70000), .real(2160), .bool(true), .string("né"), .data(Data([1, 2, 3]))]), "s": .set([.string("x")])])
         let reread = try BinaryPlist.read(BinaryPlist.write(sample))
@@ -167,7 +197,85 @@ import Foundation
         let silentCopy = silent.timeline([still], seconds: 2)
         expect(read(silentCopy) == "“Mute” has no audio to transcribe.", "a clip without sound says so: \(read(silentCopy))")
 
+        // A clip at another speed. Final Cut keeps the speed as an effect with a map of times, and gives the clip's own times and
+        // lengths in timeline time. Until 3.4.2 no such clip was noticed, and the caption came from another part of the recording.
+        func timed(_ map: [(clip: Double, media: Double)]?, onPicture: Bool = false) -> String {
+            var desk = ClipFixture()
+            let film = desk.media("Original Media/talk.mov")
+            let speed = map.map { desk.speed($0) }
+            let plays = onPicture ? desk.filmed("Talk", media: film, from: 14, seconds: 2, speed: speed)
+                                  : desk.clip("Talk", media: film, from: 14, seconds: 2, extra: speed.map { ["audioEffects": $0, "videoEffects": $0] } ?? [:])
+            return read(desk.timeline([plays], seconds: 2))
+        }
+        let asRecorded = "Talk Original Media/talk.mov 14.00 50", refused = "“Talk” has a speed change. Captions need a clip at normal speed."
+        expect(timed(nil) == asRecorded, "a clip nobody touched: \(timed(nil))")
+        expect(timed([(0, 0), (40, 20)]) == refused, "a clip at half speed is refused: \(timed([(0, 0), (40, 20)]))")
+        expect(timed([(0, 0), (10, 20)]) == refused, "a clip at twice the speed is refused: \(timed([(0, 0), (10, 20)]))")
+        expect(timed([(0, 20), (20, 0)]) == refused, "a clip played backwards is refused: \(timed([(0, 20), (20, 0)]))")
+        expect(timed([(0, 0), (10, 5), (15, 15)]) == refused, "slow and then fast is refused, though it ends where it would have: \(timed([(0, 0), (10, 5), (15, 15)]))")
+        // The effect stays on a clip that was put back to 100 %. Such a clip plays as recorded.
+        expect(timed([(100, 7200), (120.95, 7220.95)]) == asRecorded, "a clip at 100 % is captioned: \(timed([(100, 7200), (120.95, 7220.95)]))")
+        expect(timed([]) == asRecorded, "a map that says nothing changes nothing: \(timed([]))")
+        expect(timed([(0, 0), (40, 20)], onPicture: true) == asRecorded, "a slowed picture beside sound at its own speed is captioned: \(timed([(0, 0), (40, 20)], onPicture: true))")
+
+        // A clip whose own file is out of reach is not captioned from another file of the same name. Cameras number their
+        // files alike, so two events can each hold a C0001. A stand-in library, held open by this program as Final Cut holds
+        // its own open.
+        let desk = FileManager.default.temporaryDirectory.appendingPathComponent("caption-tests-\(UUID().uuidString)")
+        func event(_ library: String, _ name: String, _ file: String, bytes: Int?) throws {
+            let folder = desk.appendingPathComponent("\(library).fcpbundle/\(name)/Original Media")
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            // No bytes: a link to a drive that is not there.
+            if let bytes { try Data(count: bytes).write(to: folder.appendingPathComponent(file)) }
+            else { try FileManager.default.createSymbolicLink(at: folder.appendingPathComponent(file), withDestinationURL: desk.appendingPathComponent("no such drive/\(file)")) }
+        }
+        try event("One", "Monday", "C0001.MP4", bytes: nil)
+        try event("One", "Tuesday", "C0001.MP4", bytes: 5000)
+        try event("One", "Tuesday", "C0002.MP4", bytes: 6000)
+        try event("Two", "Friday", "C0003.MP4", bytes: 7000)
+        try event("Two", "Friday", "C0002.MP4", bytes: 8000)
+        var held = [FileHandle]()
+        for library in ["One", "Two"] {
+            let settings = desk.appendingPathComponent("\(library).fcpbundle/Settings.plist")
+            try PropertyListSerialization.data(fromPropertyList: ["libraryID": "id-\(library)"], format: .xml, options: 0).write(to: settings)
+            held.append(try FileHandle(forReadingFrom: settings))
+        }
+        func found(_ file: String, in library: String?, size: Int64?) -> String {
+            let url = MediaLocator.find(relativePath: "Original Media/\(file)", libraryID: library, fileSize: size, editor: getpid())
+            return url.map { $0.deletingLastPathComponent().deletingLastPathComponent().lastPathComponent } ?? "offline"
+        }
+        expect(found("C0001.MP4", in: "id-One", size: 123_456_789) == "offline", "the other event's file of that name is not taken: \(found("C0001.MP4", in: "id-One", size: 123_456_789))")
+        expect(found("C0003.MP4", in: "id-One", size: 123_456_789) == "offline", "nor one from another library: \(found("C0003.MP4", in: "id-One", size: 123_456_789))")
+        expect(found("C0001.MP4", in: "id-One", size: 5000) == "Tuesday", "the file of the right size is found: \(found("C0001.MP4", in: "id-One", size: 5000))")
+        expect(found("C0002.MP4", in: "id-One", size: 8000) == "Friday", "also in another library: \(found("C0002.MP4", in: "id-One", size: 8000))")
+        expect(found("C0002.MP4", in: "id-One", size: 6001) == "Tuesday", "the only file of that name in the clip's library may have changed its size: \(found("C0002.MP4", in: "id-One", size: 6001))")
+        expect(found("C0002.MP4", in: "id-One", size: nil) == "Tuesday" && found("C0003.MP4", in: "id-One", size: nil) == "Friday", "with no size to go by, the clip's library first and then the others")
+        expect(found("C0009.MP4", in: "id-One", size: 5000) == "offline", "a file that is nowhere is not found")
+        for handle in held { try handle.close() }
+        try FileManager.default.removeItem(at: desk)
+
         print(failures == 0 ? "All caption checks passed." : "\(failures) caption checks failed.")
         exit(failures == 0 ? 0 : 1)
+    }
+}
+
+extension ClipFixture {
+    /// The speed of a clip as Final Cut stores it: which moment of the recording plays at which moment of the clip's clock.
+    mutating func speed(_ map: [(clip: Double, media: Double)]) -> Plist {
+        let points = map.map { "<keypoint interpolation=\"18\" flags=\"128\">\n<time>\(Int64(($0.clip * 600).rounded())) 600 1 0</time>\n<value>\($0.media)</value>\n<inputTangentTime>0</inputTangentTime>\n</keypoint>\n" }.joined()
+        let xml = "<parameter name=\"Retiming\" id=\"1\" factoryID=\"3\"><parameter name=\"Time Map\" id=\"1002\" factoryID=\"6\">\n<curve type=\"1\" default=\"0\" value=\"0\" round=\"0\">\n"
+            + "<numberOfKeypoints>\(map.count)</numberOfKeypoints>\n\(points)</curve>\n</parameter>\n<parameter name=\"Speed\" id=\"1007\" factoryID=\"6\"><curve type=\"0\" default=\"100\" value=\"100\" round=\"0\"/></parameter></parameter>"
+        let data = add(.data(Data(xml.utf8)))
+        let effect = object("FFRetimingAudioEffect", ["displayName": .string("Retiming"), "channelData": data])
+        return object("FFEffectStack", ["intrinsicEffects": list([effect])])
+    }
+
+    /// A clip whose picture and sound are pieces of their own, the sound hung on the picture. `speed` is the picture's.
+    mutating func filmed(_ name: String, media: Plist, from: Double, seconds: Double, speed: Plist?) -> Plist {
+        let sound = object("FFAnchoredMediaComponent", ["displayName": .string(name + " - a1"), "hasVideo": .bool(false), "hasAudio": .bool(true), "media": media, "clippedRange": Self.range(0, 600), "anchorPair": .string("{(0/1),(0/1)}")])
+        var fields: [String: Plist] = ["displayName": .string(name + " - v1"), "hasVideo": .bool(true), "hasAudio": .bool(false), "media": media, "clippedRange": Self.range(0, 600), "anchoredItems": list([sound])]
+        if let speed { fields["effectStack"] = speed }
+        let picture = object("FFAnchoredMediaComponent", fields)
+        return object("FFAnchoredCollection", ["displayName": .string(name), "persistentID": .string("id-" + name), "clippedRange": Self.range(from, seconds), "unclippedStart": .string("0/1"), "containedItems": list([picture])])
     }
 }

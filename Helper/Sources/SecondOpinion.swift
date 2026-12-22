@@ -67,6 +67,10 @@ enum SecondOpinion {
         return tool != nil && model != nil
     }
 
+    /// Whether Whisper is asked in a language. Not in Japanese and Chinese: it writes them without spaces, so all it heard
+    /// counted as one word and became one caption over the whole clip. Apple's words stand there, as before 3.2.
+    static func hears(_ language: String) -> Bool { !["ja", "zh", "yue"].contains(code(for: language)) }
+
     /// Whether Whisper's hearing of a clip is to be used: when Apple heard nothing, or its confidence is outside the
     /// band in which its own words are the better ones.
     static func needed(_ words: [SpokenWord]) -> Bool {
@@ -149,7 +153,20 @@ enum SecondOpinion {
                 var run = index
                 while run < texts.count, match[run] == nil { run += 1 }
                 let until = run < texts.count ? max(clock, inside(theirs[match[run]!].start)) : end
-                for word in spread(Array(texts[index..<run]), from: clock, to: max(until, clock + 0.001)) { times.append((word.start, word.end)) }
+                // Where Apple heard something else in that place, only written differently ("Okay" for "Ok"), the words sound
+                // when that did. Until 3.4.2 they took all the time since the last word in common, a pause included, and
+                // their caption came up seconds early.
+                var from = clock, to = until
+                let near = (index > 0 ? match[index - 1]! + 1 : 0)..<(run < texts.count ? match[run]! : theirs.count)
+                if let first = near.first, let last = near.last {
+                    from = min(until, max(clock, inside(theirs[first].start)))
+                    to = max(from, min(until, inside(theirs[last].end)))
+                    // Not in less time than it takes to say them, where there is room: Apple may have made out one short word of many.
+                    let least = 0.06 * Double(texts[index..<run].reduce(0) { $0 + $1.count + 1 })
+                    to = max(to, min(until, from + least))
+                    from = min(from, max(clock, to - least))
+                }
+                for word in spread(Array(texts[index..<run]), from: from, to: max(to, from + 0.001)) { times.append((word.start, word.end)) }
                 clock = until
                 index = run
             }
@@ -177,7 +194,7 @@ enum SecondOpinion {
     }
 
     /// Runs the tool on a 16 kHz sound file and returns the words it heard. Throws when the tool fails or takes too long.
-    static func hear(_ sound: URL, language: String) async throws -> [String] {
+    static func hear(_ sound: URL, language: String, within seconds: Double = 40) async throws -> [String] {
         guard let tool, let model else { throw CaptionError("Whisper is not installed.") }
         let base = FileManager.default.temporaryDirectory.appendingPathComponent("fcp-audio-master-\(UUID().uuidString)")
         let output = base.appendingPathExtension("json")
@@ -191,8 +208,8 @@ enum SecondOpinion {
         let status: Int32 = try await withCheckedThrowingContinuation { continuation in
             running.terminationHandler = { continuation.resume(returning: $0.terminationStatus) }
             do { try running.run() } catch { running.terminationHandler = nil; continuation.resume(throwing: error); return }
-            // A caption that has not come back in 45 seconds is given up on anyway. Do not leave the tool running past that.
-            DispatchQueue.global().asyncAfter(deadline: .now() + 40) { if running.isRunning { running.terminate() } }
+            // The caption does not wait for the tool any longer than this. Do not leave it running past that.
+            DispatchQueue.global().asyncAfter(deadline: .now() + seconds) { if running.isRunning { running.terminate() } }
         }
         guard status == 0, let json = try? Data(contentsOf: output) else { throw CaptionError("Whisper did not finish (status \(status)).") }
         return parse(json)
@@ -200,8 +217,13 @@ enum SecondOpinion {
 
     /// The clip's words by Whisper, when they are the ones to use (`needed`) and Whisper has something to offer.
     /// Nil otherwise: then the words stay as they are. The words come back with Apple's times (`timed`).
-    static func words(beside heard: [SpokenWord], media: URL, from start: Double, to end: Double, language: String) async -> [SpokenWord]? {
-        guard available, needed(heard), end > start else { return nil }
+    ///
+    /// Everything Whisper does shares one deadline: loading the model, the server's answer, and the tool in its place. Until
+    /// 3.4.2 each had a time of its own. On a long clip or a slow Mac they added up to more than the caption had, and it was
+    /// given up on with Apple's words long ready.
+    static func words(beside heard: [SpokenWord], media: URL, from start: Double, to end: Double, language: String, until deadline: Date = Date().addingTimeInterval(110)) async -> [SpokenWord]? {
+        func left() -> Double { deadline.timeIntervalSinceNow }
+        guard available, hears(language), needed(heard), end > start, left() > 1 else { return nil }
         guard let samples = try? await Transcriber.extract(media, from: start, to: end), let sound = try? Transcriber.write(samples) else { return nil }
         defer { try? FileManager.default.removeItem(at: sound) }
         // The server, with the model already loaded, when there is one. The command-line tool otherwise, or when the
@@ -209,17 +231,36 @@ enum SecondOpinion {
         var texts = [String]()
         if WhisperServer.tool != nil {
             WhisperServer.shared.warm(language: language)
-            if await WhisperServer.shared.ready(within: 30), let heard = try? await WhisperServer.shared.hear(sound) { texts = heard }
+            if await WhisperServer.shared.ready(within: min(30, left())), let heard = try? await WhisperServer.shared.hear(sound, within: max(1, left())) { texts = heard }
             // A caption that was given up on leaves the server alone: the caption that replaced it is using it.
             else if !Task.isCancelled { WhisperServer.shared.stop() }
         }
         if Task.isCancelled { return nil }
-        if texts.isEmpty, !WhisperServer.shared.isRunning, let heard = try? await hear(sound, language: language) { texts = heard }
+        // The tool loads the model anew, which takes seconds. With none to spare it is not begun.
+        if texts.isEmpty, left() > 3, !WhisperServer.shared.isRunning, let heard = try? await hear(sound, language: language, within: left()) { texts = heard }
         guard !texts.isEmpty, !Task.isCancelled else { return nil }
         let said = texts.joined(separator: " ").lowercased().filter { $0.isLetter || $0 == " " }.trimmingCharacters(in: .whitespaces)
         if heard.isEmpty, phantoms.contains(said) { return nil }
         return timed(texts, beside: heard, from: start, to: end)
     }
+}
+
+/// How long a caption may take before it is given up on.
+///
+/// A caption takes a second or two, and one that has not come back in 45 is stuck and must not block the next. A long clip
+/// takes longer to hear, so its caption has 15 % of the clip's length besides. Until 3.4.2 the limit was 45 seconds for
+/// every clip: a talk of a quarter of an hour ran into it each time, and trying again did the same work to the same end.
+struct CaptionLimit {
+    /// When the caption was asked for.
+    private(set) var began = Date()
+    /// The clip's length in seconds, once the clip has been read.
+    var clip = 0.0
+
+    /// When the caption is given up on.
+    var ends: Date { began.addingTimeInterval(45 + clip * 0.15) }
+    /// When Whisper must have answered (`SecondOpinion.words`): early enough to paste what Apple heard. A long clip has
+    /// hundreds of captions, and those take Final Cut a while.
+    var whisperEnds: Date { ends.addingTimeInterval(-6 - clip * 0.02) }
 }
 
 /// Whisper kept loaded between captions: whisper.cpp's own server, on this Mac only, started when the first caption
@@ -319,7 +360,8 @@ final class WhisperServer: @unchecked Sendable {
 
     private static let session: URLSession = {
         let configuration = URLSessionConfiguration.ephemeral
-        configuration.timeoutIntervalForRequest = 40
+        // Every request sets a time of its own.
+        configuration.timeoutIntervalForRequest = 3600
         configuration.waitsForConnectivity = false
         return URLSession(configuration: configuration)
     }()
@@ -338,8 +380,8 @@ final class WhisperServer: @unchecked Sendable {
         return false
     }
 
-    /// The words the server hears in a 16 kHz sound file.
-    func hear(_ sound: URL) async throws -> [String] {
+    /// The words the server hears in a 16 kHz sound file. Throws when it has not answered within the time.
+    func hear(_ sound: URL, within seconds: Double = 40) async throws -> [String] {
         guard let address else { throw CaptionError("Whisper is not running.") }
         let boundary = "fcp-audio-master-\(UUID().uuidString)"
         var body = Data()
@@ -354,6 +396,7 @@ final class WhisperServer: @unchecked Sendable {
         body += Data("\r\n--\(boundary)--\r\n".utf8)
         var request = URLRequest(url: address.appendingPathComponent("inference"))
         request.httpMethod = "POST"
+        request.timeoutInterval = seconds
         request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
         let (data, response) = try await Self.session.upload(for: request, from: body)
         guard (response as? HTTPURLResponse)?.statusCode == 200,

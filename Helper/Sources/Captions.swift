@@ -16,10 +16,28 @@ enum CaptionBuilder {
     /// A silence this long starts a new caption.
     static let pause = 0.8
 
+    /// A caption's words between one pair of straight double quotes. Marks that wrap the whole text already come off. Marks
+    /// left inside are someone quoting someone else: a pair becomes single quotes, and a mark without a partner is dropped,
+    /// being half of a quotation that was divided over two captions. Until 3.4.2 every mark at either end came off, so
+    /// one of a pair was lost: He was like, "What?
     static func quoted(_ text: String) -> String {
-        let marks = CharacterSet(charactersIn: "\"“”")
-        let body = text.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: marks)
-        return "\"" + body + "\""
+        let marks: Set<Character> = ["\"", "“", "”", "„"]
+        let body = Array(text.trimmingCharacters(in: .whitespacesAndNewlines))
+        var partner = [Int: Int](), open = [Int]()
+        for index in body.indices where marks.contains(body[index]) {
+            // A mark before a word opens and one after a word closes. When the place does not say, the mark itself does.
+            let before = body[..<index].last { !marks.contains($0) }, after = body[(index + 1)...].first { !marks.contains($0) }
+            let leads = before.map { $0.isWhitespace || "([{—–-/".contains($0) } ?? true, ends = after?.isWhitespace ?? true
+            let opens = leads != ends ? leads : body[index] == "”" ? false : body[index] == "\"" ? open.isEmpty : true
+            if opens { open.append(index) } else if let start = open.popLast() { partner[start] = index; partner[index] = start }
+        }
+        var inside = body.indices
+        while let first = inside.first, let last = inside.last {
+            if body[first].isWhitespace { inside.removeFirst() } else if body[last].isWhitespace { inside.removeLast() }
+            else if first < last, partner[first] == last { inside = inside.dropFirst().dropLast() } else { break }
+        }
+        let words = String(inside.compactMap { !marks.contains(body[$0]) ? body[$0] : partner[$0] == nil ? nil : "'" })
+        return "\"" + words.trimmingCharacters(in: .whitespacesAndNewlines) + "\""
     }
 
     /// Below this confidence the recognizer's timing for a word is loose, as with a quiet or distant voice.
@@ -145,12 +163,25 @@ enum CaptionBuilder {
         return sentences.flatMap(split)
     }
 
-    static func text(_ words: [SpokenWord]) -> String { words.map { written($0.text) }.joined(separator: " ") }
+    static func text(_ words: [SpokenWord]) -> String {
+        words.map { written($0.text) }.reduce(into: "") { line, word in line += (line.isEmpty ? "" : gap(line, word)) + word }
+    }
+
+    /// What stands between two words: a space, and nothing between two Chinese or Japanese characters. Korean has spaces.
+    private static func gap(_ left: String, _ right: String) -> String {
+        func spaceless(_ letter: Unicode.Scalar?) -> Bool {
+            switch letter?.value ?? 0 {
+            case 0x3000...0x312F, 0x31F0...0x31FF, 0x3400...0x4DBF, 0x4E00...0x9FFF, 0xF900...0xFAFF, 0xFF01...0xFF9F, 0x20000...0x3FFFF: return true
+            default: return false
+            }
+        }
+        return spaceless(left.unicodeScalars.last) && spaceless(right.unicodeScalars.first) ? "" : " "
+    }
 
     private static func endsSentence(_ text: String) -> Bool {
         let closers = CharacterSet(charactersIn: "\"”’')]")
         guard let last = text.trimmingCharacters(in: closers).last else { return false }
-        return last == "." || last == "?" || last == "!" || last == "…"
+        return ".?!…。？！".contains(last)
     }
 
     private static func split(_ words: [SpokenWord]) -> [[SpokenWord]] {
@@ -160,7 +191,7 @@ enum CaptionBuilder {
         var bestScore = Double.infinity
         var length = 0
         for index in 1..<words.count {
-            length += words[index - 1].text.count + (index > 1 ? 1 : 0)
+            length += words[index - 1].text.count + (index > 1 ? gap(words[index - 2].text, words[index - 1].text).count : 0)
             // Prefer the middle of the sentence, and a clause boundary over a bare word gap.
             var score = abs(Double(length) - Double(total) / 2)
             if let mark = words[index - 1].text.last, ",;:—–".contains(mark) { score -= Double(total) * 0.2 }

@@ -43,6 +43,33 @@ extension KeyedArchive {
         guard !hung.isEmpty, hung.allSatisfy({ className($0) == "FFAnchoredMediaComponent" && fields($0)["hasVideo"]?.bool != true }) else { return false }
         return fields(index)["audioComponentsLayoutMap"] != nil || hung.count == 1
     }
+
+    /// Whether an item plays at another speed than it was recorded. Final Cut keeps the speed as an effect named
+    /// "Retiming" with a "Time Map": points that say which moment of the recording plays at which moment of the item's
+    /// own clock. The effect also stays on an item that was put back to 100 %, so its presence says nothing. The map does:
+    /// between any two of its points as much of the recording must go by as time.
+    func hasSpeedChange(_ index: Int) -> Bool {
+        let effects = ["audioEffects", "videoEffects", "effectStack"].flatMap { key in reference(index, key).map { members(reference($0, "intrinsicEffects")) } ?? [] }
+        return effects.contains { effect in
+            guard string(effect, "displayName") == "Retiming" || className(effect).hasPrefix("FFRetiming"),
+                  let xml = field(effect, "channelData")?.data.flatMap({ String(data: $0, encoding: .utf8) }),
+                  let name = xml.range(of: "name=\"Time Map\""), let end = xml.range(of: "</curve>", range: name.upperBound..<xml.endIndex) else { return false }
+            func number(_ tag: String, in point: String) -> String? {
+                guard let open = point.range(of: "<\(tag)>"), let close = point.range(of: "</\(tag)>", range: open.upperBound..<point.endIndex) else { return nil }
+                return String(point[open.upperBound..<close.lowerBound])
+            }
+            let points = xml[name.upperBound..<end.lowerBound].components(separatedBy: "<keypoint ").dropFirst().compactMap { point -> (time: Double, media: Double)? in
+                // A time is written "value timescale flags epoch".
+                let time = number("time", in: point)?.split(separator: " ").compactMap { Double($0) } ?? []
+                guard time.count >= 2, time[1] > 0, let media = number("value", in: point).flatMap({ Double($0) }) else { return nil }
+                return (time[0] / time[1], media)
+            }
+            return zip(points, points.dropFirst()).contains { here, next in
+                let time = next.time - here.time, media = next.media - here.media
+                return abs(media - time) > max(0.005, abs(time) * 0.001)
+            }
+        }
+    }
 }
 
 /// The selected timeline clip, read from what Final Cut puts on the clipboard for it.
@@ -162,6 +189,12 @@ struct SourceClip {
         }
         guard let component, let reference = archive.reference(component, "media") else {
             throw CaptionError("“\(name)” has no media file to transcribe.")
+        }
+        // Until 3.4.2 only the test above looked for a speed change, and it never found one: the clip's length and its range
+        // are both in timeline time. The caption then came from another part of the recording, or the clip was said to lie
+        // outside its media file.
+        guard !archive.hasSpeedChange(clip), !archive.hasSpeedChange(component) else {
+            throw CaptionError("“\(name)” has a speed change. Captions need a clip at normal speed.")
         }
         let identifier = archive.string(reference, "mediaIdentifier")
         let assets = archive.members(archive.top["media"]?.uid)
