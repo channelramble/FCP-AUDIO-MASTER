@@ -1,6 +1,63 @@
 import AVFoundation
 import Speech
 
+/// The fetching of Apple's speech model, which macOS does the first time a language is used.
+///
+/// It is a task of its own, there is only ever one, and giving up on a caption does not end it. Until 3.4.2 the caption that
+/// needed the model fetched it: that had to be over within the caption's 45 seconds, a second press ended it, and all the
+/// screen ever said was that captioning took too long.
+@MainActor enum SpeechModel {
+    static let notice = "Fetching Apple's speech model. This happens once and can take a few minutes."
+    static let failure = "Apple's speech model could not be fetched. Check the internet connection and the free space on this Mac, then press ⇧⌘J again."
+    /// What the system said when a fetch failed last, for the log.
+    private(set) static var fault = ""
+    /// A fetch that has not moved for this many seconds is given up on, or every later caption would wait for it for good.
+    static var stall: TimeInterval = 300
+
+    private static var running: Task<Void, Error>?
+    private static var began = Date()
+    private static var progress: () -> Double = { 0 }
+    private static var count = 0
+
+    /// Whether the model is being fetched. macOS may be asked for a model it already has, and is done at once: only a fetch
+    /// that takes longer than that is worth a message.
+    static var isFetching: Bool { running != nil && Date().timeIntervalSince(began) > 2 }
+
+    /// Waits for `work` to fetch the model, or for the fetch that is already going on: false then, and `work` is not done.
+    static func fetch(progress: @escaping () -> Double, waiting: (Bool) -> Void, _ work: @escaping () async throws -> Void) async throws -> Bool {
+        let ours = running == nil
+        if ours {
+            count += 1
+            let number = count
+            (began, self.progress, fault) = (Date(), progress, "")
+            running = Task {
+                defer { if count == number { running = nil } }
+                try await work()
+            }
+        }
+        guard let task = running else { return false }
+        var said = false, seen = self.progress(), moved = Date()
+        defer { if said { waiting(false) } }
+        while running == task {
+            if !said, isFetching { said = true; waiting(true) }
+            if self.progress() != seen { seen = self.progress(); moved = Date() }
+            if Date().timeIntervalSince(moved) > stall {
+                task.cancel()
+                running = nil
+                fault = "no progress for \(Int(stall)) s"
+                throw CaptionError(failure)
+            }
+            // Whoever is given up on leaves here. The fetch goes on.
+            try await Task.sleep(nanoseconds: 100_000_000)
+        }
+        do { try await task.value } catch {
+            fault = String(describing: error)
+            throw CaptionError(failure)
+        }
+        return ours
+    }
+}
+
 /// Recognizes speech on this Mac with the system's on-device model.
 enum Transcriber {
     /// Seconds of audio heard before and after the clip. A cut that lasts under a second
@@ -85,9 +142,11 @@ enum Transcriber {
     }
 
     /// Languages whose speech model is known to be installed, so the check is made once and not at every caption.
-    private static var installed = Set<String>()
+    @MainActor private static var installed = Set<String>()
 
-    private static func locale(for language: String) async throws -> Locale {
+    /// The system's name for a language, with its speech model on this Mac. `waiting` hears when the model has to be fetched
+    /// first, and when that is over (`SpeechModel`).
+    @MainActor @discardableResult static func locale(for language: String, waiting: (Bool) -> Void = { _ in }) async throws -> Locale {
         guard SpeechTranscriber.isAvailable else { throw CaptionError("This Mac cannot transcribe speech on device.") }
         let requested = Locale(identifier: language)
         guard let locale = await SpeechTranscriber.supportedLocale(equivalentTo: requested) else {
@@ -95,9 +154,11 @@ enum Transcriber {
         }
         if !installed.contains(locale.identifier) {
             let transcriber = SpeechTranscriber(locale: locale, transcriptionOptions: [], reportingOptions: [], attributeOptions: [.audioTimeRange])
-            if let request = try await AssetInventory.assetInstallationRequest(supporting: [transcriber]) {
-                // First use of a language downloads Apple's speech model once.
-                try await request.downloadAndInstall()
+            // First use of a language downloads Apple's speech model once. Asked again after waiting for a fetch that was
+            // already going on: that may have been for another language.
+            var ours = false
+            while !ours, let request = try await AssetInventory.assetInstallationRequest(supporting: [transcriber]) {
+                ours = try await SpeechModel.fetch(progress: { request.progress.fractionCompleted }, waiting: waiting) { try await request.downloadAndInstall() }
             }
             installed.insert(locale.identifier)
         }

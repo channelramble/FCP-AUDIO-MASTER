@@ -32,9 +32,10 @@ struct CaptionWorkflow {
         let existing = fcp.captions()
         status("Captioning “\(item.name)”…")
 
-        // Borrow the clipboard to ask Final Cut what the selected clip is made of.
+        // Borrow the clipboard to ask Final Cut what the selected clip is made of. The `defer` is for the ways out before the
+        // clip has been read. After that the loan is over and it does nothing.
         let pasteboard = NSPasteboard.general
-        let loan = ClipboardLoan.shared.begin()
+        let loan = try ClipboardLoan.shared.borrow()
         defer { ClipboardLoan.shared.end(loan) }
         let type = NSPasteboard.PasteboardType(finalCutClipboardType)
         _ = fcp.area.set("AXFocused", kCFBooleanTrue)
@@ -50,6 +51,9 @@ struct CaptionWorkflow {
         guard let copied = arrived else {
             throw CaptionError("Final Cut did not copy the clip. Click it in the timeline and try again.")
         }
+        // Given back before the listening, which can take a minute, and borrowed again for the paste. Until 3.4.2 it was held
+        // all along: what the editor copied meanwhile was lost, and so was what they had when a second press overtook this.
+        ClipboardLoan.shared.end(loan)
         if let rehearsal {
             try FileManager.default.createDirectory(at: rehearsal, withIntermediateDirectories: true)
             try copied.write(to: rehearsal.appendingPathComponent("clip.archive"))
@@ -62,6 +66,18 @@ struct CaptionWorkflow {
         limited(limit)
 
         let media = try clip.media(editor: fcp.process.processIdentifier)
+        // The first caption in a language may have to wait for Apple's speech model. That is said, and has no limit.
+        do {
+            try await Transcriber.locale(for: language) { waiting in
+                if waiting { limit.pause() } else { limit.resume() }
+                limited(limit)
+                CaptionLog.note(waiting ? "waiting for Apple's speech model" : "no longer waiting for it")
+                status(waiting ? SpeechModel.notice : "Captioning “\(item.name)”…")
+            }
+        } catch {
+            if !SpeechModel.fault.isEmpty { CaptionLog.note("speech model: \(SpeechModel.fault)") }
+            throw error
+        }
         var words = try await Transcriber.clipWords(in: media, from: clip.mediaStart, to: clip.mediaStart + clip.duration, language: language)
         // Whisper hears the clip too, when it is on this Mac, and the better of the two hearings is used (`SecondOpinion`).
         var mode = ""
@@ -148,6 +164,8 @@ struct CaptionWorkflow {
         // Final Cut only lists the captions it is drawing, and moving the playhead may have scrolled others into view.
         // So the captions already there are listed now, at the last moment, or an older one would be taken for a new one.
         let existing = fcp.captions()
+        let loan = try ClipboardLoan.shared.borrow()
+        defer { ClipboardLoan.shared.end(loan) }
         pasteboard.clearContents()
         pasteboard.setData(data, forType: type)
         try await fcp.choose(["Edit", "Paste"])

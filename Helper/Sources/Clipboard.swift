@@ -45,6 +45,12 @@ final class ClipboardLoan {
         return latest
     }
 
+    /// The same for a caption, which is not lent the clipboard once it has been given up on.
+    func borrow() throws -> Int {
+        try Task.checkCancellation()
+        return begin()
+    }
+
     /// Puts back what was there, unless a later loan has taken over.
     func end(_ loan: Int) {
         guard loan == latest, let before = saved else { return }
