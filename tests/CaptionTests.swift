@@ -52,6 +52,22 @@ import Foundation
         expect(CaptionBuilder.text(CaptionBuilder.words(clear, from: 0.9, to: 1.8)) == "ring this up.", "clear edge word stays out")
         expect(CaptionBuilder.quoted("“Already quoted”") == "\"Already quoted\"", "one pair of quotes")
 
+        // Someone quoting someone else. Until 3.4.2 every mark came off both ends of the text, whether they belonged together or
+        // not, and one of a pair was lost. Now the caption's own marks are double, and a pair inside them single.
+        for (heard, caption) in [
+            ("He was like, \"What?\"", "\"He was like, 'What?'\""), ("\"Stop!\" he said.", "\"'Stop!' he said.\""), ("“Hi” and “bye”", "\"'Hi' and 'bye'\""),
+            ("\"Hi\" and \"bye\"", "\"'Hi' and 'bye'\""), ("She said “no,” twice.", "\"She said 'no,' twice.\""), ("“He said “hi” to me.”", "\"He said 'hi' to me.\""),
+            ("\"\"Twice wrapped\"\"", "\"Twice wrapped\""), ("“ Room inside ”", "\"Room inside\""), ("Er sagte: „Was?“", "\"Er sagte: 'Was?'\""), ("(\"Really?\")", "\"('Really?')\""),
+            // Half of a quotation that was divided over two captions has nothing to pair with.
+            ("And he was like, \"I don't know.", "\"And he was like, I don't know.\""), ("Maybe tomorrow.\"", "\"Maybe tomorrow.\""), ("“Well", "\"Well\""),
+            // Nothing to change.
+            ("It's what you're after, isn't it?", "\"It's what you're after, isn't it?\""), ("  spaces around ", "\"spaces around\""), ("", "\"\""), ("\"", "\"\""),
+        ] {
+            expect(CaptionBuilder.quoted(heard) == caption, "quoted: \(heard) gives \(CaptionBuilder.quoted(heard)), not \(caption)")
+        }
+        let reported = CaptionBuilder.titles(words: words([(0, 0.3, "And"), (0.3, 0.5, "he"), (0.5, 0.7, "was"), (0.7, 0.9, "like,"), (0.9, 1.1, "\"I"), (1.1, 1.3, "don't"), (1.3, 1.6, "know."), (1.6, 1.9, "Maybe"), (1.9, 2.4, "tomorrow.\"")]), clipStart: 0, clipFrames: 180, frame: frame)
+        expect(reported.map(\.text) == ["\"And he was like, I don't know.\"", "\"Maybe tomorrow.\""], "a quotation over two captions leaves no stray mark: \(reported.map(\.text))")
+
         // The property-list writer round-trips keyed-archive references.
         let sample = Plist.dict(["a": .array([.uid(3), .int(-1), .int(70000), .real(2160), .bool(true), .string("né"), .data(Data([1, 2, 3]))]), "s": .set([.string("x")])])
         let reread = try BinaryPlist.read(BinaryPlist.write(sample))

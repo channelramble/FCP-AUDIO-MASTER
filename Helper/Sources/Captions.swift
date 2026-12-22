@@ -16,10 +16,28 @@ enum CaptionBuilder {
     /// A silence this long starts a new caption.
     static let pause = 0.8
 
+    /// A caption's words between one pair of straight double quotes. Marks that wrap the whole text already come off. Marks
+    /// left inside are someone quoting someone else: a pair becomes single quotes, and a mark without a partner is dropped,
+    /// being half of a quotation that was divided over two captions. Until 3.4.2 every mark at either end came off, so
+    /// one of a pair was lost: He was like, "What?
     static func quoted(_ text: String) -> String {
-        let marks = CharacterSet(charactersIn: "\"“”")
-        let body = text.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: marks)
-        return "\"" + body + "\""
+        let marks: Set<Character> = ["\"", "“", "”", "„"]
+        let body = Array(text.trimmingCharacters(in: .whitespacesAndNewlines))
+        var partner = [Int: Int](), open = [Int]()
+        for index in body.indices where marks.contains(body[index]) {
+            // A mark before a word opens and one after a word closes. When the place does not say, the mark itself does.
+            let before = body[..<index].last { !marks.contains($0) }, after = body[(index + 1)...].first { !marks.contains($0) }
+            let leads = before.map { $0.isWhitespace || "([{—–-/".contains($0) } ?? true, ends = after?.isWhitespace ?? true
+            let opens = leads != ends ? leads : body[index] == "”" ? false : body[index] == "\"" ? open.isEmpty : true
+            if opens { open.append(index) } else if let start = open.popLast() { partner[start] = index; partner[index] = start }
+        }
+        var inside = body.indices
+        while let first = inside.first, let last = inside.last {
+            if body[first].isWhitespace { inside.removeFirst() } else if body[last].isWhitespace { inside.removeLast() }
+            else if first < last, partner[first] == last { inside = inside.dropFirst().dropLast() } else { break }
+        }
+        let words = String(inside.compactMap { !marks.contains(body[$0]) ? body[$0] : partner[$0] == nil ? nil : "'" })
+        return "\"" + words.trimmingCharacters(in: .whitespacesAndNewlines) + "\""
     }
 
     /// Below this confidence the recognizer's timing for a word is loose, as with a quiet or distant voice.
