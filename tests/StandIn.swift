@@ -15,10 +15,15 @@ enum StandIn {
     /// already made, or for volume, which goes a decibel at a time, half made.
     nonisolated(unsafe) static var changes = 0
     nonisolated(unsafe) static var stop: (at: Int, late: Bool)?
+    /// The editor stops the run while the view is lined up with the clips for this time, the first being 1.
+    nonisolated(unsafe) static var stopLiningUp: Int?
     /// What the editor does during a run: right after the timeline was read the given number of times, or just before
     /// the first reading that follows the given number of changes.
     nonisolated(unsafe) static var afterReading: (count: Int, edit: () -> Void)?
     nonisolated(unsafe) static var afterChanges: (count: Int, edit: () -> Void)?
+    /// The editor clicks a clip between Select All and Copy of the given reading, which then holds that clip alone. With no
+    /// clip of that name the copy is no timeline at all.
+    nonisolated(unsafe) static var clicked: (reading: Int, id: String)?
     /// Something that happens as soon as a menu command has been chosen.
     nonisolated(unsafe) static var afterMenu: (() -> Void)?
     nonisolated(unsafe) static var readings = 0
@@ -137,7 +142,15 @@ enum StandIn {
     static func read() -> Data {
         if let planned = afterChanges, changes >= planned.count { afterChanges = nil; planned.edit() }
         readings += 1
-        let data = copied()
+        var data = copied()
+        if let click = clicked, click.reading == readings {
+            clicked = nil
+            let all = clips
+            clips = all.filter { $0.id == click.id }
+            layOut()
+            data = clips.isEmpty ? Data(repeating: 7, count: 2000) : copied()
+            clips = all
+        }
         if let planned = afterReading, readings >= planned.count { afterReading = nil; planned.edit() }
         return data
     }
@@ -210,14 +223,20 @@ final class MixDriver {
         guard fcp.projectName == StandIn.project else { throw CaptionError("The open project changed, so the run stopped. Changes made so far are kept.") }
         return StandIn.read()
     }
-    func snapshot() async throws -> Data { try await Self.copyTimeline(try FinalCut()) }
     func checkProject() throws { try Task.checkCancellation(); if project != StandIn.project { throw CaptionError("The open project changed, so the run stopped. Changes made so far are kept.") } }
     func zoom(toPointsPerFrame points: Double) async throws {}
-    func calibrate(with targets: [ClipTarget]) async throws {}
+    func calibrate(with targets: [ClipTarget]) async throws {
+        guard let left = StandIn.stopLiningUp else { return }
+        StandIn.stopLiningUp = left > 1 ? left - 1 : nil
+        if left == 1 { throw CancellationError() }
+    }
     func peekOrigin(with targets: [ClipTarget]) {}
     func closeInspector() async {}
     func restoreView(selecting selection: [AXUIElement] = []) async {}
     func hasGainEffect() async throws -> Bool { true }
+
+    private(set) var begun = Set<String>()
+    private(set) var inHand = Set<String>()
 
     /// The clip drawn where a target says, as `MixDriver.pairing` finds it: of the clips with that name the one drawn
     /// on that start, or else the only one that ends there and that no other known clip stands on.
@@ -233,6 +252,8 @@ final class MixDriver {
     /// Makes one change to the clip a target points at. False when there is none there, or it cannot be selected.
     private func change(_ target: ClipTarget, _ what: String, half: ((inout MixClip) -> Void)? = nil, _ change: (inout MixClip) -> Void) throws -> Bool {
         guard let index = find(target), !StandIn.unreachable.contains(StandIn.clips[index].id) else { return false }
+        begun.insert(target.id)
+        inHand = [target.id]
         if let stop = StandIn.stop, StandIn.changes == stop.at {
             if stop.late { if let half { half(&StandIn.clips[index]) } else { change(&StandIn.clips[index]) } }
             StandIn.log.append("\(StandIn.clips[index].id): \(what), stopped")
@@ -241,6 +262,7 @@ final class MixDriver {
         StandIn.changes += 1
         change(&StandIn.clips[index])
         StandIn.log.append("\(StandIn.clips[index].id): \(what)")
+        inHand = []
         return true
     }
 
@@ -279,12 +301,9 @@ final class MixDriver {
         return done
     }
 
-    private(set) var isolationBegun = Set<String>()
-
     func setIsolation(_ targets: [IsolationTarget]) async throws -> Set<String> {
         var done = Set<String>()
         for target in targets {
-            if let index = find(target.clip), !StandIn.unreachable.contains(StandIn.clips[index].id) { isolationBegun.insert(target.clip.id) }
             let made = try change(target.clip, target.on ? "Voice Isolation \(target.amount ?? -1)" : "Voice Isolation off") { clip in
                 clip.voiceIsolation = target.on
                 if target.on { clip.isolationAmount = target.amount ?? clip.isolationAmount ?? 0 }

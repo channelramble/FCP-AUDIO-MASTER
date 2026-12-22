@@ -62,7 +62,7 @@ To remove it, delete those and take **FCP Audio Master** out of the Accessibilit
 
 Voices and music have a command each, and neither changes what the other one sets. Balance the voices when the talking is in place. Balance the music when the music is in. Run either one again whenever you like: a clip that is already at its level is left alone.
 
-Open the project and choose **Final Cut Pro → Services → Balance Project Audio** or **Balance Project Music**. Nothing needs to be selected. Leave Final Cut alone while it works. A message at the bottom of the screen shows progress, and a long video takes several minutes. Choosing the command again stops it and puts the timeline's zoom, scroll position and panels back. If one of the clips it is about to set is edited while it is still measuring, it says so and changes nothing: choose it again.
+Open the project and choose **Final Cut Pro → Services → Balance Project Audio** or **Balance Project Music**. Nothing needs to be selected. Leave Final Cut alone while it works: several times in a run it selects the whole timeline for a moment, and a key pressed then would go to every clip. A message at the bottom of the screen shows progress, and a long video takes several minutes. Choosing the command again stops it and puts the timeline's zoom, scroll position and panels back. If one of the clips it is about to set is edited while it is still measuring, it says so and changes nothing: choose it again.
 
 If Final Cut has a window open that blocks its menus, such as Media Import after a phone or camera is plugged in, the command says which window it is and changes nothing. Close the window and choose the command again.
 
@@ -115,7 +115,7 @@ It takes a snapshot first and writes a report like the balance commands, and **U
 
 ### Snapshot, report and undo
 
-Before changing anything, each command takes a **snapshot of the project** in the same event. When it finishes, it re-reads the timeline to confirm each change and opens a report from `~/Movies/Audio Balance Reports`. The last message says how many clips were set, how many could not be reached and how many were left alone. The music command's report lists the music it set, and any it left alone with the reason. The audio command's report lists:
+Before changing anything, each command takes a **snapshot of the project** in the same event. When it finishes, it re-reads the timeline to confirm each change and opens a report from `~/Movies/Audio Balance Reports`. The last message says how many clips were set, how many could not be reached, how many were left alone and how many you put in while it was at work. The music command's report lists the music it set, and any it left alone with the reason. The audio command's report lists:
 
 - every change;
 - what could not be fixed: clips whose background is too loud to bring the voice all the way up, and recordings that distorted at the source;
@@ -123,7 +123,7 @@ Before changing anything, each command takes a **snapshot of the project** in th
 
 Times in the report are the timecodes Final Cut shows, so you can type one into the timecode display to jump to the clip.
 
-**Final Cut Pro → Services → Undo Audio Balance** puts back the volume, the Loudness setting with its Amount and Uniformity, and the Gain amount of every clip either command changed in the open project, voices and music alike. If you balanced the project more than once, it returns each clip to how it was before the first run. Each project keeps its own undo, so balancing a second project does not cost you the first one's. You can go on editing in between: when you have cut a balanced clip, every piece goes back to what the clip had, and so does a copy of it. Undo goes back to before the first run, so a volume or Loudness you have set by hand on a balanced clip since then is put back too. Undo re-reads the timeline when it is done. If a clip could not be put back, it says which, and choosing the command again tries those clips once more.
+**Final Cut Pro → Services → Undo Audio Balance** puts back the volume, the Loudness setting with its Amount and Uniformity, and the Gain amount of every clip either command changed in the open project, voices and music alike. If you balanced the project more than once, it returns each clip to how it was before the first run. Each project keeps its own undo, so balancing a second project does not cost you the first one's. You can go on editing in between: when you have cut a balanced clip, every piece goes back to what the clip had, and so does a copy of it. That holds for clips balanced with version 3.4.2 or later. In a project balanced with an older version, choose the balance once more before you cut any further. Undo goes back to before the first run, so a volume or Loudness you have set by hand on a balanced clip since then is put back too. Clips that a stopped command never got to are not touched by it. Undo re-reads the timeline when it is done. If a clip could not be put back, it says which, and choosing the command again tries those clips once more.
 
 ### Settings
 
@@ -198,7 +198,7 @@ The same command is in the menu at **Final Cut Pro → Services → Generate Quo
 
 ## Requirements and limits
 
-- A Mac with Apple silicon and macOS 26 or later, and about 1.6 GB of free disk space for the speech model. Tested with Final Cut Pro 13.0 on macOS 27.2. Speech is recognized with macOS's own model, on your Mac. The first caption in a language fetches that model once, which can take a few minutes, and the message on screen says so.
+- A Mac with Apple silicon and macOS 26 or later, and about 1.6 GB of free disk space for the speech model. Last tried in Final Cut Pro 13.0 on macOS 27.2 with version 3.2.0. What changed since then was checked against a stand-in for Final Cut. Speech is recognized with macOS's own model, on your Mac. The first caption in a language fetches that model once, which can take a few minutes, and the message on screen says so.
 - English is the default language. To change it, run `defaults write com.channelramble.sf-outline-captions.quotes language fr-FR` with a locale macOS can transcribe. The audio balance uses the same setting to tell a voice-over from music and to find quiet speech. Set it before balancing footage in another language: with the wrong one, a voice-over is taken for music and turned down, and quiet speech gets no Gain.
 - The helper reads the English names of Final Cut's menu commands.
 - Final Cut's window must be on the desktop you are looking at while a command runs.

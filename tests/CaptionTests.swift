@@ -63,6 +63,7 @@ import Foundation
             // Inches are no quotation. A mark after a number still closes one that nothing else closes.
             ("a 4\" by 6\" card", "\"a 4\" by 6\" card\""), ("He's 6'2\" tall and heavy.", "\"He's 6'2\" tall and heavy.\""), ("He said \"I'm 6'2\" tall\" and left.", "\"He said 'I'm 6'2\" tall' and left.\""),
             ("It's 27\"", "\"It's 27\"\""), ("She said \"route 66\" twice.", "\"She said 'route 66' twice.\""), ("“Chapter 4” and “Chapter 5”", "\"'Chapter 4' and 'Chapter 5'\""),
+            ("\"Get the 27\" one from 2019\" he said.", "\"'Get the 27\" one from 2019' he said.\""), ("The \"iPhone 15\" has a 6.1\" display.", "\"The 'iPhone 15' has a 6.1\" display.\""),
             // Nothing to change.
             ("It's what you're after, isn't it?", "\"It's what you're after, isn't it?\""), ("  spaces around ", "\"spaces around\""), ("", "\"\""), ("\"", "\"\""),
         ] {
@@ -82,6 +83,14 @@ import Foundation
             ("I asked her \"are you really going to wait for the iPhone 18\" and she just laughed at me.", ["\"I asked her are you really\"", "\"going to wait for the iPhone 18\"", "\"and she just laughed at me.\""]),
             ("He said \"hi\" and then he told everybody in the room that he had bought a new 27\" monitor.", ["\"He said 'hi' and then he\"", "\"told everybody in the room\"", "\"that he had bought a new 27\" monitor.\""]),
             ("The first one is 6\" wide. The second one is 8\".", ["\"The first one is 6\" wide.\"", "\"The second one is 8\".\""]),
+            // A quotation that ends in a number, and inches later on. Which mark closes it is told by what can be a size.
+            ("She wore the number \"12\" on her jersey. The TV was 50\" wide and we could still barely see her.", ["\"She wore the number '12' on her jersey.\"", "\"The TV was 50\" wide and we\"", "\"could still barely see her.\""]),
+            ("They played \"Blink 182\" the whole ride home. Then we set up the 65\" TV.", ["\"They played 'Blink 182' the whole ride home.\"", "\"Then we set up the 65\" TV.\""]),
+            ("The \"iPhone 15\" has a 6.1\" display.", ["\"The 'iPhone 15' has a 6.1\" display.\""]),
+            ("He said \"get the 27\" one from 2019\" and left.", ["\"He said get the 27\" one\"", "\"from 2019 and left.\""]),
+            ("They said \"the 65\" OLED costs 3,000\" and I said no.", ["\"They said the 65\" OLED\"", "\"costs 3,000 and I said no.\""]),
+            // The end of a quotation that began in another clip.
+            ("That was back in 2005\" and we laughed.", ["\"That was back in 2005 and we laughed.\""]),
         ] {
             let captions = divided(said), marks = captions.joined().filter { $0 == "\"" }.count, expected = wanted.joined().filter { $0 == "\"" }.count
             expect(captions.map { $0.dropFirst().dropLast() }.joined(separator: " ") == wanted.map { $0.dropFirst().dropLast() }.joined(separator: " ") && marks - 2 * captions.count == expected - 2 * wanted.count,

@@ -17,7 +17,9 @@ if [[ "${FCP_AUDIO_MASTER_NO_MODEL:-}" == 1 ]]; then print 'Skipped the speech m
 
 /bin/mkdir -p "$folder"
 free=$(/bin/df -k "$folder" | /usr/bin/awk 'NR == 2 { print $4 }')
-if [[ -n "$free" ]] && (( free < 1500000 )); then
+# What an earlier download left counts too: it is carried on, not started over.
+got=$(/usr/bin/stat -f %z "$part" 2>/dev/null) || got=0
+if [[ -n "$free" ]] && (( free + got / 1024 < 1500000 )); then
   print 'There is not enough room on this disk for the speech model (1.1 GB). Captions work without it.'
   print "Free some space and run this again to fetch it: ${0:A}"
   exit 0

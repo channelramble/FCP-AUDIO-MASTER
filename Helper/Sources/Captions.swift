@@ -59,11 +59,18 @@ enum CaptionBuilder {
     private static func marked(_ body: [Character], inches wanted: Bool) -> (partner: [Int: Int], inches: Set<Int>) {
         var partner = [Int: Int](), open = [Int](), inches = Set<Int>()
         func leads(_ index: Int) -> Bool { body[..<index].last { !marks.contains($0) }.map { $0.isWhitespace || "([{—–-/".contains($0) } ?? true }
+        /// The number right before a mark, as in 6.1" or 5'11". Nil when there is none.
+        func number(_ index: Int) -> Double? {
+            guard index > 0, body[index - 1].isNumber else { return nil }
+            return Double(String(body[..<index].reversed().prefix { $0.isNumber || ".,".contains($0) }.reversed()).replacingOccurrences(of: ",", with: "")) ?? 1
+        }
         for index in body.indices where marks.contains(body[index]) {
-            // Right after a digit it is an inch mark, unless a quotation is open that nothing else closes.
-            if wanted, index > 0, body[index - 1].isNumber, "\"”".contains(body[index]) {
-                let next = body[(index + 1)...].firstIndex { marks.contains($0) }
-                if open.isEmpty || next.map({ !leads($0) }) == true { inches.insert(index); continue }
+            // Right after a number it is an inch mark, unless a quotation is open that nothing else closes before the next one
+            // begins. Another mark after a number does not count there, because that can be an inch mark itself. A year or a
+            // price is no size: He said "get the 27" one from 2019" and left.
+            if wanted, let size = number(index), "\"”".contains(body[index]) {
+                let later = body.indices[(index + 1)...].filter { marks.contains(body[$0]) }.prefix { !leads($0) }
+                if open.isEmpty ? size < 1000 : size < 200 && later.contains(where: { number($0).map { $0 >= 200 } ?? true }) { inches.insert(index); continue }
             }
             // A mark before a word opens and one after a word closes. When the place does not say, the mark itself does.
             let leads = leads(index), ends = body[(index + 1)...].first { !marks.contains($0) }?.isWhitespace ?? true

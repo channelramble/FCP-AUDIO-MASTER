@@ -164,8 +164,6 @@ final class MixDriver {
         await Task { @MainActor in _ = try? await fcp.choose(["Edit", "Deselect All"]) }.value
     }
 
-    func snapshot() async throws -> Data { try await Self.copyTimeline(fcp) }
-
     // MARK: Zoom and scroll
 
     /// Zooms the timeline until one frame is at least `points` wide, remembering how far it went.
@@ -404,6 +402,16 @@ final class MixDriver {
         return now.start != chosen.start || now.label != chosen.label
     }
 
+    // MARK: What was changed
+
+    /// The clips this run changed, or was about to. After a stopped run only these can differ from how they were.
+    private(set) var begun = Set<String>()
+    /// The clips it is changing at this very moment. Volume and Loudness go in small steps, so a run that is stopped can
+    /// leave these halfway.
+    private(set) var inHand = Set<String>()
+
+    private func begin(_ ids: [String]) { begun.formUnion(ids); inHand = Set(ids) }
+
     // MARK: Volume
 
     private func step(_ change: Int) async throws {
@@ -441,7 +449,9 @@ final class MixDriver {
                 try await pause(280)
                 guard fcp.selected.count == group.count else { continue }
                 chosen = selection(group.map(\.1))
+                begin(group.map(\.0))
                 try await step(change)
+                inHand = []
                 for (id, _) in group { pending[id] = nil; done.insert(id) }
             }
             if position >= 1 { break }
@@ -470,7 +480,9 @@ final class MixDriver {
         for (index, target) in targets.enumerated() where target.value != 0 {
             progress("Balancing audio: adjusting clip \(index + 1) of \(targets.count)…")
             if try await select(target) {
+                begin([target.id])
                 try await step(target.value)
+                inHand = []
                 done.insert(target.id)
             }
         }
@@ -579,6 +591,7 @@ final class MixDriver {
             let wanted = on ? 1 : 0
             guard !selectionMoved() else { continue }
             if (box.attribute("AXValue") as? NSNumber)?.intValue != wanted {
+                begin([target.id])
                 _ = box.press()
                 try await pause(400)
             }
@@ -678,6 +691,7 @@ final class MixDriver {
             }
             func ticked() -> Bool { (control("loudness check box")?.attribute("AXValue") as? NSNumber)?.intValue == 1 }
             guard !selectionMoved() else { continue }
+            begin([target.clip.id])
             if ticked() != target.on {
                 _ = control("loudness check box")?.press()
                 try await pause(600)
@@ -694,6 +708,7 @@ final class MixDriver {
                     fine = fine && now.map { abs($0 - amount) <= 0.6 } == true
                 }
             }
+            inHand = []
             if fine { done.insert(target.clip.id) }
         }
         _ = fcp.select([])
@@ -709,9 +724,6 @@ final class MixDriver {
         var amount: Double?
         var shows: Double?
     }
-
-    /// The clips whose Voice Isolation this run changed, or was about to. After a stopped run only these can differ.
-    private(set) var isolationBegun = Set<String>()
 
     /// The Voice Isolation check box of the Audio inspector, as accessibility describes it.
     static let isolationBox = "voice isolation check box"
@@ -739,14 +751,14 @@ final class MixDriver {
             func ticked() -> Bool { (control(box)?.attribute("AXValue") as? NSNumber)?.intValue == 1 }
             guard !selectionMoved() else { continue }
             if ticked() != target.on {
-                isolationBegun.insert(target.clip.id)
+                begun.insert(target.clip.id)
                 _ = control(box)?.press()
                 try await pause(600)
             }
             guard ticked() == target.on else { continue }
             var fine = true
             if target.on, let amount = target.amount {
-                isolationBegun.insert(target.clip.id)
+                begun.insert(target.clip.id)
                 let now = try await turn({ self.control("amount slider", after: box) }, shown: amountShown, to: amount, within: 0.5)
                 fine = now.map { abs($0 - amount) <= 0.6 } == true
             }
@@ -768,6 +780,7 @@ final class MixDriver {
             guard let slider = control("volume slider") else { continue }
             // The slider's travel is not linear in decibels, so home in on the value the inspector reports.
             let was = slider.attribute("AXValue")
+            begin([target.id])
             var low = 0.0, high = 4.0
             for round in 0..<16 {
                 let middle = (low + high) / 2
@@ -781,6 +794,7 @@ final class MixDriver {
                 if abs(now - decibels) < 0.06 { done.insert(target.id); break }
                 if now < decibels { low = middle } else { high = middle }
             }
+            inHand = []
         }
         _ = fcp.select([])
         return done
@@ -881,15 +895,17 @@ final class MixDriver {
                     written = BinaryPlist.write(.dict(outer))
                     break
                 }
-                if attempt == 0 { try await step(1) }
+                if attempt == 0 { begin([item.target.id]); try await step(1) }
             }
             guard let written, !selectionMoved() else { continue }
             try checkProject()
+            begin([item.target.id])
             pasteboard.clearContents()
             pasteboard.setData(written, forType: type)
             try await fcp.choose(["Edit", "Paste Attributes"])
             // The dialog is answered in a task of its own. A run stopped at this moment would otherwise leave it open.
             if await Task(operation: { @MainActor in await self.confirmVolumePaste() }).value { done.insert(item.target.id) }
+            inHand = []
             try await pause(250)
         }
         _ = fcp.select([])
@@ -933,6 +949,7 @@ final class MixDriver {
             guard try await select(target) else { continue }
             try await pause(250)
             try await openAudioInspector()
+            begin([target.id])
             if control("gain check box") == nil {
                 guard !selectionMoved(), !existing.contains(target.id), let gainThumbnail, let apply,
                       AXUIElementPerformAction(gainThumbnail, apply as CFString) == .success else { continue }
@@ -945,6 +962,7 @@ final class MixDriver {
             }
             // The slider runs from -96 dB to +24 dB.
             guard let slider = control("gain [db] slider"), !selectionMoved(), slider.set("AXValue", ((Double(target.value) + 96) / 120) as CFNumber) else { continue }
+            inHand = []
             try await pause(350)
             done.insert(target.id)
         }
