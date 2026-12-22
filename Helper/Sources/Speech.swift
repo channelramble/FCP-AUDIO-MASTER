@@ -236,19 +236,24 @@ enum Transcriber {
 
         // A stereo file is read as two channels and joined here. Left to the system, channels that are
         // out of phase cancel, and the recognizer is handed silence.
-        var stereo = false
+        // One track with more than two channels is read as it is and joined here too. Asked for one channel, the system
+        // drops all but the first, so until 3.4.2 a voice on any other channel could not be captioned.
+        var stereo = false, channels = 1
         if tracks.count == 1, let formats = try? await tracks[0].load(.formatDescriptions), formats.count == 1,
            let description = CMAudioFormatDescriptionGetStreamBasicDescription(formats[0]) {
             stereo = description.pointee.mChannelsPerFrame == 2
+            channels = Int(description.pointee.mChannelsPerFrame)
         }
-        let settings: [String: Any] = [
+        let many = channels > 2
+        var settings: [String: Any] = [
             AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: rate, AVNumberOfChannelsKey: stereo ? 2 : 1,
             AVLinearPCMBitDepthKey: 16, AVLinearPCMIsFloatKey: false,
             AVLinearPCMIsBigEndianKey: false, AVLinearPCMIsNonInterleaved: false,
         ]
+        if many { settings[AVNumberOfChannelsKey] = nil }
         let reader = try AVAssetReader(asset: asset)
-        let output: AVAssetReaderOutput = stereo ? AVAssetReaderTrackOutput(track: tracks[0], outputSettings: settings)
-                                                 : AVAssetReaderAudioMixOutput(audioTracks: tracks, audioSettings: settings)
+        let output: AVAssetReaderOutput = stereo || many ? AVAssetReaderTrackOutput(track: tracks[0], outputSettings: settings)
+                                                         : AVAssetReaderAudioMixOutput(audioTracks: tracks, audioSettings: settings)
         reader.add(output)
         reader.timeRange = CMTimeRange(start: CMTime(seconds: start, preferredTimescale: 48_000),
                                        duration: CMTime(seconds: stop - start, preferredTimescale: 48_000))
@@ -266,7 +271,33 @@ enum Transcriber {
         guard reader.status == .completed, !samples.isEmpty else {
             throw CaptionError("Could not read audio from \(media.lastPathComponent). \(reader.error?.localizedDescription ?? "")")
         }
-        return stereo ? joined(samples) : samples
+        return stereo ? joined(samples) : many ? joined(samples, channels: channels) : samples
+    }
+
+    /// Joins the interleaved 16-bit samples of more than two channels into one: the middle of those that hold sound. A
+    /// channel out of phase with the loudest is turned over first, so the voice adds up and does not cancel.
+    static func joined(_ sound: Data, channels: Int) -> Data {
+        let frames = sound.count / 2 / channels
+        guard frames > 0 else { return Data() }
+        var samples = [Int16](repeating: 0, count: frames * channels)
+        _ = samples.withUnsafeMutableBytes { sound.copyBytes(to: $0, count: frames * channels * 2) }
+        func product(_ a: Int, _ b: Int) -> Double {
+            var sum = 0.0
+            for start in stride(from: 0, to: frames * channels, by: channels) { sum += Double(samples[start + a]) * Double(samples[start + b]) }
+            return sum
+        }
+        let power = (0..<channels).map { product($0, $0) }
+        let loudest = power.indices.max { power[$0] < power[$1] } ?? 0
+        // A microphone that is not plugged in must not make the others quieter. Under -70 dB counts as nothing.
+        let heard = power.indices.filter { $0 == loudest || power[$0] > 1e-7 * 32768 * 32768 * Double(frames) }
+        let signs = heard.map { product($0, loudest) < 0 ? -1 : 1 }
+        var mono = [Int16](repeating: 0, count: frames)
+        for frame in 0..<frames {
+            var sum = 0
+            for (channel, sign) in zip(heard, signs) { sum += sign * Int(samples[frame * channels + channel]) }
+            mono[frame] = Int16(max(-32768, min(32767, sum / heard.count)))
+        }
+        return mono.withUnsafeBytes { Data($0) }
     }
 
     /// Joins interleaved left and right 16-bit samples into one channel. When the two are out of phase,

@@ -71,7 +71,8 @@ enum MixReport {
     }
 
     /// `origin` and `dropFrame` describe the project's timecode, when known, so the times match Final Cut's display.
-    static func text(project: String, timeline: MixTimeline, decisions: [MixDecision], gains: [String: Int], offline: [String], notes: [String], targets: MixTargets,
+    /// `offline` and `unreadable` name the clips that could not be measured: media not found, and found but not readable.
+    static func text(project: String, timeline: MixTimeline, decisions: [MixDecision], gains: [String: Int], offline: [String], unreadable: [String] = [], notes: [String], targets: MixTargets,
                      origin: Int = 0, dropFrame: Bool = false, scope: BalanceScope = .voices, wanted: BalanceLevels = BalanceLevels()) -> String {
         let rate = max(timeline.rate, 1)
         func time(_ frame: Int) -> String { timecode(frame: frame, rate: rate, origin: origin, dropFrame: dropFrame) }
@@ -79,6 +80,13 @@ enum MixReport {
         var lines = ["\(scope == .music ? "MUSIC" : "AUDIO") BALANCE: \(project)", DateFormatter.localizedString(from: Date(), dateStyle: .medium, timeStyle: .short), ""]
         lines += notes.map { "• " + $0 }
         if !notes.isEmpty { lines.append("") }
+
+        // Clips nothing is known about, because their sound could not be heard.
+        var unheard = [String]()
+        if !unreadable.isEmpty {
+            unheard.append("Could not read the sound of: " + unreadable.prefix(10).joined(separator: ", ") + (unreadable.count > 10 ? " and \(unreadable.count - 10) more" : "")
+                           + ". The files are there. Either FCP Audio Master may not open their folder (System Settings › Privacy & Security › Files & Folders), or macOS cannot play them.")
+        }
 
         // What changed.
         let speech = decisions.filter { $0.kind == .speech }
@@ -110,6 +118,7 @@ enum MixReport {
             lines.append("Voices and every other clip were left exactly as they are. Balance Project Audio sets those.")
             let spoken = decisions.filter { $0.clip.narration }
             if !spoken.isEmpty { lines.append("\(count(spoken.count, "sound file")) \(spoken.count == 1 ? "is" : "are") someone talking, not music, and \(spoken.count == 1 ? "was" : "were") left alone too: " + spoken.prefix(6).map(\.clip.name).joined(separator: ", ") + ".") }
+            lines += unheard
             lines.append("")
             let alone = musicLeftAlone(decisions, offline: offline, seconds: seconds)
             if !alone.isEmpty {
@@ -146,7 +155,9 @@ enum MixReport {
             if zeroed > 0 { lines.append("Gain effects from an earlier version: set to 0 on \(count(zeroed, "clip")).") }
             let kept = dialled.filter { $0.note.contains("keyframes of yours") }
             if !kept.isEmpty { lines.append("\(count(kept.count, "clip")) with volume keyframes of yours: Loudness set, volume left as it is.") }
-            let other = decisions.filter { $0.loudness == nil && ($0.kind == .ambience || $0.kind == .silent || $0.kind == .muted || $0.kind == .effect) }
+            // A clip that could not be heard is named further down. It is not one without speech.
+            let unknown = Set(offline + unreadable)
+            let other = decisions.filter { $0.loudness == nil && ($0.kind == .ambience || $0.kind == .silent || $0.kind == .muted || $0.kind == .effect) && !($0.kind == .silent && unknown.contains($0.clip.name)) }
             if !other.isEmpty { lines.append("Left alone: \(count(other.count, "clip")) with no speech (silence, room sound, muted clips, sound effects)\(other.contains { $0.change < 0 } ? ", except sound that was too loud, which was turned down" : "").") }
             if let musicAlone { lines.append(musicAlone) }
             lines.append("")
@@ -163,6 +174,7 @@ enum MixReport {
             let distorted = dialled.filter { hitFullLevel($0.levels) }
             if !distorted.isEmpty { limits.append("\(count(distorted.count, "clip")) hit full level in the recording itself. Nothing removes that distortion.") }
             if !offline.isEmpty { limits.append("Media not found for: " + offline.prefix(10).joined(separator: ", ")) }
+            limits += unheard
             if !limits.isEmpty { lines.append("NOT FIXED BY THIS"); lines += limits; lines.append("") }
         } else {
         if !ridden.isEmpty {
@@ -227,6 +239,7 @@ enum MixReport {
         let untouched = decisions.filter { !$0.note.isEmpty && $0.kind == .skipped }
         if !untouched.isEmpty { limits += untouched.prefix(10).map { "\(time($0.clip.start))  \($0.clip.name): \($0.note)" } }
         if !offline.isEmpty { limits.append("Media not found for: " + offline.prefix(10).joined(separator: ", ")) }
+        limits += unheard
         if !limits.isEmpty { lines.append("NOT FIXED BY THIS"); lines += limits; lines.append("") }
         }
 

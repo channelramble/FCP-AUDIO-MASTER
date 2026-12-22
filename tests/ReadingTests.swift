@@ -1,0 +1,235 @@
+import AVFoundation
+
+/// Checks for reading a timeline and measuring sound files, with files made here. They need no Final Cut Pro, show no
+/// window and play nothing. The command that builds and runs them is in AGENTS.md, under "Checks".
+@main struct ReadingTests {
+    static var failures = 0
+    static let folder = FileManager.default.temporaryDirectory.appendingPathComponent("fcp-audio-master-reading-tests-\(UUID().uuidString)")
+
+    static func expect(_ condition: @autoclosure () -> Bool, _ message: String, line: Int = #line) {
+        if !condition() { failures += 1; print("FAILED line \(line): \(message)") }
+    }
+
+    static func main() async throws {
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try await channels()
+        try await tracks()
+        try await unreadable()
+        try pictures()
+        try? FileManager.default.removeItem(at: folder)
+        print(failures == 0 ? "All reading checks passed." : "\(failures) reading checks failed.")
+        exit(failures == 0 ? 0 : 1)
+    }
+
+    // MARK: Sound files
+
+    static let rate = 48_000
+    /// Something like talking: phrases of 0.7 s with pauses of room noise between them.
+    static func talk(_ level: Double = 0.1, seconds: Int = 8, pitch: Double = 440) -> [Double] {
+        (0..<(rate * seconds)).map { frame in
+            let time = Double(frame) / Double(rate)
+            return time.truncatingRemainder(dividingBy: 1) < 0.7 ? level * sin(2 * .pi * pitch * time) : level * 0.003 * sin(2 * .pi * 500 * time)
+        }
+    }
+    static func little<T: FixedWidthInteger>(_ value: T) -> Data { withUnsafeBytes(of: value.littleEndian) { Data($0) } }
+
+    /// A 16-bit WAV file, one array of samples per channel. `speakers` is the mask that names a loudspeaker for each
+    /// channel. Without one the header is the plain kind, which most field recorders write.
+    static func wav(_ name: String, _ sound: [[Double]], speakers: UInt32? = nil) throws -> URL {
+        var samples = [Int16]()
+        for frame in 0..<sound[0].count { for channel in sound { samples.append(Int16(max(-1, min(1, channel[frame])) * 32767)) } }
+        let body = samples.withUnsafeBytes { Data($0) }, count = sound.count
+        var format = little(UInt16(speakers == nil ? 1 : 0xFFFE)) + little(UInt16(count)) + little(UInt32(rate)) + little(UInt32(rate * count * 2)) + little(UInt16(count * 2)) + little(UInt16(16))
+        if let speakers {
+            format += little(UInt16(22)) + little(UInt16(16)) + little(speakers)
+            format += Data([1, 0, 0, 0, 0, 0, 0x10, 0, 0x80, 0, 0, 0xAA, 0, 0x38, 0x9B, 0x71])
+        }
+        let url = folder.appendingPathComponent(name)
+        try (Data("RIFF".utf8) + little(UInt32(20 + format.count + body.count)) + Data("WAVEfmt ".utf8) + little(UInt32(format.count)) + format + Data("data".utf8) + little(UInt32(body.count)) + body).write(to: url)
+        return url
+    }
+
+    /// A movie file with the first track of each sound file as a track of its own, its samples unchanged.
+    static func movie(_ name: String, _ files: [URL]) async throws -> URL {
+        let movie = AVMutableComposition()
+        for file in files {
+            let asset = AVURLAsset(url: file), source = try await asset.loadTracks(withMediaType: .audio)[0], length = try await asset.load(.duration)
+            try movie.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid)!.insertTimeRange(CMTimeRange(start: .zero, duration: length), of: source, at: .zero)
+        }
+        let url = folder.appendingPathComponent(name)
+        try await AVAssetExportSession(asset: movie, presetName: AVAssetExportPresetPassthrough)!.export(to: url, as: .mov)
+        return url
+    }
+
+    static func near(_ a: Double?, _ b: Double?, _ within: Double = 0.15) -> Bool { a != nil && b != nil && abs(a! - b!) <= within }
+    static func text(_ value: Double?) -> String { value.map { String(format: "%.1f", $0) } ?? "nothing" }
+    static func peak(_ samples: Data) -> Double {
+        let highest = samples.withUnsafeBytes { $0.bindMemory(to: Int16.self).map { abs(Int($0)) }.max() ?? 0 }
+        return LevelMeter.decibels(Double(highest) / 32768)
+    }
+
+    // MARK: One track with more than two channels
+
+    /// A recorder with a microphone on each channel of one track. Until 3.4.2 the system was asked to mix such a file into
+    /// one channel. It keeps the first channel only, unless the file names a loudspeaker for each, and then it drops the
+    /// one for the lowest bass. A voice on any other channel was silence to the balance, the echo command and the captions.
+    static func channels() async throws {
+        let voice = talk(), quiet = [Double](repeating: 0, count: voice.count)
+        // What the voice reads with both sides of a two-channel file to compare with: the meter's figure for one side.
+        let oneSide = await LevelMeter.levels(of: try wav("one side.wav", [voice, quiet]), from: 1, duration: 6)
+        let alone = try wav("alone.wav", [voice])
+        let aloneSamples = try await Transcriber.extract(alone, from: 1, to: 7)
+        let aloneBands = await EchoMeter.levels(of: alone, from: 1, duration: 6) ?? []
+        for (kind, speakers) in [("no layout", nil), ("a layout of 0", 0), ("front, centre and bass", 0xF), ("four corners", 0x33)] as [(String, UInt32?)] {
+            for place in 0..<4 {
+                let file = try wav("four \(kind) \(place).wav", (0..<4).map { $0 == place ? voice : quiet }, speakers: speakers)
+                for url in [file, try await movie("four \(kind) \(place).mov", [file])] {
+                    let what = "\(url.pathExtension), \(kind), voice on channel \(place + 1) of 4"
+                    let levels = await LevelMeter.levels(of: url, from: 1, duration: 6)
+                    expect(near(levels?.loud, oneSide?.loud) && near(levels?.peak, oneSide?.peak) && near(levels?.floor, oneSide?.floor), "\(what): the meter reads \(text(levels?.loud)), not \(text(oneSide?.loud))")
+                    let bands = await EchoMeter.levels(of: url, from: 1, duration: 6) ?? []
+                    expect(bands.count == aloneBands.count && near(bands.max(), aloneBands.max(), 0.3), "\(what): the echo meter reads \(text(bands.max())), not \(text(aloneBands.max()))")
+                    let samples = (try? await Transcriber.extract(url, from: 1, to: 7)) ?? Data()
+                    expect(abs(samples.count - aloneSamples.count) <= 64 && near(peak(samples), peak(aloneSamples), 0.3), "\(what): the captions hear \(text(peak(samples))), not \(text(peak(aloneSamples)))")
+                }
+            }
+        }
+        // Two people on two of the channels are both heard, and channels that are out of phase do not cancel.
+        let guest = talk(0.05, pitch: 700)
+        let two = try wav("two people.wav", [voice, guest, quiet, quiet]), pair = try wav("the same two.wav", [voice, guest])
+        let both = await LevelMeter.levels(of: two, from: 1, duration: 6), same = await LevelMeter.levels(of: pair, from: 1, duration: 6)
+        expect(near(both?.loud, same?.loud) && near(both?.peak, same?.peak), "both people in a four-channel file are measured: \(text(both?.loud)), not \(text(same?.loud))")
+        let turned = try wav("turned over.wav", [quiet, voice, voice.map { -$0 }, quiet])
+        let straight = try await Transcriber.extract(turned, from: 1, to: 7)
+        expect(near(peak(straight), peak(aloneSamples), 0.3), "the captions hear a voice whose second channel is turned over: \(text(peak(straight)))")
+        // Files with one and two channels are read as they always were: the one-channel rule, and a side for each channel.
+        let mono = await LevelMeter.levels(of: alone, from: 1, duration: 6)
+        expect(mono?.oneChannel == true && near(mono?.loud, (oneSide?.loud ?? 0) - 3.01) && near(mono?.peak, (oneSide?.peak ?? 0) - 6.02), "one channel counts as Final Cut plays it: \(text(mono?.loud)), \(text(mono?.peak))")
+        expect(oneSide?.side == .left && oneSide?.oneChannel == false, "a two-channel file with one silent side says so")
+    }
+
+    // MARK: Files with several tracks
+
+    /// One microphone in a camera that writes a track for each input. Until 3.4.2 the voice was turned down by the number of
+    /// tracks, silent ones too, and read 3 to 9 dB too quiet.
+    static func tracks() async throws {
+        let voice = talk(), silence = [Double](repeating: 0, count: voice.count)
+        // The faint hiss of an input with nothing plugged in.
+        var seed: UInt64 = 7
+        let hiss = voice.map { _ -> Double in seed = seed &* 6364136223846793005 &+ 1442695040888963407; return Double(Int64(bitPattern: seed) >> 40) / 8_388_608 * 0.0003 }
+        let one = try wav("microphone.wav", [voice]), none = try wav("nothing.wav", [silence]), input = try wav("input.wav", [hiss])
+        let wide = try wav("stereo.wav", [voice, voice]), wideNone = try wav("stereo nothing.wav", [silence, silence])
+        let single = await LevelMeter.levels(of: one, from: 1, duration: 6), stereo = await LevelMeter.levels(of: wide, from: 1, duration: 6)
+        for (name, files) in [("second silent", [one, none]), ("first silent", [none, one]), ("three silent", [none, none, one, none]), ("three with hiss", [one, input, input, input])] {
+            let levels = await LevelMeter.levels(of: try await movie("\(name).mov", files), from: 1, duration: 6)
+            expect(levels?.oneChannel == true && levels?.loud == single?.loud && levels?.peak == single?.peak && levels?.floor == single?.floor, "\(name): reads \(text(levels?.loud)), not \(text(single?.loud)), one channel \(levels?.oneChannel == true)")
+        }
+        let beside = await LevelMeter.levels(of: try await movie("stereo beside.mov", [wide, wideNone]), from: 1, duration: 6)
+        expect(beside?.loud == stereo?.loud && beside?.peak == stereo?.peak && beside?.oneChannel == false, "a stereo track beside a silent one: \(text(beside?.loud)), not \(text(stereo?.loud))")
+        // Two microphones that both carry sound are mixed as before: each turned down by the number of tracks.
+        let both = await LevelMeter.levels(of: try await movie("both.mov", [one, one]), from: 1, duration: 6)
+        expect(near(both?.loud, (single?.loud ?? 0) + 3.01) && both?.oneChannel == false, "the same voice on two tracks reads as in the file: \(text(both?.loud))")
+        let three = await LevelMeter.levels(of: try await movie("both and silence.mov", [one, one, none]), from: 1, duration: 6)
+        expect(near(three?.loud, (single?.loud ?? 0) + 3.01 + 20 * log10(2.0 / 3)), "two with sound and one without: the mix of all three, as before: \(text(three?.loud))")
+        // Nothing on any track is silence, not an error.
+        let empty = await LevelMeter.levels(of: try await movie("nothing at all.mov", [none, none]), from: 1, duration: 6)
+        expect(empty?.loud == -120, "two silent tracks are silence: \(text(empty?.loud))")
+    }
+
+    // MARK: Files that cannot be read
+
+    @MainActor static func unreadable() async throws {
+        let good = try wav("good.wav", [talk()]), closed = try wav("closed.wav", [talk()]), odd = folder.appendingPathComponent("camera.mxf")
+        try Data(repeating: 0x5A, count: 300_000).write(to: odd)
+        func clip(_ name: String, _ url: URL?, from start: Double = 1) throws -> MixClip {
+            var clip = MixClip(id: name, name: name, row: .main, start: 0, frames: 150)
+            clip.media = MediaReference(relativePath: name, fileSize: 1, bookmark: try url?.bookmarkData())
+            clip.sourceStart = start
+            return clip
+        }
+        let readable = try clip("Good", good), shut = try clip("Shut", closed), strange = try clip("Strange", odd), gone = try clip("Gone", nil)
+        let past = try clip("Past the end", good, from: 60), silent = try clip("Silent", try wav("silent.wav", [[Double](repeating: 0, count: rate * 8)]))
+        // The bookmark is made first: a file that may not be read cannot be given one.
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: closed.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: closed.path) }
+        func timeline(_ clips: [MixClip]) -> MixTimeline { var timeline = MixTimeline(frame: RationalTime(1, 25)); timeline.clips = clips; return timeline }
+        let balance = AudioBalance()
+
+        // None of the clips could be read: the run stops and says what to look at. It used to end with "Audio already
+        // balanced. Nothing changed."
+        for clips in [[shut, strange], [gone], [shut, gone]] {
+            do {
+                _ = try await balance.measure(timeline(clips), editor: 0)
+                expect(false, "a project none of whose sound can be read is taken for silent: \(clips.map(\.name))")
+            } catch {
+                let message = error.localizedDescription
+                expect(message.contains("drive") && message.contains("Files & Folders"), "the message says what to check: \(message)")
+            }
+        }
+        // A file that is there and holds no sound, or none at that place, is no error.
+        for clips in [[silent], [past], [silent, past, shut]] {
+            do { _ = try await balance.measure(timeline(clips), editor: 0) } catch { expect(false, "\(clips.map(\.name)) should not stop the run: \(error.localizedDescription)") }
+        }
+
+        // With some clips readable the run goes on. The others are named in the report, each for what is wrong with it, and
+        // are not counted as clips without speech.
+        let project = timeline([readable, shut, strange, gone, past, silent])
+        let measured = try await balance.measure(project, editor: 0)
+        expect(Set(measured.levels.keys) == ["Good", "Silent"], "what could be read is measured: \(measured.levels.keys.sorted())")
+        expect(measured.offline == ["Gone"] && measured.unreadable == ["Shut", "Strange"], "the others are told apart: not found \(measured.offline), not readable \(measured.unreadable)")
+        for scope in [BalanceScope.voices, .music] {
+            let report = MixReport.text(project: "Test", timeline: project, decisions: plan(project, measured.levels), gains: [:], offline: measured.offline, unreadable: measured.unreadable, notes: [], targets: MixTargets(), scope: scope)
+            expect(report.contains("Could not read the sound of: Shut, Strange."), "the \(scope.rawValue) report names the clips that could not be read")
+            if scope == .voices { expect(report.contains("Left alone: 2 clips with no speech"), "and counts only the silent ones as silent") }
+        }
+        let nothing = MixReport.text(project: "Test", timeline: project, decisions: plan(project, [:]), gains: [:], offline: [], unreadable: ["Shut"], notes: [], targets: MixTargets())
+        expect(nothing.contains("Could not read the sound of: Shut."), "a report without any dialogue names them too")
+        expect(!MixReport.text(project: "Test", timeline: project, decisions: plan(project, measured.levels), gains: [:], offline: [], notes: [], targets: MixTargets()).contains("Could not read"), "and nothing is said when everything could be read")
+    }
+
+    // MARK: Timelines
+
+    /// A speed change as Final Cut stores it: an effect with a map of moments, each the clip's own time and the moment of
+    /// the media that plays then, in seconds.
+    static func speedChange(_ copy: inout ClipFixture, _ moments: [(own: Double, plays: Double)]) -> Plist {
+        let points = moments.map { "<keypoint interpolation=\"18\" flags=\"128\"><time>\(Int64(($0.own * 600).rounded())) 600 1 0</time><value>\($0.plays)</value><inputTangentTime>0</inputTangentTime><inputTangentValue>-1</inputTangentValue><outputTangentTime>0</outputTangentTime><outputTangentValue>-1</outputTangentValue></keypoint>" }
+        let xml = "<ozml version=\"5.15\"><parameter name=\"Retiming\" id=\"817009658\" factoryID=\"3\"><flags>4198416</flags><parameter name=\"Time Map\" id=\"1002\" factoryID=\"6\"><flags>4194320</flags>"
+            + "<curve type=\"1\" default=\"0\" value=\"0\" round=\"0\"><numberOfKeypoints>\(moments.count)</numberOfKeypoints>\(points.joined())</curve></parameter>"
+            + "<parameter name=\"Speed\" id=\"1007\" factoryID=\"6\"><flags>16</flags><curve type=\"0\" default=\"100\" value=\"100\" round=\"0\"><min>0</min></curve></parameter></parameter></ozml>"
+        let data = copy.add(.data(Data(xml.utf8)))
+        let effect = copy.object("FFRetimingVideoEffect", ["displayName": .string("Retiming"), "channelData": data])
+        return copy.object("FFEffectStack", ["intrinsicEffects": copy.list([effect])])
+    }
+
+    /// The levels of an ordinary clip of talk, given to every clip named.
+    static func talking(_ clips: [MixClip]) -> [String: ClipLevels] {
+        let voice = ClipLevels(peak: -15, trimmedPeak: -17, loud: -26, floor: -47, count: 100, spread: 0, voice: nil)
+        return Dictionary(clips.map { ($0.id, voice) }, uniquingKeysWith: { first, _ in first })
+    }
+
+    static func plan(_ timeline: MixTimeline, _ levels: [String: ClipLevels]) -> [MixDecision] {
+        let targets = MixTargets(defaults: UserDefaults(suiteName: "fcp-audio-master-tests-\(UUID().uuidString)")!)
+        let decisions = MixPlanner.decideAll(timeline.clips, levels: levels, frameSeconds: timeline.frameSeconds, targets: targets)
+        return MixPlanner.limit(LoudnessPlanner.plan(decisions, frameSeconds: timeline.frameSeconds, wanted: BalanceLevels()), to: .voices)
+    }
+
+    /// Final Cut keeps a clip with a picture and no sound, a still image for one, as a bare media component that says it has
+    /// no sound. Until 3.4.2 the reader did not look: with a speed change such a clip was planned as dialogue.
+    static func pictures() throws {
+        var copy = ClipFixture()
+        let camera = copy.media("Original Media/talk.mov"), photo = copy.media("Original Media/photo.png")
+        let change = speedChange(&copy, [(0, 0), (20, 40)])
+        func bare(_ name: String, sound: Bool, _ extra: [String: Plist] = [:]) -> Plist {
+            copy.object("FFAnchoredMediaComponent", ["displayName": .string(name), "persistentID": .string("id-" + name), "hasVideo": .bool(true), "hasAudio": .bool(sound), "media": sound ? camera : photo,
+                                                     "clippedRange": ClipFixture.range(2, 4)].merging(extra) { _, new in new })
+        }
+        let talk = copy.clip("Talk", media: camera, from: 12, seconds: 6)
+        let still = bare("Photo", sound: false), slow = bare("Slow photo", sound: false, ["effectStack": change]), film = bare("Film", sound: true)
+        let timeline = try MixTimeline(clipboard: copy.timeline([talk, still, slow, film], seconds: 18))
+        expect(timeline.clips.map(\.name) == ["Talk", "Photo", "Slow photo", "Film"], "every clip is still read: \(timeline.clips.map(\.name))")
+        expect(timeline.clips.map(\.hasAudio) == [true, false, false, true], "only the clips with sound have sound: \(timeline.clips.map(\.hasAudio))")
+        expect(timeline.clips.allSatisfy { $0.media != nil } && timeline.clips[2].retimed, "a picture keeps its file and its speed change")
+        let planned = plan(timeline, talking([timeline.clips[0], timeline.clips[3]]))
+        expect(planned.map { $0.loudness != nil } == [true, false, false, true], "Loudness goes to the clips with sound: \(planned.map { $0.loudness != nil })")
+    }
+}

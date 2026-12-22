@@ -27,39 +27,53 @@ struct AudioBalance {
 
     // MARK: Measuring
 
-    func measure(_ timeline: MixTimeline, editor: pid_t) async throws -> (levels: [String: ClipLevels], offline: [String]) {
+    /// The levels of every clip with sound, by clip identifier, and the names of the clips that have none because their
+    /// media was not found (`offline`) or was there and could not be read (`unreadable`).
+    func measure(_ timeline: MixTimeline, editor: pid_t) async throws -> (levels: [String: ClipLevels], offline: [String], unreadable: [String]) {
         var urls = [String: URL?]()
-        var jobs = [(id: String, url: URL, start: Double, duration: Double)]()
-        var offline = Set<String>()
+        var jobs = [(id: String, name: String, url: URL, start: Double, duration: Double)]()
+        var offline = Set<String>(), unreadable = Set<String>()
+        // Clips there was something to measure of, and how many of them were heard, be it only silence.
+        var wanted = 0, heard = 0
         for clip in timeline.clips where clip.hasAudio {
             guard let media = clip.media else { continue }
             // Clips cut from one file share one lookup. A file with nothing to tell it by is looked up on its own.
             let key = clip.mediaKey ?? clip.id
+            wanted += 1
             if urls[key] == nil { urls[key] = .some(media.url(editor: editor)) }
             guard let url = urls[key] ?? nil else { offline.insert(clip.name); continue }
-            jobs.append((clip.id, url, clip.sourceStart, Double(clip.frames) * timeline.frameSeconds))
+            jobs.append((clip.id, clip.name, url, clip.sourceStart, Double(clip.frames) * timeline.frameSeconds))
         }
         var levels = [String: ClipLevels]()
         var finished = 0
-        try await withThrowingTaskGroup(of: (String, ClipLevels?).self) { group in
+        try await withThrowingTaskGroup(of: (String, String, LevelMeter.Reading).self) { group in
             var next = 0
             func add() {
                 let job = jobs[next]
                 next += 1
                 group.addTask {
                     try Task.checkCancellation()
-                    return (job.id, await LevelMeter.levels(of: job.url, from: job.start, duration: job.duration))
+                    return (job.id, job.name, await LevelMeter.read(job.url, from: job.start, duration: job.duration))
                 }
             }
             for _ in 0..<min(8, jobs.count) { add() }
-            for try await (id, measured) in group {
-                levels[id] = measured
+            for try await (id, name, reading) in group {
+                switch reading {
+                case .measured(let measured): levels[id] = measured; heard += 1
+                case .nothing: heard += 1
+                case .unreadable: unreadable.insert(name)
+                }
                 finished += 1
                 if finished % 25 == 0 { status("Balancing audio: measured \(finished) of \(jobs.count) clips…") }
                 if next < jobs.count { add() }
             }
         }
-        return (levels, offline.sorted())
+        // With not one clip heard, nothing is known about the project. Until 3.4.2 the run went on, took every clip for
+        // silent and ended with "Audio already balanced. Nothing changed."
+        guard wanted == 0 || heard > 0 else {
+            throw CaptionError("Could not read the sound of any clip in this project, so nothing was changed. Check that the drive with the footage is connected, and that FCP Audio Master may open its folder: System Settings › Privacy & Security › Files & Folders.")
+        }
+        return (levels, offline.sorted(), unreadable.sorted())
     }
 
     /// Marks the sound files that are someone talking. Without this a voice-over would be set as low as music.
@@ -223,7 +237,7 @@ struct AudioBalance {
             let viewer = try? MixDriver(fcp: fcp, rate: timeline.rate, totalFrames: timeline.totalFrames)
             viewer?.known = timeline.clips.map { target($0, 0) }
             viewer?.peekOrigin(with: timeline.clips.map { target($0, 0) })
-            let text = MixReport.text(project: fcp.projectName, timeline: MixTimeline.keepingOrder(timeline), decisions: decisions, gains: [:], offline: measured.offline,
+            let text = MixReport.text(project: fcp.projectName, timeline: MixTimeline.keepingOrder(timeline), decisions: decisions, gains: [:], offline: measured.offline, unreadable: measured.unreadable,
                                       notes: ["Rehearsal only. Nothing in the project was changed."], targets: targets, origin: viewer?.origin ?? 0, dropFrame: viewer?.dropFrame ?? false, scope: scope, wanted: levels)
             try FileManager.default.createDirectory(at: rehearsal, withIntermediateDirectories: true)
             try text.write(to: rehearsal.appendingPathComponent(scope == .music ? "music-balance-plan.txt" : "audio-balance-plan.txt"), atomically: true, encoding: .utf8)
@@ -580,7 +594,7 @@ struct AudioBalance {
 
             // Clips changed by this run. The undo record can hold more, from earlier runs.
             let changed = decisions.filter { $0.change != 0 || $0.gain != 0 || $0.loudnessOff || $0.rideIsNew || $0.loudnessNew }.count
-            let text = MixReport.text(project: fcp.projectName, timeline: MixTimeline.keepingOrder(timeline), decisions: decisions, gains: gains, offline: measured.offline, notes: notes, targets: targets,
+            let text = MixReport.text(project: fcp.projectName, timeline: MixTimeline.keepingOrder(timeline), decisions: decisions, gains: gains, offline: measured.offline, unreadable: measured.unreadable, notes: notes, targets: targets,
                                       origin: driver.origin ?? 0, dropFrame: driver.dropFrame, scope: scope, wanted: levels)
             let folder = FileManager.default.urls(for: .moviesDirectory, in: .userDomainMask)[0].appendingPathComponent("Audio Balance Reports", isDirectory: true)
             try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
