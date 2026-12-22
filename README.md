@@ -61,7 +61,7 @@ To remove it, delete those and take **FCP Audio Master** out of the Accessibilit
 
 Voices and music have a command each, and neither changes what the other one sets. Balance the voices when the talking is in place. Balance the music when the music is in. Run either one again whenever you like: a clip that is already at its level is left alone.
 
-Open the project and choose **Final Cut Pro → Services → Balance Project Audio** or **Balance Project Music**. Nothing needs to be selected. Leave Final Cut alone while it works. A message at the bottom of the screen shows progress, and a long video takes several minutes. Choosing the command again stops it and puts the timeline's zoom, scroll position and panels back.
+Open the project and choose **Final Cut Pro → Services → Balance Project Audio** or **Balance Project Music**. Nothing needs to be selected. Leave Final Cut alone while it works. A message at the bottom of the screen shows progress, and a long video takes several minutes. Choosing the command again stops it and puts the timeline's zoom, scroll position and panels back. If one of the clips it is about to set is edited while it is still measuring, it says so and changes nothing: choose it again.
 
 If Final Cut has a window open that blocks its menus, such as Media Import after a phone or camera is plugged in, the command says which window it is and changes nothing. Close the window and choose the command again.
 
@@ -107,14 +107,14 @@ It takes a snapshot first and writes a report like the balance commands, and **U
 
 - **Muted clips, silent clips and sound effects** stay as they are. A clip turned down to −50 dB or lower counts as muted.
 - **On a clip with volume keyframes of your own**, Loudness is set and the volume is left alone.
-- **A clip with a speed change** gets the Amount of the clips from the same recording that play at normal speed, or, when there are none, an Amount worked out from its own sound.
+- **A clip with a speed change** gets the Amount of the clips from the same recording that play at normal speed, or, when there are none, an Amount worked out from the part of the recording it plays. Music with a speed change is left as it is, and so is a clip whose part cannot be told. The report names them.
 - **A sound file that might be someone talking, but could not be listened to** (the Mac's speech recognizer was not there, for example), is left alone by both commands. Taken for music by mistake, a voice-over would be turned far down. The report names such files and says why.
 - **Compound, multicam and synchronized clips** hold a timeline of their own. The report names them: open each one and balance inside it.
 - **Clips whose file could not be found or read.** The report names those too. When no clip at all can be read, the command says so and changes nothing.
 
 ### Snapshot, report and undo
 
-Before changing anything, each command takes a **snapshot of the project** in the same event. When it finishes, it re-reads the timeline to confirm each change and opens a report from `~/Movies/Audio Balance Reports`. The music command's report lists the music it set, and any it left alone with the reason. The audio command's report lists:
+Before changing anything, each command takes a **snapshot of the project** in the same event. When it finishes, it re-reads the timeline to confirm each change and opens a report from `~/Movies/Audio Balance Reports`. The last message says how many clips were set, how many could not be reached and how many were left alone. The music command's report lists the music it set, and any it left alone with the reason. The audio command's report lists:
 
 - every change;
 - what could not be fixed: clips whose background is too loud to bring the voice all the way up, and recordings that distorted at the source;
@@ -122,7 +122,7 @@ Before changing anything, each command takes a **snapshot of the project** in th
 
 Times in the report are the timecodes Final Cut shows, so you can type one into the timecode display to jump to the clip.
 
-**Final Cut Pro → Services → Undo Audio Balance** puts back the volume, the Loudness setting with its Amount and Uniformity, and the Gain amount of every clip either command changed in the open project, voices and music alike. If you balanced the project more than once, it returns each clip to how it was before the first run. Each project keeps its own undo, so balancing a second project does not cost you the first one's. You can go on editing in between: when you have cut a balanced clip in two, both pieces go back to what the clip had, and what you have set by hand since stays yours. Undo re-reads the timeline when it is done. If a clip could not be put back, it says which, and choosing the command again tries those clips once more.
+**Final Cut Pro → Services → Undo Audio Balance** puts back the volume, the Loudness setting with its Amount and Uniformity, and the Gain amount of every clip either command changed in the open project, voices and music alike. If you balanced the project more than once, it returns each clip to how it was before the first run. Each project keeps its own undo, so balancing a second project does not cost you the first one's. You can go on editing in between: when you have cut a balanced clip in two, both pieces go back to what the clip had, and so does a copy of it. What you have set by hand since stays yours. Undo re-reads the timeline when it is done. If a clip could not be put back, it says which, and choosing the command again tries those clips once more.
 
 ### Settings
 
