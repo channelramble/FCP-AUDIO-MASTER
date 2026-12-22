@@ -274,6 +274,8 @@ struct AudioBalance {
             undo.entries[index].sourceStart = clip.sourceStart
             undo.entries[index].sourceSeconds = Double(clip.frames) * frameSeconds
         }
+        /// A volume line as the record holds it: time and level in turn.
+        func points(_ line: VolumeCurve) -> [Double] { line.points.flatMap { [$0.time, $0.level] } }
         /// The clip has one flat volume again and no keyframes of the balancer's: any it gets from now on are the editor's.
         func forgetRide(_ id: String) {
             guard let index = undo.entries.firstIndex(where: { $0.id == id }) else { return }
@@ -430,9 +432,13 @@ struct AudioBalance {
                 try await driver.zoom(toPointsPerFrame: 0.5)
                 try await driver.calibrate(with: riding.map { target($0.clip, 0) })
                 let lines = riding.map { (target($0.clip, 0), RidePlanner.curve($0.rides, origin: $0.clip.curveOrigin)) }
-                // The line itself goes on record: later, a clip that still carries it has the balancer's keyframes.
+                // The line itself goes on record: later, a clip that still carries it has the balancer's keyframes. Until the
+                // new line is seen on the clip, the one it may still carry stays on record with it. Until 3.4.2 a run stopped
+                // here left the old line on the clip and nothing on record that knew it.
                 for (clip, line) in lines {
-                    if let index = undo.entries.firstIndex(where: { $0.id == clip.id }) { undo.entries[index].line = line.points.flatMap { [$0.time, $0.level] } }
+                    guard let index = undo.entries.firstIndex(where: { $0.id == clip.id }) else { continue }
+                    // An entry of version 2.5.0 holds no line, and takes any on the clip for its own. That stays so.
+                    if undo.entries[index].line != nil || fresh.contains(clip.id) { undo.entries[index].line = (undo.entries[index].line ?? []) + points(line) }
                 }
                 try save()
                 var applied = try await driver.applyVolumes(lines)
@@ -458,6 +464,9 @@ struct AudioBalance {
                     } ?? false
                     // One flat volume that arrived: the clip is no longer the balancer's to treat as evened out.
                     if arrived, decision.rides.count == 1 { forgetRide(decision.clip.id) }
+                    else if arrived, let entry = undo.entries.firstIndex(where: { $0.id == decision.clip.id }) {
+                        undo.entries[entry].line = points(RidePlanner.curve(decision.rides, origin: decision.clip.curveOrigin))
+                    }
                     if !arrived {
                         if fresh.contains(decision.clip.id) { forgetRide(decision.clip.id) }
                         failed.append(decision.clip.name)
@@ -567,7 +576,7 @@ struct AudioBalance {
                     decisions[index].rideIsNew = true
                     let line = RidePlanner.curve(plain.rides, origin: plain.clip.curveOrigin)
                     lines.append((target(plain.clip, 0), line))
-                    if let entry = undo.entries.firstIndex(where: { $0.id == id }) { undo.entries[entry].line = line.points.flatMap { [$0.time, $0.level] } }
+                    if let entry = undo.entries.firstIndex(where: { $0.id == id }) { undo.entries[entry].line = (undo.entries[entry].line ?? []) + points(line) }
                 }
                 try save()
                 _ = try await driver.applyVolumes(lines)

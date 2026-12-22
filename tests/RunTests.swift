@@ -493,6 +493,7 @@ import AppKit
         await cutPieces()
         await leftAlone()
         await olderRecord()
+        await evenedLines()
         await echoPieces()
         print(failures == 0 ? "All run checks passed in \(String(format: "%.1f", Date().timeIntervalSince(began))) s." : "\(failures) run checks failed.")
         if failures > 0 { try? FileManager.default.removeItem(at: home); exit(1) }
