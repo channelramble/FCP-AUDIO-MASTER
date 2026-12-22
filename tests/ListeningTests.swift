@@ -35,6 +35,74 @@ import AppKit
         let mumbled = SecondOpinion.timed(["I", "was", "going", "to", "say", "that", "today."], beside: said([(0, 0.3, "I"), (3.0, 3.1, " uh"), (6.0, 6.5, " today.")]), from: 0, to: 7)
         expect(mumbled.count == 7 && mumbled[1].start <= 3.0 && mumbled[5].end - mumbled[1].start >= 1.0 && mumbled[1].start > 0.3 && mumbled[5].end <= 6.0, "words are not pressed into less time than they take: \(mumbled.map { String(format: "%@ %.2f-%.2f", $0.text, $0.start, $0.end) })")
 
+        // The limit on a caption: 45 seconds, and 15 % of the clip's length once that is known. Whisper's share ends before it,
+        // early enough to paste what Apple heard.
+        var limit = CaptionLimit(), began = limit.began
+        func after(_ date: Date?) -> Double { date.map { ($0.timeIntervalSince(began) * 10).rounded() / 10 } ?? -1 }
+        expect(after(limit.ends) == 45, "before the clip is read: \(after(limit.ends)) s")
+        limit.clip = 4
+        expect(after(limit.ends) == 45.6 && (37...41).contains(after(limit.whisperEnds)), "a clip of a few seconds has the time it had: \(after(limit.ends)) s, \(after(limit.whisperEnds)) s for Whisper")
+        limit.clip = 600
+        expect(after(limit.ends) == 135 && (105...125).contains(after(limit.whisperEnds)), "a clip of ten minutes: \(after(limit.ends)) s, \(after(limit.whisperEnds)) s for Whisper")
+
+        // Whisper that takes a minute. Until 3.4.2 the server had 40 seconds and the tool after it 40 more, and at 45 the caption
+        // was given up on, Apple's words with it.
+        let desk = FileManager.default.temporaryDirectory.appendingPathComponent("listening-tests-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: desk, withIntermediateDirectories: true)
+        let server = """
+        #!/usr/bin/python3 -I
+        import sys, time, os, json
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        slow = float(open(os.path.join(os.path.dirname(os.path.abspath(sys.argv[0])), "slow")).read())
+        class Whisper(BaseHTTPRequestHandler):
+            def log_message(self, *a): pass
+            def answer(self, body):
+                self.send_response(200); self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+            def do_GET(self): self.answer(b"ok")
+            def do_POST(self):
+                self.rfile.read(int(self.headers["Content-Length"])); time.sleep(slow); self.answer(json.dumps({"text": " Hello from Whisper."}).encode())
+        ThreadingHTTPServer(("127.0.0.1", int(sys.argv[sys.argv.index("--port") + 1])), Whisper).serve_forever()
+        """
+        let tool = """
+        #!/bin/zsh
+        print x >> "${0:A:h}/asked"
+        [[ $(<"${0:A:h}/slow") == 0 ]] || exec /bin/sleep $(<"${0:A:h}/slow")
+        while (( $# )); do [[ "$1" == -of ]] && print -r -- '{"transcription":[{"text":" Hello from the tool."}]}' > "$2.json"; shift; done
+        """
+        for (name, text) in [("whisper-server", server), ("whisper-cli", tool), ("model.bin", "")] {
+            try text.write(to: desk.appendingPathComponent(name), atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: desk.appendingPathComponent(name).path)
+        }
+        func slow(_ seconds: Int) throws { try "\(seconds)".write(to: desk.appendingPathComponent("slow"), atomically: true, encoding: .utf8) }
+        func asked() -> Bool { FileManager.default.fileExists(atPath: desk.appendingPathComponent("asked").path) }
+        UserDefaults.standard.setVolatileDomain(["whisperTool": desk.appendingPathComponent("whisper-cli").path, "whisperModel": desk.appendingPathComponent("model.bin").path], forName: UserDefaults.argumentDomain)
+        // One second of a plain tone in place of a clip. Nobody listens to it.
+        let tone = (0..<16_000).map { Int16(8000 * sin(Double($0) / 12)) }
+        let clip = try Transcriber.write(tone.withUnsafeBytes { Data($0) })
+        func whisper(within seconds: Double) async -> (words: String?, seconds: Double) {
+            let start = Date()
+            let words = await SecondOpinion.words(beside: said([(0, 0.5, "Hello"), (0.5, 0.9, " there.")]), media: clip, from: 0, to: 1, language: "en-US", until: start.addingTimeInterval(seconds))
+            return (words.map { $0.map(\.text).joined() }, Date().timeIntervalSince(start))
+        }
+        expect(SecondOpinion.available && WhisperServer.tool != nil, "the stand-in is taken for Whisper")
+        try slow(0)
+        let quick = await whisper(within: 20)
+        expect(quick.words == "Hello from Whisper." && !asked(), "Whisper's words when it answers in time: \(quick)")
+        WhisperServer.shared.stop()
+        try slow(60)
+        let late = await whisper(within: 5)
+        expect(late.words == nil && (4.5...6.5).contains(late.seconds) && !asked(), "a server that does not answer is left at the deadline, and the tool is not begun then: \(late)")
+        expect(!WhisperServer.shared.isRunning, "and the server is stopped, or the next caption would wait behind this one")
+        try FileManager.default.removeItem(at: desk.appendingPathComponent("whisper-server"))
+        let tooLate = await whisper(within: 6)
+        expect(tooLate.words == nil && (5.5...7.5).contains(tooLate.seconds) && asked(), "nor is the tool waited for any longer: \(tooLate)")
+        try slow(0)
+        let byTool = await whisper(within: 20)
+        expect(byTool.words == "Hello from the tool.", "the tool's words when it answers in time: \(byTool)")
+        UserDefaults.standard.setVolatileDomain([:], forName: UserDefaults.argumentDomain)
+        try FileManager.default.removeItem(at: clip)
+        try FileManager.default.removeItem(at: desk)
+
         print(failures == 0 ? "All listening checks passed." : "\(failures) listening checks failed.")
         exit(failures == 0 ? 0 : 1)
     }

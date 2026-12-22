@@ -11,6 +11,9 @@ struct CaptionWorkflow {
     var language = UserDefaults.standard.string(forKey: "language") ?? "en-US"
     /// When set, the helper refuses to caption in any project but this one. Used when testing.
     var onlyProject: String?
+    /// How long this caption may take, and who is told when that changes.
+    var limit = CaptionLimit()
+    var limited: (CaptionLimit) -> Void = { _ in }
 
     func run() async throws -> String {
         let fcp = try FinalCut()
@@ -53,6 +56,10 @@ struct CaptionWorkflow {
         }
         let clip = try SourceClip(clipboard: copied)
         CaptionLog.note("clip copied: \(item.name)")
+        // A long clip takes longer to hear, and gets that time.
+        var limit = self.limit
+        limit.clip = clip.duration
+        limited(limit)
 
         let media = try clip.media(editor: fcp.process.processIdentifier)
         var words = try await Transcriber.clipWords(in: media, from: clip.mediaStart, to: clip.mediaStart + clip.duration, language: language)
@@ -60,10 +67,10 @@ struct CaptionWorkflow {
         var mode = ""
         if SecondOpinion.available, SecondOpinion.hears(language), SecondOpinion.needed(words) {
             CaptionLog.note("asking Whisper (\(words.count) words heard)")
-            if let second = await SecondOpinion.words(beside: words, media: media, from: clip.mediaStart, to: clip.mediaStart + clip.duration, language: language) {
+            if let second = await SecondOpinion.words(beside: words, media: media, from: clip.mediaStart, to: clip.mediaStart + clip.duration, language: language, until: limit.whisperEnds) {
                 words = second
                 mode = " (Whisper)"
-            }
+            } else { CaptionLog.note("nothing from Whisper, Apple's words stand") }
         }
         // A caption that was given up on while it listened must not go on to paste over a newer one.
         try Task.checkCancellation()
