@@ -5,7 +5,7 @@ import Foundation
 /// For working out a balance by hand: how many channels the recording has, how loud the clip plays with nothing
 /// applied, and how loud each stretch of speech inside it is.
 ///
-/// Build: swiftc -parse-as-library -O Helper/Sources/{BinaryPlist,KeyedArchive,ClipArchive,MediaLocator,MixTimeline,MixLevels,MixPlan,MixReport,MixCurve,MixRides}.swift Tools/Levels.swift -o /tmp/levels
+/// Build: swiftc -parse-as-library -O Helper/Sources/{BinaryPlist,KeyedArchive,ClipArchive,MediaLocator,MixTimeline,MixLevels,MixPlan,MixReport,MixCurve,MixRides,MixLoudness,LevelsDialog}.swift Tools/Levels.swift -o /tmp/levels
 /// Usage: levels <timeline.archive> <out.tsv> [Final Cut's process id]
 /// Columns: number, first frame, frames, row, name, channels, volume, gain, Loudness on with its Amount and Uniformity, then as the clip plays with
 /// volume 0 and no effects: louder moments, floor, highest peak, trimmed peak, sustained peak, and the stretches of

@@ -309,6 +309,9 @@ struct CaptionLimit {
     init(began: Date = Date()) { self.began = began }
 
     private var full: Double { 45 + clip * 0.15 }
+    /// For so many seconds a second press only says that the caption is being made. Later it starts over, because a caption
+    /// that old is probably stuck. A long clip's is not: until 3.4.2 a press after 8 seconds threw away all it had heard.
+    var patience: Double { 8 + clip * 0.15 }
     /// When the caption is given up on. Nil while Apple's speech model is being fetched: no limit runs then.
     var ends: Date? { paused == nil ? began.addingTimeInterval(full) : nil }
     /// When Whisper must have answered (`SecondOpinion.words`): early enough to paste what Apple heard. A long clip has

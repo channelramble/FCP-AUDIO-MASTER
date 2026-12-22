@@ -74,17 +74,18 @@ import AppKit
         try await wait(0.8)
         expect(Notice.said == ["Added 1.2"], "and it is made: \(Notice.said)")
 
-        // A second press waits for a caption that has just begun, and takes the place of one that is eight seconds old.
-        for (ago, said, runs) in [(0.0, ["Still captioning. One moment.", "Added 0.5"], 1), (9.0, ["Added 0.1"], 2)] {
+        // A second press waits for a caption that has just begun, and takes the place of one that is eight seconds old. On a
+        // long clip a caption of that age is getting on well, and is left to it.
+        for (ago, clip, said, runs) in [(0.0, 5.0, ["Still captioning. One moment.", "Added 0.5"], 1), (9.0, 5, ["Added 0.1"], 2), (9.0, 600, ["Still captioning. One moment.", "Added 0.5"], 1)] {
             Notice.said = []
             let before = CaptionWorkflow.runs
-            CaptionWorkflow.work = caption(0.5, ago: ago)
+            CaptionWorkflow.work = caption(0.5, ago: ago, clip: clip)
             press()
             try await wait(0.2)
             CaptionWorkflow.work = caption(0.1)
             press()
             try await wait(0.8)
-            expect(Notice.said == said && CaptionWorkflow.runs - before == runs, "a second press after \(ago) s: \(Notice.said), \(CaptionWorkflow.runs - before) runs")
+            expect(Notice.said == said && CaptionWorkflow.runs - before == runs, "a second press after \(ago) s on a clip of \(clip) s: \(Notice.said), \(CaptionWorkflow.runs - before) runs")
         }
 
         // The first caption in a language waits for Apple's speech model. Neither the limit nor a second press ends that wait.

@@ -22,8 +22,9 @@ final class CaptionService: NSObject, NSApplicationDelegate {
     private var fromService = false
     /// Counts jobs, so that a job given up on cannot report or clean up after a newer one has started.
     private var generation = 0
-    /// When the running caption job began, and the timer that gives up on it.
+    /// When the running caption job began, how old it must be for a second press to start over, and the timer that gives up on it.
     private var captionBegan: Date?
+    private var patience = CaptionLimit().patience
     private var watchdog: Timer?
     /// True while the screen that asks for the levels is up.
     private var asking = false
@@ -116,6 +117,12 @@ final class CaptionService: NSObject, NSApplicationDelegate {
                 levels[keyPath: path] = value
                 arguments.removeSubrange(index...(index + 1))
             }
+        }
+        // The screen refuses levels that cannot be reached, and so does the command line.
+        if let problem = levels.problem {
+            report("\(problem) Nothing was changed.", final: true)
+            quit(after: 0.1)
+            return
         }
         if let index = arguments.firstIndex(of: "--echo-amount"), index + 1 < arguments.count, let value = EchoDialog.parse(arguments[index + 1]) {
             echoAmount = value
@@ -242,7 +249,7 @@ final class CaptionService: NSObject, NSApplicationDelegate {
             // Apple's speech model is on its way. Starting over would only wait for the same one.
             if captionBegan != nil, SpeechModel.isFetching { notice.show(SpeechModel.notice); return }
             // A caption still being made: a second press waits for it, unless it has been at it too long to be healthy.
-            guard let captionBegan, Date().timeIntervalSince(captionBegan) > 8 else {
+            guard let captionBegan, Date().timeIntervalSince(captionBegan) > patience else {
                 notice.show(captionBegan == nil ? "A balance is running. Captions can be made when it has finished." : "Still captioning. One moment.", lasting: 4)
                 return
             }
@@ -399,6 +406,7 @@ final class CaptionService: NSObject, NSApplicationDelegate {
     private func watch(_ limit: CaptionLimit) {
         let mine = generation
         captionBegan = limit.began
+        patience = limit.patience
         watchdog?.invalidate()
         guard let ends = limit.ends else { return }
         watchdog = Timer.scheduledTimer(withTimeInterval: max(0, ends.timeIntervalSinceNow), repeats: false) { _ in
