@@ -167,7 +167,49 @@ import Foundation
         let silentCopy = silent.timeline([still], seconds: 2)
         expect(read(silentCopy) == "“Mute” has no audio to transcribe.", "a clip without sound says so: \(read(silentCopy))")
 
+        // A clip at another speed. Final Cut keeps the speed as an effect with a map of times, and gives the clip's own times and
+        // lengths in timeline time. Until 3.4.2 no such clip was noticed, and the caption came from another part of the recording.
+        func timed(_ map: [(clip: Double, media: Double)]?, onPicture: Bool = false) -> String {
+            var desk = ClipFixture()
+            let film = desk.media("Original Media/talk.mov")
+            let speed = map.map { desk.speed($0) }
+            let plays = onPicture ? desk.filmed("Talk", media: film, from: 14, seconds: 2, speed: speed)
+                                  : desk.clip("Talk", media: film, from: 14, seconds: 2, extra: speed.map { ["audioEffects": $0, "videoEffects": $0] } ?? [:])
+            return read(desk.timeline([plays], seconds: 2))
+        }
+        let asRecorded = "Talk Original Media/talk.mov 14.00 50", refused = "“Talk” has a speed change. Captions need a clip at normal speed."
+        expect(timed(nil) == asRecorded, "a clip nobody touched: \(timed(nil))")
+        expect(timed([(0, 0), (40, 20)]) == refused, "a clip at half speed is refused: \(timed([(0, 0), (40, 20)]))")
+        expect(timed([(0, 0), (10, 20)]) == refused, "a clip at twice the speed is refused: \(timed([(0, 0), (10, 20)]))")
+        expect(timed([(0, 20), (20, 0)]) == refused, "a clip played backwards is refused: \(timed([(0, 20), (20, 0)]))")
+        expect(timed([(0, 0), (10, 5), (15, 15)]) == refused, "slow and then fast is refused, though it ends where it would have: \(timed([(0, 0), (10, 5), (15, 15)]))")
+        // The effect stays on a clip that was put back to 100 %. Such a clip plays as recorded.
+        expect(timed([(100, 7200), (120.95, 7220.95)]) == asRecorded, "a clip at 100 % is captioned: \(timed([(100, 7200), (120.95, 7220.95)]))")
+        expect(timed([]) == asRecorded, "a map that says nothing changes nothing: \(timed([]))")
+        expect(timed([(0, 0), (40, 20)], onPicture: true) == asRecorded, "a slowed picture beside sound at its own speed is captioned: \(timed([(0, 0), (40, 20)], onPicture: true))")
+
         print(failures == 0 ? "All caption checks passed." : "\(failures) caption checks failed.")
         exit(failures == 0 ? 0 : 1)
+    }
+}
+
+extension ClipFixture {
+    /// The speed of a clip as Final Cut stores it: which moment of the recording plays at which moment of the clip's clock.
+    mutating func speed(_ map: [(clip: Double, media: Double)]) -> Plist {
+        let points = map.map { "<keypoint interpolation=\"18\" flags=\"128\">\n<time>\(Int64(($0.clip * 600).rounded())) 600 1 0</time>\n<value>\($0.media)</value>\n<inputTangentTime>0</inputTangentTime>\n</keypoint>\n" }.joined()
+        let xml = "<parameter name=\"Retiming\" id=\"1\" factoryID=\"3\"><parameter name=\"Time Map\" id=\"1002\" factoryID=\"6\">\n<curve type=\"1\" default=\"0\" value=\"0\" round=\"0\">\n"
+            + "<numberOfKeypoints>\(map.count)</numberOfKeypoints>\n\(points)</curve>\n</parameter>\n<parameter name=\"Speed\" id=\"1007\" factoryID=\"6\"><curve type=\"0\" default=\"100\" value=\"100\" round=\"0\"/></parameter></parameter>"
+        let data = add(.data(Data(xml.utf8)))
+        let effect = object("FFRetimingAudioEffect", ["displayName": .string("Retiming"), "channelData": data])
+        return object("FFEffectStack", ["intrinsicEffects": list([effect])])
+    }
+
+    /// A clip whose picture and sound are pieces of their own, the sound hung on the picture. `speed` is the picture's.
+    mutating func filmed(_ name: String, media: Plist, from: Double, seconds: Double, speed: Plist?) -> Plist {
+        let sound = object("FFAnchoredMediaComponent", ["displayName": .string(name + " - a1"), "hasVideo": .bool(false), "hasAudio": .bool(true), "media": media, "clippedRange": Self.range(0, 600), "anchorPair": .string("{(0/1),(0/1)}")])
+        var fields: [String: Plist] = ["displayName": .string(name + " - v1"), "hasVideo": .bool(true), "hasAudio": .bool(false), "media": media, "clippedRange": Self.range(0, 600), "anchoredItems": list([sound])]
+        if let speed { fields["effectStack"] = speed }
+        let picture = object("FFAnchoredMediaComponent", fields)
+        return object("FFAnchoredCollection", ["displayName": .string(name), "persistentID": .string("id-" + name), "clippedRange": Self.range(from, seconds), "unclippedStart": .string("0/1"), "containedItems": list([picture])])
     }
 }
