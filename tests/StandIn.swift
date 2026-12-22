@@ -17,6 +17,9 @@ enum StandIn {
     nonisolated(unsafe) static var stop: (at: Int, late: Bool)?
     /// How many decibels a late stop lets through. Nil for half of them.
     nonisolated(unsafe) static var part: Int?
+    /// The sweep steps all clips with the same change together, as the real one does with those it sees at one time. Each such
+    /// group is one change then, and stopped on the way all of them are in hand. Without it they go one by one.
+    nonisolated(unsafe) static var grouped = false
     /// The editor stops the run while the view is lined up with the clips for this time, the first being 1.
     nonisolated(unsafe) static var stopLiningUp: Int?
     /// What the editor does during a run: right after the timeline was read the given number of times, or just before
@@ -287,7 +290,33 @@ final class MixDriver {
         }
         return done
     }
-    func sweepVolume(_ targets: [ClipTarget]) async throws -> Set<String> { try step(targets) }
+    func sweepVolume(_ targets: [ClipTarget]) async throws -> Set<String> {
+        guard StandIn.grouped else { return try step(targets) }
+        var done = Set<String>()
+        let groups = Dictionary(grouping: targets.filter { $0.value != 0 }, by: \.value)
+        for value in groups.keys.sorted() {
+            if let planned = StandIn.betweenChanges, StandIn.changes >= planned.count { StandIn.betweenChanges = nil; planned.edit() }
+            var found = [Int: String]()
+            for target in groups[value]! { if let index = find(target), !StandIn.unreachable.contains(StandIn.clips[index].id) { found[index] = target.id } }
+            guard !found.isEmpty else { continue }
+            begun.formUnion(found.values)
+            lately.formUnion(found.values)
+            inHand = Set(found.values)
+            func by(_ steps: Int) { for index in found.keys { StandIn.clips[index].volume = max(-96, min(12, StandIn.clips[index].volume + Double(steps))) } }
+            func log(_ what: String) { StandIn.log += found.keys.sorted().map { "\(StandIn.clips[$0].id): \(what)" } }
+            if let stop = StandIn.stop, StandIn.changes == stop.at {
+                if stop.late { by(StandIn.part.map { min($0, abs(value)) * value.signum() } ?? value / 2) }
+                log("volume \(value), stopped")
+                throw CancellationError()
+            }
+            StandIn.changes += 1
+            by(value)
+            log("volume \(value)")
+            inHand = []
+            done.formUnion(found.values)
+        }
+        return done
+    }
     func visitVolume(_ targets: [ClipTarget]) async throws -> Set<String> { try step(targets) }
 
     func setVolume(_ targets: [(ClipTarget, Double)]) async throws -> Set<String> {

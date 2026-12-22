@@ -184,6 +184,18 @@ struct MixErrand: Codable {
         was.state = state
     }
 
+    /// Gives a clip as it is one setting back from how it was.
+    private static func put(_ setting: Setting, from base: MixStanding, on was: inout MixStanding) {
+        guard let state = base.state, var now = was.state else { return }
+        switch setting {
+        case .volume: now.volume = state.volume
+        case .loudness: (now.loudness, now.amount, now.uniformity) = (state.loudness, state.amount, state.uniformity)
+        case .isolation: was.isolation = base.isolation
+        case .gain: now.gain = state.gain
+        }
+        was.state = now
+    }
+
     /// What a clip shows of this since a moment: nothing, all of it, what can be a part of it, or another change.
     private enum Sign { case none, all, part, other }
     private func sign(on clip: MixClip, since was: MixStanding) -> Sign {
@@ -206,7 +218,8 @@ struct MixErrand: Codable {
     ///
     /// Something has gone astray when the clip it was meant for has gone, or shows nothing of it, or something else. Then
     /// another clip of that name that shows just this since the last reading got it, and that one stands where the driver was
-    /// sent. While the run goes on it need not stand there any more, when it is certain that something is missing elsewhere.
+    /// sent, or took the place of the clip it was meant for. While the run goes on it need not stand there any more, when it is
+    /// certain that something is missing elsewhere.
     ///
     /// After a run was `stopped` the place decides: what it had sent is held against the timeline when the next command is
     /// chosen, and that can be days later. A clip the editor has since set to just what the others had got is theirs. A part of
@@ -217,9 +230,22 @@ struct MixErrand: Codable {
         let now = Dictionary(clips.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first }), before = Dictionary(seen.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let named = Dictionary(grouping: errands, by: \.name)
         func others(_ clip: MixClip) -> [MixErrand] { (named[clip.name] ?? []).filter { $0.id != clip.id } }
+        // Which clip has the place of another one, however much was trimmed, deleted or put in further forward since. When that
+        // one has gone or was moved back, the one behind it closed up and began there. When it was moved forward, the one
+        // before it was pushed back and ended there.
+        func frame(_ seconds: Double) -> Int { Int((seconds / frameSeconds).rounded()) }
+        let newest = seen.compactMap(\.last).max(), line = seen.filter { $0.connected == false && $0.last == newest && $0.start != nil && $0.long != nil }
+        let beginning = Dictionary(line.map { (frame($0.start!), $0.id) }, uniquingKeysWith: { first, _ in first }), ending = Dictionary(line.map { (frame($0.start! + $0.long!), $0.id) }, uniquingKeysWith: { first, _ in first })
+        var heirs = [String: String]()
+        for errand in errands {
+            guard let was = before[errand.id], was.connected == false, let start = was.start, let long = was.long else { continue }
+            let ahead = ending[frame(start)], behind = beginning[frame(start + long)]
+            func passed(_ other: String?, _ order: (Int, Int) -> Bool) -> Bool { other.flatMap { now[$0] }.map { other in now[errand.id].map { order($0.start, other.start) } ?? false } ?? false }
+            if passed(ahead, <) { heirs[errand.id] = ahead } else if now[errand.id] == nil || passed(behind, >) { heirs[errand.id] = behind }
+        }
         func stands(_ clip: MixClip, for errand: MixErrand) -> Bool {
             let start = clip.start - clip.startPad
-            return abs(start - errand.start) <= 1 || abs(start + clip.frames - errand.end) <= 1
+            return abs(start - errand.start) <= 1 || abs(start + clip.frames - errand.end) <= 1 || heirs[errand.id] == clip.id
         }
         func half(_ errand: MixErrand, on clip: MixClip, since was: MixStanding) -> Bool {
             errand.halfway == true && now[errand.id] != nil && stands(clip, for: errand) && errand.sign(on: clip, since: was) == .part
@@ -231,7 +257,7 @@ struct MixErrand: Codable {
             func another(_ sign: Sign) -> Bool { others.contains { ($0.halfway == true || sign == .all) && $0.sign(on: clip, since: was) == sign && stands(clip, for: $0) } }
             switch sign {
             case .all: return another(.part) || (errand.halfway == true && another(.all)) ? (errand, false) : nil
-            case .part where errand.halfway == true: return another(.all) ? (errand, false) : nil
+            case .part where errand.halfway == true: return another(.all) || another(.part) ? (errand, false) : nil
             case .none: return (errand, errand.halfway != true)
             case .part, .other: return (errand, another(.all))
             }
@@ -259,16 +285,28 @@ struct MixErrand: Codable {
             for place in seen where place.media == was.media {
                 let apart = place.hidden != was.hidden
                 guard apart || (place.from < was.from + near && place.from + place.seconds > was.from + was.seconds - near) else { continue }
-                let gone = now[place.id] == nil, rank = apart ? 9 : (abs(place.from - was.from) < near && abs(place.seconds - was.seconds) < near ? 0 : 2) + (gone ? 0 : 1)
+                // It is one that has gone, a piece that one still there no longer has, or a copy, the likeliest first.
+                let other = now[place.id].flatMap { MixStanding($0, frameSeconds: frameSeconds) }, whole = abs(place.from - was.from) < near && abs(place.seconds - was.seconds) < near
+                let rank = apart ? 9 : other.map { $0.shared(was) < was.seconds / 2 ? 1 : whole ? 2 : 4 } ?? (whole ? 0 : 3)
                 bases.append((rank, place, nil))
-                var since = place
-                if let other = now[place.id] { MixStanding(other, frameSeconds: frameSeconds).map { since = $0 } } else { for errand in errands where errand.id == place.id { errand.apply(to: &since) } }
-                bases.append((rank, since, gone ? place.id : nil))
+                var since = other ?? place
+                if other == nil { for errand in errands where errand.id == place.id { errand.apply(to: &since) } }
+                bases.append((rank, since, other == nil ? place.id : nil))
             }
             if bases.contains(where: { changed(clip, since: $0.place).isEmpty }) { return nil }
-            let fitting = bases.filter { base in base.rank < 9 && changed(clip, since: base.place).allSatisfy { setting in likely.contains { $0.errand.id != base.had && $0.errand.setting == setting && got($0.errand, on: base.place) } } }
+            let fitting = bases.compactMap { base -> (rank: Int, place: MixStanding)? in
+                guard base.rank < 9 else { return nil }
+                var here = false
+                for setting in changed(clip, since: base.place) {
+                    let found = likely.map(\.errand).filter { $0.id != base.had && $0.setting == setting && got($0, on: base.place) }
+                    guard !found.isEmpty else { return nil }
+                    if found.contains(where: { stands(clip, for: $0) }) { here = true }
+                }
+                // What was sent to just this place explains it best.
+                return (base.rank + (here ? 0 : 9), base.place)
+            }
             if let base = fitting.min(by: { $0.rank < $1.rank }) {
-                (was.state, was.isolation) = (base.place.state, base.place.isolation)
+                for setting in changed(clip, since: base.place) { put(setting, from: base.place, on: &was) }
                 return (clip, was)
             }
             // From the browser it comes with nothing on it. What an errand explains is taken off, and anything else is the
@@ -277,14 +315,7 @@ struct MixErrand: Codable {
             (nothing.volume, nothing.gain, nothing.loudness, nothing.amount, nothing.uniformity) = (0, nil, false, nil, nil)
             (bare.state, bare.isolation) = (nothing, nil)
             let found = likely.map(\.errand).filter { $0.steps.map { abs($0) > 1 } ?? true && got($0, on: bare) }
-            for errand in found {
-                switch errand.setting {
-                case .volume: was.state?.volume = 0
-                case .loudness: was.state?.loudness = false; was.state?.amount = nil; was.state?.uniformity = nil
-                case .isolation: was.isolation = nil
-                case .gain: was.state?.gain = nil
-                }
-            }
+            for errand in found { put(errand.setting, from: bare, on: &was) }
             return found.isEmpty ? nil : (clip, was)
         }
     }
@@ -707,8 +738,9 @@ struct MixUndoRecord: Codable {
             var origins = (recordings[media] ?? []).compactMap { place in
                 origin(of: clip, in: place, entry: own[place.id], now: standing[place.id], frameSeconds: frameSeconds).flatMap(compared)
             }
-            // Unless it is just as one that is there now, from the first frame to the last: then it is a copy of that one.
-            guard !again || origins.contains(where: { $0.ends == 2 && $0.like.whole }) else { continue }
+            // Unless it is just as one that is there now, from the first frame to the last, or was cut from one by its place and by
+            // all it carries.
+            guard !again || origins.contains(where: { ($0.ends == 2 || $0.step == .cut) && $0.like.whole }) else { continue }
             func best(_ from: [Origin]) -> Origin? { from.min { $0.likelier(than: $1) } }
 
             // The editor changed the Loudness of a piece, or unticked it, and left the volume and the Gain a run set. A piece no
@@ -788,7 +820,10 @@ struct MixUndoRecord: Codable {
         let standing = Dictionary(clips.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         for index in entries.indices where entries[index].echoOnly != true {
             if let clip = standing[entries[index].id] { entries[index].mark(clip, frameSeconds: frameSeconds, [MixState(clip)]) }
-            else if balanced, let goal = entries[index].balanced?.last { (entries[index].balanced, entries[index].halfway) = ([goal], nil) }
+            else if balanced, let goal = entries[index].balanced?.last {
+                (entries[index].balanced, entries[index].halfway) = ([goal], nil)
+                if goal.loudness, !entries[index].loudness || abs((goal.amount ?? -9) - (entries[index].amount ?? -9)) > 1 { entries[index].dialled = true }
+            }
         }
         see(clips, frameSeconds: frameSeconds)
     }

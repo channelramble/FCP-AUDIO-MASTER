@@ -666,7 +666,7 @@ struct AudioBalance {
                 }
                 try save()
                 touch()
-                sent.send(lines.map { MixErrand($0.0) }, by: driver)
+                sent.send(lines.map(MixErrand.init(line:)), by: driver)
                 var applied = try await driver.applyVolumes(lines)
                 // Closer in for any clip that could not be picked out.
                 let missed = lines.filter { !applied.contains($0.0.id) }
@@ -719,7 +719,7 @@ struct AudioBalance {
                     }
                     if !spoiled.isEmpty {
                         let lines = spoiled.compactMap { decision in aim(decision.clip.id).map { ($0, VolumeCurve(level: decision.clip.volume)) } }
-                        sent.send(lines.map { MixErrand($0.0, volume: $0.1.level) }, by: driver)
+                        sent.send(lines.map(MixErrand.init(line:)), by: driver)
                         _ = try await driver.applyVolumes(lines)
                         try await look()
                     }
@@ -814,7 +814,7 @@ struct AudioBalance {
                     if let entry = undo.entries.firstIndex(where: { $0.id == id }) { undo.entries[entry].line = (undo.entries[entry].line ?? []) + points(line) }
                 }
                 try save()
-                sent.send(lines.map { MixErrand($0.0) }, by: driver)
+                sent.send(lines.map(MixErrand.init(line:)), by: driver)
                 _ = try await driver.applyVolumes(lines)
                 try await look()
             }
@@ -992,7 +992,7 @@ struct AudioBalance {
                 begin()
                 try await driver.zoom(toPointsPerFrame: points)
                 if !flattened.isEmpty {
-                    sent.send(flattened.map { MixErrand($0.0, volume: $0.1.level) }, by: driver)
+                    sent.send(flattened.map(MixErrand.init(line:)), by: driver)
                     _ = try await driver.applyVolumes(flattened)
                 }
                 if !exact.isEmpty {
@@ -1080,4 +1080,7 @@ extension MixErrand {
     init(_ target: ClipTarget, steps: Int? = nil, volume: Double? = nil, loudness: Double? = nil, uniformity: Double? = nil, isolation: Double? = nil, gain: Double? = nil) {
         self.init(id: target.id, name: target.name, start: target.start, end: target.start + target.frames, steps: steps, volume: volume, loudness: loudness, uniformity: uniformity, isolation: isolation, gain: gain)
     }
+
+    /// A volume line. One with no points is a flat volume.
+    init(line: (ClipTarget, VolumeCurve)) { self.init(line.0, volume: line.1.points.isEmpty ? line.1.level : nil) }
 }
