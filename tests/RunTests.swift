@@ -450,6 +450,32 @@ import AppKit
         expectBack(start, "echo at two Amounts, Undo")
     }
 
+    /// An echo run that changes nothing says why, and an Amount typed close to the one there is still set.
+    @MainActor static func echoMessages() async {
+        fresh(talk().map { clip in var clip = clip; (clip.voiceIsolation, clip.isolationAmount) = (true, 60); return clip })
+        var said = await echo(45)
+        expect(said == "Nothing changed. 3 clips left alone: Voice Isolation already on.", "the editor's own Voice Isolation everywhere: \(said)")
+        fresh(talk().enumerated().map { index, clip in var clip = clip; clip.volume = -15 - Double(index); return clip })
+        said = await echo(45)
+        expect(said == "Nothing changed. 3 clips left alone: turned down as background.", "every clip turned down: \(said)")
+        StandIn.edit("A") { $0.voiceIsolation = true; $0.volume = 0; $0.isolationAmount = 45 }
+        said = await echo(45)
+        expect(said == "Nothing changed. 3 clips left alone, most of them: turned down as background.", "two reasons: \(said)")
+
+        fresh(talk())
+        await echo(45)
+        said = await echo(45)
+        expect(said == "Every dialogue clip already has Voice Isolation 45. Nothing changed.", "the same Amount again: \(said)")
+        StandIn.edit("C") { $0.volume = -15 }
+        said = await echo(45)
+        expect(said == "Nothing changed. 2 clips already at 45, 1 clip left alone: turned down as background.", "the same Amount, one clip turned down since: \(said)")
+        said = await echo(43)
+        expect(said.hasPrefix("Reduced echo on 2 clips") && StandIn["A"]?.isolationAmount == 43, "two points less: \(said)")
+        await echo(0)
+        said = await echo(0)
+        expect(said == "No clip has Voice Isolation from this command. Nothing changed.", "off, twice: \(said)")
+    }
+
     /// A stopped echo run has no claim on the clips it never got to.
     @MainActor static func stoppedEcho() async {
         for late in [false, true] {
@@ -499,6 +525,7 @@ import AppKit
         await keyframedByHand()
         await echoPieces()
         await stoppedEcho()
+        await echoMessages()
         print(failures == 0 ? "All run checks passed in \(String(format: "%.1f", Date().timeIntervalSince(began))) s." : "\(failures) run checks failed.")
         if failures > 0 { try? FileManager.default.removeItem(at: home); exit(1) }
     }

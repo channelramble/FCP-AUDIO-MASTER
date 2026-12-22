@@ -53,6 +53,18 @@ struct EchoReduction {
         var change = false
     }
 
+    /// What the screen says when there was nothing to change. When clips were left alone it says so and why, in a few
+    /// words: until 3.4.2 it said that every clip had the Amount already, also when none had.
+    nonisolated static func unchanged(_ lines: [Line], amount: Int) -> String {
+        if amount == 0 { return "No clip has Voice Isolation from this command. Nothing changed." }
+        // The reason without what is particular to one clip, or said already.
+        let reasons = lines.filter { !$0.note.isEmpty }.map { $0.note.replacingOccurrences(of: " (to|at) -?[0-9]+( dB)?|, left .*$", with: "", options: .regularExpression) }
+        guard let most = Dictionary(grouping: reasons, by: { $0 }).values.max(by: { ($0.count, $1[0]) < ($1.count, $0[0]) }) else { return "Every dialogue clip already has Voice Isolation \(amount). Nothing changed." }
+        let there = lines.count - reasons.count
+        return "Nothing changed. " + (there > 0 ? "\(MixReport.count(there, "clip")) already at \(amount), " : "")
+            + "\(MixReport.count(reasons.count, "clip")) left alone\(most.count < reasons.count ? ", most of them" : ""): \(most[0])."
+    }
+
     func run() async throws -> String {
         var balance = AudioBalance()
         balance.status = { status($0.replacingOccurrences(of: "Balancing audio", with: "Reducing echo")) }
@@ -198,7 +210,9 @@ struct EchoReduction {
         } else {
             for index in lines.indices where lines[index].note.isEmpty {
                 let clip = lines[index].clip
-                lines[index].change = !clip.voiceIsolation || abs((clip.isolationAmount ?? -9) - Double(wanted)) > 2
+                // The same distance the check after the run allows. It was 2 until 3.4.2, and an Amount typed close to the
+                // one there was not set.
+                lines[index].change = !clip.voiceIsolation || abs((clip.isolationAmount ?? -9) - Double(wanted)) > 1
             }
         }
         let changes = lines.filter(\.change)
@@ -217,9 +231,7 @@ struct EchoReduction {
             try copied.write(to: rehearsal.appendingPathComponent("timeline.archive"))
             return "Rehearsed: \(changes.count) of \(MixReport.count(lines.count, "dialogue clip")) would get Voice Isolation \(wanted)"
         }
-        guard !changes.isEmpty else {
-            return wanted == 0 ? "No clip has Voice Isolation from this command. Nothing changed." : "Every dialogue clip already has Voice Isolation \(wanted). Nothing changed."
-        }
+        guard !changes.isEmpty else { return Self.unchanged(lines, amount: wanted) }
 
         var notes = [String]()
         let driver = try MixDriver(fcp: fcp, rate: timeline.rate, totalFrames: timeline.totalFrames)
