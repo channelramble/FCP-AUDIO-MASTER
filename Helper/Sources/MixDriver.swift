@@ -673,6 +673,9 @@ final class MixDriver {
         var shows: Double?
     }
 
+    /// The clips whose Voice Isolation was about to be changed, or was. After a stopped run only these can differ.
+    private(set) var isolationBegun = Set<String>()
+
     /// The Voice Isolation check box of the Audio inspector, as accessibility describes it.
     static let isolationBox = "voice isolation check box"
 
@@ -697,6 +700,7 @@ final class MixDriver {
                 }
             }
             func ticked() -> Bool { (control(box)?.attribute("AXValue") as? NSNumber)?.intValue == 1 }
+            isolationBegun.insert(target.clip.id)
             if ticked() != target.on {
                 _ = control(box)?.press()
                 try await pause(600)

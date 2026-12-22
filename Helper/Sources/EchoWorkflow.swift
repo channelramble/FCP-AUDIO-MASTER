@@ -301,6 +301,11 @@ struct EchoReduction {
                 notes.append("Voice Isolation could not be set on \(MixReport.count(left.count, "clip")): " + left.prefix(6).map(\.name).joined(separator: ", ") + ". Run the command again to try \(left.count == 1 ? "it" : "them").")
             }
         } catch {
+            // Every clip of the plan went on record before the first one was touched. The ones the run never got to are as
+            // they were, and so is their entry: Voice Isolation the editor sets on them from here on is theirs.
+            let was = Dictionary((earlier?.entries ?? []).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            undo.entries = undo.entries.compactMap { driver.isolationBegun.contains($0.id) ? $0 : was[$0.id] }
+            if undo.entries.isEmpty { MixUndoRecord.remove(project: undo.project) } else { _ = undo.save() }
             await driver.restoreView(selecting: selection)
             throw error
         }

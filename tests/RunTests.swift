@@ -461,6 +461,8 @@ import AppKit
             expect(said == "Stopped." && StandIn["A"]?.voiceIsolation == true && StandIn["C"]?.voiceIsolation == false, "stopped after the first clip: \(said)")
             StandIn.edit("C") { $0.voiceIsolation = true; $0.isolationAmount = 60 }
             (start["C"]!.voiceIsolation, start["C"]!.isolationAmount) = (true, 60)
+            said = await echo(45)
+            expect(StandIn["C"]?.isolationAmount == 60 && StandIn["B"]?.isolationAmount == 45, "the next echo run leaves the editor's own setting alone: \(said)")
             await undo()
             expectBack(start, "echo stopped, the editor's own Voice Isolation, Undo")
 
@@ -496,6 +498,7 @@ import AppKit
         await evenedLines()
         await keyframedByHand()
         await echoPieces()
+        await stoppedEcho()
         print(failures == 0 ? "All run checks passed in \(String(format: "%.1f", Date().timeIntervalSince(began))) s." : "\(failures) run checks failed.")
         if failures > 0 { try? FileManager.default.removeItem(at: home); exit(1) }
     }
