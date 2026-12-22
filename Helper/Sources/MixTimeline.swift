@@ -298,13 +298,17 @@ private struct Reader {
 
     /// Items attached to a clip: titles, connected clips and connected storylines.
     private mutating func walkConnected(_ parent: Int, at parentTime: Double, range parentRange: (start: Double, duration: Double)) {
-        for item in archive.members(archive.reference(parent, "anchoredItems")) {
+        for hung in archive.members(archive.reference(parent, "anchoredItems")) {
+            // An audition stands for the clip it is showing, as in the main storyline. Until 3.4.2 one that hangs on a clip
+            // was passed over without a word, so music being tried out that way was never set.
+            let shown = archive.className(hung) == "FFAnchoredStack" ? archive.reference(hung, "activeVariant") : nil
+            let item = shown ?? hung
             // A connected storyline has no range of its own. Its clock starts at zero.
             let own = range(item)
             var time = parentTime
-            if let pair = parseTimeRange(archive.string(item, "anchorPair")) {
+            if let pair = parseTimeRange(archive.string(hung, "anchorPair") ?? archive.string(item, "anchorPair")) {
                 // The pair holds the item's own time first, then the matching time on the clip it hangs from.
-                time = parentTime + (pair.duration.seconds - parentRange.start) - (pair.start.seconds - (own?.start ?? 0))
+                time = parentTime + (pair.duration.seconds - parentRange.start) - (pair.start.seconds - ((range(hung) ?? own)?.start ?? 0))
             }
             let kind = archive.className(item)
             if kind == "FFAnchoredCollection", isStoryline(item) {
@@ -313,7 +317,7 @@ private struct Reader {
                 if kind == "FFAnchoredGeneratorComponent" {
                     title(item, at: time, duration: own.duration)
                 } else if kind == "FFAnchoredCollection" || kind == "FFAnchoredMediaComponent" {
-                    emit(item, at: time, row: .connected, pad: 0, audition: false)
+                    emit(item, at: time, row: .connected, pad: 0, audition: shown != nil)
                     walkConnected(item, at: time, range: own)
                 }
             }

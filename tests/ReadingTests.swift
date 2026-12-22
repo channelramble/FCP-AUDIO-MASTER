@@ -16,6 +16,7 @@ import AVFoundation
         try await tracks()
         try await unreadable()
         try pictures()
+        try auditions()
         try? FileManager.default.removeItem(at: folder)
         print(failures == 0 ? "All reading checks passed." : "\(failures) reading checks failed.")
         exit(failures == 0 ? 0 : 1)
@@ -231,5 +232,30 @@ import AVFoundation
         expect(timeline.clips.allSatisfy { $0.media != nil } && timeline.clips[2].retimed, "a picture keeps its file and its speed change")
         let planned = plan(timeline, talking([timeline.clips[0], timeline.clips[3]]))
         expect(planned.map { $0.loudness != nil } == [true, false, false, true], "Loudness goes to the clips with sound: \(planned.map { $0.loudness != nil })")
+    }
+
+    /// An audition stands for the clip it is showing, also when it hangs on another clip: a few tracks of music being tried
+    /// out. Until 3.4.2 only one in the main storyline was read. No real copy of one was at hand, so the shape is the one
+    /// the reader already goes by in the main storyline.
+    static func auditions() throws {
+        // Read with a clock and a range of the audition's own, and with neither: then the clip's count.
+        for own in [true, false] {
+            var copy = ClipFixture()
+            let camera = copy.media("Original Media/talk.mov"), song = copy.media("Original Media/song.mp3"), other = copy.media("Original Media/other.mp3")
+            let shown = copy.clip("Song", media: song, from: 20, seconds: 9, video: false), hidden = copy.clip("Other song", media: other, from: 0, seconds: 9, video: false)
+            // It starts two seconds into the clip it hangs from, which itself starts twelve seconds into its media.
+            var fields: [String: Plist] = ["activeVariant": shown, "variants": copy.list([shown, hidden]), "anchoredLane": .int(-1), "anchorPair": .string(own ? "{(0/1),(14/1)}" : "{(20/1),(14/1)}")]
+            if own { fields["clippedRange"] = ClipFixture.range(0, 9) }
+            let audition = copy.object("FFAnchoredStack", fields)
+            let first = copy.clip("Talk", media: camera, from: 12, seconds: 10, hung: [audition]), second = copy.clip("More talk", media: camera, from: 30, seconds: 5)
+            let timeline = try MixTimeline(clipboard: copy.timeline([first, second], seconds: 15))
+            expect(timeline.clips.map(\.name) == ["Talk", "Song", "More talk"], "the clip an audition shows is read, the others are not: \(timeline.clips.map(\.name))")
+            if let clip = timeline.clips.first(where: { $0.name == "Song" }) {
+                expect(clip.audition && clip.row == .connected && clip.start == 50 && clip.frames == 225 && clip.sourceStart == 20, "it stands where the audition does: \(clip.start), \(clip.frames) frames, from \(clip.sourceStart)")
+                expect(MixPlanner.decide(clip, levels: ClipLevels(peak: -1, trimmedPeak: -2, loud: -10, floor: -14, count: 180, spread: 0), seconds: 9, targets: MixTargets()).kind == .music, "and its music is set like any other")
+            }
+            let report = MixReport.text(project: "Test", timeline: timeline, decisions: plan(timeline, talking(timeline.clips)), gains: [:], offline: [], notes: [], targets: MixTargets())
+            expect(report.contains("1 audition not finalized: 00:00:02:00"), "the report counts it with the auditions not finalized")
+        }
     }
 }

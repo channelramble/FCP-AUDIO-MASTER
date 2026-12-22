@@ -208,7 +208,7 @@ enum MixReport {
         if timeline.gaps > 0 { review.append("\(count(timeline.gaps, "gap clip")) in the main storyline.") }
         let flashes = main.filter { $0.frames <= 10 }
         if !flashes.isEmpty { review.append("\(count(flashes.count, "clip")) of 10 frames or fewer: " + flashes.prefix(14).map { "\(time($0.start)) (\($0.frames)f)" }.joined(separator: ", ")) }
-        let auditions = main.filter(\.audition)
+        let auditions = timeline.clips.filter(\.audition)
         if !auditions.isEmpty { review.append("\(count(auditions.count, "audition")) not finalized: " + auditions.map { time($0.start) }.joined(separator: ", ")) }
         // The same stretch of a file used twice.
         var byFile = [String: [MixClip]]()
