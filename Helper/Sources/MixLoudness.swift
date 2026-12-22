@@ -225,6 +225,21 @@ enum LoudnessPlanner {
         }
     }
 
+    /// How loud a clip's louder moments play with whatever Loudness it has now. `after` is what its volume and Gain effect
+    /// add, in decibels. Worked out on voices, and used for music too, so that both are weighed on the same scales.
+    static func level(of clip: MixClip, _ measured: ClipLevels, after: Double) -> Double {
+        var level = measured.loud + after
+        if clip.loudness, let amount = clip.loudnessAmount, let uniformity = clip.loudnessUniformity {
+            let perChannel = measured.oneChannel ? measured.loud + 3.01 : measured.loud - 3.01
+            let peak = LoudnessCurve.level(perChannel + crest, amount: amount) + (measured.oneChannel ? 0 : 6.02) - 0.3
+            // Louder moments sat 6.4 dB under the peaks on the clips balanced by hand.
+            let full = peak - 6.4 + after
+            // Under a Uniformity of 50 Loudness does less, and at 0 nothing. Taken as a straight line between.
+            level += (full - level) * min(1, uniformity / 50)
+        }
+        return level
+    }
+
     /// How loud the dialogue of a timeline plays, with whatever Loudness and volume each clip has now: the level of the
     /// louder moments, the measure the music level is set against. Nil when the timeline has no dialogue.
     static func speechLevel(_ clips: [MixClip], levels: [String: ClipLevels], frameSeconds: Double) -> Double? {
@@ -232,16 +247,7 @@ enum LoudnessPlanner {
         for clip in clips {
             let seconds = Double(clip.frames) * frameSeconds
             guard let measured = levels[clip.id], isDialogue(clip, levels: measured, seconds: seconds), measured.soundsLikeSpeech || clip.narration else { continue }
-            let after = clip.volume(at: seconds / 2) + (clip.gain ?? 0)
-            var level = measured.loud + after
-            if clip.loudness, let amount = clip.loudnessAmount, let uniformity = clip.loudnessUniformity {
-                let perChannel = measured.oneChannel ? measured.loud + 3.01 : measured.loud - 3.01
-                let peak = LoudnessCurve.level(perChannel + crest, amount: amount) + (measured.oneChannel ? 0 : 6.02) - 0.3
-                // Louder moments sat 6.4 dB under the peaks on the clips balanced by hand.
-                let full = peak - 6.4 + after
-                // Under a Uniformity of 50 Loudness does less, and at 0 nothing. Taken as a straight line between.
-                level += (full - level) * min(1, uniformity / 50)
-            }
+            let level = self.level(of: clip, measured, after: clip.volume(at: seconds / 2) + (clip.gain ?? 0))
             if clip.retimed { sped.append((level, seconds)) } else { found.append((level, seconds)) }
         }
         // What was measured of a clip with a speed change may not be the part it plays, so those only count when there are no others.

@@ -54,6 +54,7 @@ import AppKit
     static func main() async {
         speedChanges()
         muted()
+        musicWithLoudness()
         print(failures == 0 ? "All plan checks passed." : "\(failures) plan checks failed.")
         exit(failures == 0 ? 0 : 1)
     }
@@ -152,5 +153,49 @@ import AppKit
         levels["talk"] = measured(-14, floor: -60, peak: -3)
         let later = music([clip("talk", "talk.mov"), tune], levels).decisions[1]
         expect(tune.volume == MixPlanner.lowestMusic && later.kind == .music && later.volumeAfter > -20, "and it comes up with the speech: \(tune.volume) to \(later.volumeAfter)")
+    }
+
+    /// Music that has Loudness on is set by how loud it then plays.
+    static func musicWithLoudness() {
+        let talk = clip("talk", "talk.mov", frames: 3000)
+        var song = clip("song", "song.mp3", frames: 3000, sound: true)
+        song.role = "music"
+        for loud in [-28.0, -20, -12] {
+            let levels = ["talk": measured(-22, floor: -55, peak: -8), "song": measured(loud, floor: loud - 8, peak: loud + 10)]
+            song.loudness = false; song.loudnessAmount = nil; song.loudnessUniformity = nil; song.volume = 0
+            let (bare, aimed) = music([talk, song], levels)
+            expect(bare[1].volumeAfter == (aimed.music - loud).rounded(), "without Loudness the file's own level decides: \(bare[1].volumeAfter)")
+            // The box unticked: Final Cut keeps the settings, and they do nothing.
+            song.loudnessAmount = 40; song.loudnessUniformity = 100
+            expect(music([talk, song], levels).decisions[1].volumeAfter == bare[1].volumeAfter, "nor does Loudness count that is switched off")
+            for (amount, uniformity) in [(20.0, 50.0), (40, 50), (40, 100), (100, 100), (40, 25), (40, 0)] {
+                song.loudness = true; song.loudnessAmount = amount; song.loudnessUniformity = uniformity; song.volume = 0
+                let first = music([talk, song], levels).decisions[1]
+                // How loud a voice of that level would play with the same setting is what the speech level says, so the two are compared alike.
+                var voice = song
+                voice.audioOnly = false; voice.role = "dialogue"; voice.row = .main; voice.volume = first.volumeAfter
+                var heard = levels["song"]!
+                heard.floor = loud - 30
+                let plays = LoudnessPlanner.speechLevel([voice], levels: ["song": heard], frameSeconds: frame) ?? 0
+                expect(abs(plays - aimed.music) <= 0.5, "a song at \(loud) with Loudness \(amount)/\(uniformity) plays at \(plays), aimed at \(aimed.music)")
+                expect(uniformity > 0 || first.volumeAfter == bare[1].volumeAfter, "a Uniformity of 0 does nothing")
+                expect(first.note.contains("its Loudness adds") == (first.volumeAfter < bare[1].volumeAfter), "the report can say why it is set lower: \(first.note)")
+                song.volume = first.volumeAfter
+                expect(music([talk, song], levels).decisions[1].change == 0, "and a second run leaves it alone")
+            }
+        }
+
+        // One track in two pieces, only one of them with Loudness: as loud on both sides of the cut. With the same Loudness on
+        // both they share one volume, as pieces of a track always have.
+        let levels = ["talk": measured(-22, floor: -55, peak: -8), "song": measured(-20, floor: -28, peak: -10), "end": measured(-30, floor: -36, peak: -20)]
+        var end = clip("end", "song.mp3", at: 3000, frames: 600, sound: true)
+        end.role = "music"
+        song.loudness = true; song.loudnessAmount = 40; song.loudnessUniformity = 100; song.volume = 0
+        var pieces = music([talk, song, end], levels).decisions
+        let lift = LoudnessPlanner.level(of: song, levels["song"]!, after: 0) + 20
+        expect(lift > 10 && abs(pieces[2].volumeAfter - pieces[1].volumeAfter - lift) <= 0.5, "a piece without the Loudness the rest has gets that much more volume: \(pieces[1].volumeAfter), \(pieces[2].volumeAfter), lift \(lift)")
+        end.loudness = true; end.loudnessAmount = 40; end.loudnessUniformity = 100
+        pieces = music([talk, song, end], levels).decisions
+        expect(pieces[1].volumeAfter == pieces[2].volumeAfter, "two pieces with the same Loudness share a volume: \(pieces[1].volumeAfter), \(pieces[2].volumeAfter)")
     }
 }

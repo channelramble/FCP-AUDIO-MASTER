@@ -135,10 +135,14 @@ enum MixPlanner {
         if (clip.audioOnly && !clip.narration) || clip.role == "music" {
             guard seconds >= shortestMusic || clip.role == "music" || clip.partOfMusic else { decision.kind = .effect; return decision }
             decision.kind = .music
+            // Loudness on the music plays on top of its volume, so it counts here as it does for the speech. Until 3.4.2 it
+            // was left out, and a song with Loudness on ended up to 19 dB too loud.
+            let played = clip.loudness ? LoudnessPlanner.level(of: clip, levels, after: clip.volume + existing) : level
             // The same overall level does not sound equally loud under talking: a track busy in the voice range gets in the way more.
             let lean = levels.presence.map { max(-3, min(1.5, targets.musicPresence - $0)) } ?? 0
-            wanted = targets.music + lean - level
+            wanted = targets.music + lean - played
             if abs(lean) >= 1 { decision.note = lean < 0 ? "busy in the voice range, set \(Int((-lean).rounded())) dB lower" : "little in the voice range, set \(Int(lean.rounded())) dB higher" }
+            if played - level >= 1 { decision.note += (decision.note.isEmpty ? "" : ", ") + "its Loudness adds \(Int((played - level).rounded())) dB" }
         } else if levels.soundsLikeSpeech || clip.narration {
             decision.kind = .speech
             if clip.narration { decision.note = "narration" }
@@ -193,9 +197,16 @@ enum MixPlanner {
             guard let longest = indices.max(by: { decisions[$0].clip.frames < decisions[$1].clip.frames }) else { continue }
             // What counts is volume and Gain effect together: a piece with a Gain effect of its own needs less volume.
             let total = decisions[longest].volumeAfter + (decisions[longest].clip.gain ?? 0)
+            // So does a piece with more Loudness than the longest one. What each one's Loudness adds is taken at the same
+            // level, the longest piece's, because at a cut the track is equally loud on both sides.
+            func lift(_ clip: MixClip) -> Double {
+                guard clip.loudness, let measured = decisions[longest].levels else { return 0 }
+                return LoudnessPlanner.level(of: clip, measured, after: 0) - measured.loud
+            }
+            let own = lift(decisions[longest].clip)
             for index in indices where index != longest {
                 let piece = decisions[index].clip
-                let reachable = min(12, max(lowestMusic, total - (piece.gain ?? 0)))
+                let reachable = min(12, max(lowestMusic, total - (piece.gain ?? 0) + (own - lift(piece))))
                 let change = Int((reachable - piece.volume).rounded())
                 if change != decisions[index].change || decisions[index].note != decisions[longest].note {
                     decisions[index].change = change
