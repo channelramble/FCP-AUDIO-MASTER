@@ -49,6 +49,27 @@ enum MixReport {
         return levels.peak + (levels.oneChannel ? 6.02 : 0) >= -0.2
     }
 
+    /// The music a run left as it was, each clip with the reason. Until 3.4.2 the report said nothing of it, and read as if
+    /// all the music had been set.
+    static func musicLeftAlone(_ decisions: [MixDecision], offline: [String], seconds: (Int) -> Double) -> [(clip: MixClip, why: String)] {
+        func isMusic(_ clip: MixClip) -> Bool { clip.hasAudio && ((clip.audioOnly && !clip.narration) || clip.role == "music") }
+        func isTrack(_ clip: MixClip) -> Bool { isMusic(clip) && (clip.role == "music" || seconds(clip.frames) >= MixPlanner.shortestMusic) }
+        // A short piece is music when its file plays as music elsewhere, as it is for the plan.
+        let tracks = Set(decisions.map(\.clip).filter(isTrack).compactMap(\.mediaKey))
+        let found = decisions.compactMap { decision -> (clip: MixClip, why: String)? in
+            let clip = decision.clip
+            guard isTrack(clip) || (isMusic(clip) && clip.mediaKey.map(tracks.contains) == true) else { return nil }
+            switch decision.kind {
+            case .skipped: return (clip, decision.note)
+            case .muted: return (clip, String(format: "turned down to %.0f dB, which counts as muted, left as it is", clip.volume))
+            case .silent: return (clip, offline.contains(clip.name) ? "media not found, left as it is" : "no sound could be read, left as it is")
+            case .effect: return (clip, "a short piece of a track that was left alone, left as it is")
+            default: return nil
+            }
+        }
+        return found.sorted { $0.clip.start < $1.clip.start }
+    }
+
     /// `origin` and `dropFrame` describe the project's timecode, when known, so the times match Final Cut's display.
     static func text(project: String, timeline: MixTimeline, decisions: [MixDecision], gains: [String: Int], offline: [String], notes: [String], targets: MixTargets,
                      origin: Int = 0, dropFrame: Bool = false, scope: BalanceScope = .voices, wanted: BalanceLevels = BalanceLevels()) -> String {
@@ -76,7 +97,13 @@ enum MixReport {
         if scope == .voices, dialled.isEmpty { lines.append("Speech: \(count(speech.count, "clip")). \(raised) raised, \(lowered) lowered. \(onTarget) \(onTarget == 1 ? "is" : "are") within 3 dB of the same level.") }
         let leaned = music.filter { $0.note.contains("voice range") }.count
         let matched = music.filter { $0.note.contains("match the rest") }.count
-        let musicLine = "Music: \(count(music.count, "clip")), \(music.filter { $0.change != 0 }.count) changed, set about \(Int((targets.speech - targets.music).rounded())) dB under the speech as it plays now\(leaned > 0 ? ", with \(leaned) adjusted for how much \(leaned == 1 ? "it sits" : "they sit") in the voice range" : "")\(matched > 0 ? ", and \(count(matched, "piece")) set to match the rest of \(matched == 1 ? "its track" : "their tracks")" : "")."
+        // The targets follow the speech only when a level was found for it and no music level was set by hand. Otherwise they
+        // are fixed ones, and the report must not claim a distance to the speech, as it did until 3.4.2.
+        let measured = Dictionary(decisions.compactMap { decision in decision.levels.map { (decision.clip.id, $0) } }, uniquingKeysWith: { first, _ in first })
+        let played = LoudnessPlanner.speechLevel(decisions.map(\.clip), levels: measured, frameSeconds: timeline.frameSeconds)
+        var aim = ", set to a fixed level\(played == nil ? " (no speech was found to set it under)" : "")"
+        if let played, abs(played - targets.speech) < 0.05 { aim = ", set about \(Int((targets.speech - targets.music).rounded())) dB under the speech as it plays now" }
+        let musicLine = "Music: \(count(music.count, "clip")), \(music.filter { $0.change != 0 }.count) changed\(music.isEmpty ? "" : aim)\(leaned > 0 ? ", with \(leaned) adjusted for how much \(leaned == 1 ? "it sits" : "they sit") in the voice range" : "")\(matched > 0 ? ", and \(count(matched, "piece")) set to match the rest of \(matched == 1 ? "its track" : "their tracks")" : "")."
         if scope == .music {
             // The music command's report: what it set, and that it touched nothing else.
             lines.append(musicLine)
@@ -84,6 +111,12 @@ enum MixReport {
             let spoken = decisions.filter { $0.clip.narration }
             if !spoken.isEmpty { lines.append("\(count(spoken.count, "sound file")) \(spoken.count == 1 ? "is" : "are") someone talking, not music, and \(spoken.count == 1 ? "was" : "were") left alone too: " + spoken.prefix(6).map(\.clip.name).joined(separator: ", ") + ".") }
             lines.append("")
+            let alone = musicLeftAlone(decisions, offline: offline, seconds: seconds)
+            if !alone.isEmpty {
+                lines.append("MUSIC LEFT ALONE (\(alone.count))")
+                lines += alone.map { "\(time($0.clip.start))  \($0.clip.name): \($0.why)" }
+                lines.append("")
+            }
             let moved = music.filter { $0.change != 0 }.sorted { $0.clip.start < $1.clip.start }
             lines.append("EVERY CHANGE (\(moved.count))")
             for decision in moved {

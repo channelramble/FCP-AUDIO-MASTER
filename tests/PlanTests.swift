@@ -57,6 +57,7 @@ import AppKit
         musicWithLoudness()
         typedLevels()
         distortion()
+        musicLeftAlone()
         print(failures == 0 ? "All plan checks passed." : "\(failures) plan checks failed.")
         exit(failures == 0 ? 0 : 1)
     }
@@ -225,5 +226,51 @@ import AppKit
                 expect(older.contains("hit full level in the recording itself") == isFull, "the older report, \(levels.oneChannel ? "one channel" : "two channels") with a peak of \(peak)")
             }
         }
+    }
+
+    /// The music report names what it left alone and why, and speaks of the speech only when the music was set by it.
+    static func musicLeftAlone() {
+        let talk = clip("talk", "talk.mov", frames: 3000), song = clip("song", "song.mp3", frames: 3000, sound: true)
+        let both = ["talk": measured(-22, floor: -55, peak: -8), "song": measured(-12, floor: -18, peak: -1)]
+        let usual = music([talk, song], both)
+        let ordinary = report(usual.decisions, usual.targets, scope: .music)
+        expect(ordinary.contains("Music: 1 clip, 1 changed, set about 24 dB under the speech as it plays now.") && !ordinary.contains("LEFT ALONE"), "an ordinary run reads as it did: \(ordinary)")
+
+        var keyed = song, quick = song, hushed = song
+        keyed.keyframed = true
+        quick.retimed = true
+        hushed.volume = -96
+        let cases: [(MixClip, [String: ClipLevels], [String], String)] = [(keyed, both, [], "has volume keyframes"), (quick, both, [], "has a speed change"), (hushed, both, [], "turned down to -96 dB, which counts as muted"),
+                                                                       (song, ["talk": both["talk"]!], ["song"], "media not found"), (song, ["talk": both["talk"]!], [], "no sound could be read")]
+        for (one, levels, offline, why) in cases {
+            let plan = music([talk, one], levels), text = report(plan.decisions, plan.targets, scope: .music, offline: offline)
+            expect(text.contains("MUSIC LEFT ALONE (1)") && text.contains("00:00:00:00  song: \(why)"), "a song left alone is named, \(why): \(text)")
+            expect(!text.contains("under the speech"), "and no level is claimed for it")
+        }
+
+        // A track in pieces: the one with keyframes is named, and so is a short one when no piece of its track was set.
+        // A sound effect, a voice-over and the sound of a picture are not music, and are not named.
+        var end = clip("ending", "song.mp3", at: 3000, frames: 600, sound: true), beep = clip("beep", "beep.wav", frames: 20, sound: true), voice = clip("voice", "voice.wav", frames: 600, sound: true)
+        var levels = both
+        for name in ["ending", "beep", "voice", "shot"] { levels[name] = both["song"] }
+        end.keyframed = true; beep.keyframed = true; voice.keyframed = true; voice.narration = true
+        var shot = clip("shot", "shot.mov", at: 3000)
+        shot.keyframed = true
+        var plan = music([talk, song, end, beep, voice, shot], levels)
+        var text = report(plan.decisions, plan.targets, scope: .music)
+        expect(text.contains("Music: 1 clip, 1 changed, set about 24 dB under") && text.contains("MUSIC LEFT ALONE (1)") && text.contains("ending: has volume keyframes"), "the piece with keyframes is named beside the one that was set: \(text)")
+        end.keyframed = false; end.frames = 90
+        plan = music([talk, keyed, end], levels)
+        text = report(plan.decisions, plan.targets, scope: .music)
+        expect(text.contains("MUSIC LEFT ALONE (2)") && text.contains("ending: a short piece of a track"), "a short piece of a track that was left alone is named too: \(text)")
+
+        // No speech to go by, and a level set by hand (`musicLevel`): neither is a distance to the speech.
+        let alone = music([song], both)
+        text = report(alone.decisions, alone.targets, scope: .music)
+        expect(alone.decisions[0].change != 0 && text.contains("set to a fixed level (no speech was found to set it under)") && !text.contains("under the speech"), "without speech none is mentioned: \(text)")
+        var fixed = targets
+        fixed.music = -37
+        text = report(MixPlanner.limit(MixPlanner.decideAll([talk, song], levels: both, frameSeconds: frame, targets: fixed), to: .music), fixed, scope: .music)
+        expect(text.contains("Music: 1 clip, 1 changed, set to a fixed level.") && !text.contains("under the speech"), "nor with a level set by hand: \(text)")
     }
 }
