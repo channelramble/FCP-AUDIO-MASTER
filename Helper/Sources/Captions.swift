@@ -163,12 +163,25 @@ enum CaptionBuilder {
         return sentences.flatMap(split)
     }
 
-    static func text(_ words: [SpokenWord]) -> String { words.map { written($0.text) }.joined(separator: " ") }
+    static func text(_ words: [SpokenWord]) -> String {
+        words.map { written($0.text) }.reduce(into: "") { line, word in line += (line.isEmpty ? "" : gap(line, word)) + word }
+    }
+
+    /// What stands between two words: a space, and nothing between two Chinese or Japanese characters. Korean has spaces.
+    private static func gap(_ left: String, _ right: String) -> String {
+        func spaceless(_ letter: Unicode.Scalar?) -> Bool {
+            switch letter?.value ?? 0 {
+            case 0x3000...0x312F, 0x31F0...0x31FF, 0x3400...0x4DBF, 0x4E00...0x9FFF, 0xF900...0xFAFF, 0xFF01...0xFF9F, 0x20000...0x3FFFF: return true
+            default: return false
+            }
+        }
+        return spaceless(left.unicodeScalars.last) && spaceless(right.unicodeScalars.first) ? "" : " "
+    }
 
     private static func endsSentence(_ text: String) -> Bool {
         let closers = CharacterSet(charactersIn: "\"”’')]")
         guard let last = text.trimmingCharacters(in: closers).last else { return false }
-        return last == "." || last == "?" || last == "!" || last == "…"
+        return ".?!…。？！".contains(last)
     }
 
     private static func split(_ words: [SpokenWord]) -> [[SpokenWord]] {
@@ -178,7 +191,7 @@ enum CaptionBuilder {
         var bestScore = Double.infinity
         var length = 0
         for index in 1..<words.count {
-            length += words[index - 1].text.count + (index > 1 ? 1 : 0)
+            length += words[index - 1].text.count + (index > 1 ? gap(words[index - 2].text, words[index - 1].text).count : 0)
             // Prefer the middle of the sentence, and a clause boundary over a bare word gap.
             var score = abs(Double(length) - Double(total) / 2)
             if let mark = words[index - 1].text.last, ",;:—–".contains(mark) { score -= Double(total) * 0.2 }

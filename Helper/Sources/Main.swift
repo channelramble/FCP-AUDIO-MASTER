@@ -384,7 +384,8 @@ final class CaptionService: NSObject, NSApplicationDelegate {
         captionBegan = Date()
         CaptionLog.note("caption asked for")
         // Whisper starts loading now, while the clip is copied and heard the first time.
-        if SecondOpinion.available, WhisperServer.tool != nil { WhisperServer.shared.warm(language: UserDefaults.standard.string(forKey: "language") ?? "en-US") }
+        let language = UserDefaults.standard.string(forKey: "language") ?? "en-US"
+        if SecondOpinion.available, SecondOpinion.hears(language), WhisperServer.tool != nil { WhisperServer.shared.warm(language: language) }
         // A caption takes a second or two. One that has not come back in 45 is stuck, and must not block the next.
         watchdog?.invalidate()
         watchdog = Timer.scheduledTimer(withTimeInterval: 45, repeats: false) { _ in

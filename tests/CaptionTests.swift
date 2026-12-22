@@ -68,6 +68,20 @@ import Foundation
         let reported = CaptionBuilder.titles(words: words([(0, 0.3, "And"), (0.3, 0.5, "he"), (0.5, 0.7, "was"), (0.7, 0.9, "like,"), (0.9, 1.1, "\"I"), (1.1, 1.3, "don't"), (1.3, 1.6, "know."), (1.6, 1.9, "Maybe"), (1.9, 2.4, "tomorrow.\"")]), clipStart: 0, clipFrames: 180, frame: frame)
         expect(reported.map(\.text) == ["\"And he was like, I don't know.\"", "\"Maybe tomorrow.\""], "a quotation over two captions leaves no stray mark: \(reported.map(\.text))")
 
+        // Japanese and Chinese are written without spaces, and end a sentence with a full stop of their own. Until 3.4.2 there
+        // was a space between every two words, and the sentences ran together. Korean has spaces.
+        func spaced(_ list: [String]) -> [String] { CaptionBuilder.titles(words: list.enumerated().map { SpokenWord(text: $0.element, start: Double($0.offset) * 0.4, end: Double($0.offset) * 0.4 + 0.4) }, clipStart: 0, clipFrames: list.count * 12, frame: 1.0 / 30).map(\.text) }
+        let japanese = spaced(["今日", "は", "天気", "が", "いい", "です", "ね", "。", "散歩", "に", "行き", "ましょう", "。"])
+        expect(japanese == ["\"今日は天気がいいですね。\"", "\"散歩に行きましょう。\""], "Japanese: \(japanese)")
+        let chinese = spaced(["你", "好", "吗", "？", "我", "很", "好", "！", "谢谢"])
+        expect(chinese == ["\"你好吗？\"", "\"我很好！\"", "\"谢谢\""], "Chinese: \(chinese)")
+        let mixed = spaced(["この", "カメラ", "は", "USB", "port", "が", "あります", "。"])
+        expect(mixed == ["\"このカメラは USB port があります。\""], "other letters keep their spaces: \(mixed)")
+        let korean = spaced(["오늘", "날씨가", "좋네요."])
+        expect(korean == ["\"오늘 날씨가 좋네요.\""], "Korean: \(korean)")
+        let run = spaced(Array(repeating: "今日", count: 24))
+        expect(run.count == 2 && run[0].count == run[1].count, "a long sentence is divided in its middle: \(run)")
+
         // The property-list writer round-trips keyed-archive references.
         let sample = Plist.dict(["a": .array([.uid(3), .int(-1), .int(70000), .real(2160), .bool(true), .string("né"), .data(Data([1, 2, 3]))]), "s": .set([.string("x")])])
         let reread = try BinaryPlist.read(BinaryPlist.write(sample))

@@ -58,7 +58,7 @@ struct CaptionWorkflow {
         var words = try await Transcriber.clipWords(in: media, from: clip.mediaStart, to: clip.mediaStart + clip.duration, language: language)
         // Whisper hears the clip too, when it is on this Mac, and the better of the two hearings is used (`SecondOpinion`).
         var mode = ""
-        if SecondOpinion.available, SecondOpinion.needed(words) {
+        if SecondOpinion.available, SecondOpinion.hears(language), SecondOpinion.needed(words) {
             CaptionLog.note("asking Whisper (\(words.count) words heard)")
             if let second = await SecondOpinion.words(beside: words, media: media, from: clip.mediaStart, to: clip.mediaStart + clip.duration, language: language) {
                 words = second

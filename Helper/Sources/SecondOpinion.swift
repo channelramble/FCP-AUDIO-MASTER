@@ -67,6 +67,10 @@ enum SecondOpinion {
         return tool != nil && model != nil
     }
 
+    /// Whether Whisper is asked in a language. Not in Japanese and Chinese: it writes them without spaces, so all it heard
+    /// counted as one word and became one caption over the whole clip. Apple's words stand there, as before 3.2.
+    static func hears(_ language: String) -> Bool { !["ja", "zh", "yue"].contains(code(for: language)) }
+
     /// Whether Whisper's hearing of a clip is to be used: when Apple heard nothing, or its confidence is outside the
     /// band in which its own words are the better ones.
     static func needed(_ words: [SpokenWord]) -> Bool {
@@ -201,7 +205,7 @@ enum SecondOpinion {
     /// The clip's words by Whisper, when they are the ones to use (`needed`) and Whisper has something to offer.
     /// Nil otherwise: then the words stay as they are. The words come back with Apple's times (`timed`).
     static func words(beside heard: [SpokenWord], media: URL, from start: Double, to end: Double, language: String) async -> [SpokenWord]? {
-        guard available, needed(heard), end > start else { return nil }
+        guard available, hears(language), needed(heard), end > start else { return nil }
         guard let samples = try? await Transcriber.extract(media, from: start, to: end), let sound = try? Transcriber.write(samples) else { return nil }
         defer { try? FileManager.default.removeItem(at: sound) }
         // The server, with the model already loaded, when there is one. The command-line tool otherwise, or when the
