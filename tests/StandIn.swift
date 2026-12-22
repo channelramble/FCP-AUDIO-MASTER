@@ -15,6 +15,8 @@ enum StandIn {
     /// already made, or for volume, which goes a decibel at a time, half made.
     nonisolated(unsafe) static var changes = 0
     nonisolated(unsafe) static var stop: (at: Int, late: Bool)?
+    /// How many decibels a late stop lets through. Nil for half of them.
+    nonisolated(unsafe) static var part: Int?
     /// The editor stops the run while the view is lined up with the clips for this time, the first being 1.
     nonisolated(unsafe) static var stopLiningUp: Int?
     /// What the editor does during a run: right after the timeline was read the given number of times, or just before
@@ -280,7 +282,8 @@ final class MixDriver {
         var done = Set<String>()
         for target in targets where target.value != 0 {
             func by(_ steps: Int) -> (inout MixClip) -> Void { { $0.volume = max(-96, min(12, $0.volume + Double(steps))) } }
-            if try change(target, "volume \(target.value)", half: by(target.value / 2), by(target.value)) { done.insert(target.id) }
+            let part = StandIn.part.map { min($0, abs(target.value)) * target.value.signum() } ?? target.value / 2
+            if try change(target, "volume \(target.value)", half: by(part), by(target.value)) { done.insert(target.id) }
         }
         return done
     }
@@ -289,7 +292,8 @@ final class MixDriver {
 
     func setVolume(_ targets: [(ClipTarget, Double)]) async throws -> Set<String> {
         var done = Set<String>()
-        for (target, volume) in targets where try change(target, "volume to \(volume)", { $0.volume = volume }) { done.insert(target.id) }
+        // The real one homes in on it with the slider, from the middle on.
+        for (target, volume) in targets where try change(target, "volume to \(volume)", half: { $0.volume = 6 }, { $0.volume = volume }) { done.insert(target.id) }
         return done
     }
 
@@ -314,7 +318,9 @@ final class MixDriver {
     func setIsolation(_ targets: [IsolationTarget]) async throws -> Set<String> {
         var done = Set<String>()
         for target in targets {
-            let made = try change(target.clip, target.on ? "Voice Isolation \(target.amount ?? -1)" : "Voice Isolation off") { clip in
+            // Between the box and the Amount it is on at whatever Amount it had, or starts with.
+            func ticked(_ clip: inout MixClip) { (clip.voiceIsolation, clip.isolationAmount) = (target.on, clip.isolationAmount ?? (target.on ? 50 : nil)) }
+            let made = try change(target.clip, target.on ? "Voice Isolation \(target.amount ?? -1)" : "Voice Isolation off", half: ticked) { clip in
                 clip.voiceIsolation = target.on
                 if target.on { clip.isolationAmount = target.amount ?? clip.isolationAmount ?? 0 }
             }

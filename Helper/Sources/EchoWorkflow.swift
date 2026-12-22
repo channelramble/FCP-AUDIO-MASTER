@@ -280,7 +280,7 @@ struct EchoReduction {
         var left = changes.map(\.clip)
         let planned = Set(left.map(\.id)), listed = Set(timeline.clips.map(\.id))
         /// What the driver was sent to do since the last reading, and the clips that got what was meant for others (`MixErrand`).
-        var sent = [MixErrand](), strays = Set<String>()
+        var sent = MixErrands(), strays = Set<String>()
         do {
             // Listening took a while. Make sure the editor is still on this project before anything is changed.
             try driver.checkProject()
@@ -322,15 +322,15 @@ struct EchoReduction {
                     began()
                 }
                 let current = Dictionary(timeline.clips.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-                sent = left.map { MixErrand(id: $0.id, name: $0.name, isolation: wanted > 0 ? Double(wanted) : -1) }
+                sent.send(left.map { MixErrand(balance.target($0, 0), isolation: wanted > 0 ? Double(wanted) : -1) }, by: driver)
                 _ = try await driver.setIsolation(left.sorted { $0.start < $1.start }.map { clip in
                     MixDriver.IsolationTarget(clip: balance.target(clip, 0), on: wanted > 0, amount: wanted > 0 ? Double(wanted) : nil, shows: current[clip.id]?.isolationAmount)
                 })
                 status("Reducing echo: checking…")
                 let last = timeline.clips
                 timeline = try await AudioBalance.reading(fcp, had: Set(last.map(\.id))).timeline
-                strays.formUnion(undo.adopt(timeline.clips, frameSeconds: frameSeconds, sent: sent.filter { driver.lately.contains($0.id) }, since: last))
-                (sent, driver.lately) = ([], [])
+                strays.formUnion(undo.adopt(timeline.clips, frameSeconds: frameSeconds, sent: sent.begun(by: driver), since: last))
+                sent.clear(driver)
                 let now = Dictionary(timeline.clips.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
                 // The editor may work on while the run is under way. Each clip is looked for where it stands now, and one
                 // that was deleted is no longer part of the plan, nor something that failed.
@@ -366,10 +366,16 @@ struct EchoReduction {
             }
         } catch {
             // Every clip of the plan went on record before the first one was touched. The ones the run never got to are as
-            // they were, and so is their entry: Voice Isolation the editor sets on them from here on is theirs.
+            // they were, and so is their entry: Voice Isolation the editor sets on them from here on is theirs. The same goes
+            // for one that a later reading found as it was, because what was meant for it went to another clip.
             let was = Dictionary((earlier?.entries ?? []).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-            undo.entries = undo.entries.compactMap { !planned.contains($0.id) || driver.begun.contains($0.id) || strays.contains($0.id) ? $0 : was[$0.id] }
-            undo.leave(sent.filter { driver.lately.contains($0.id) }, inHand: driver.inHand, clips: timeline.clips, frameSeconds: frameSeconds)
+            let now = Dictionary(timeline.clips.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first }), unseen = Set(sent.begun(by: driver).map(\.id))
+            undo.entries = undo.entries.compactMap { entry in
+                func unchanged(_ clip: MixClip) -> Bool { abs((clip.voiceIsolation ? clip.isolationAmount ?? 0 : -9) - (entry.isolationEarlier ?? -9)) <= 1 }
+                let untouched = !driver.begun.contains(entry.id) || (!unseen.contains(entry.id) && now[entry.id].map(unchanged) == true)
+                return planned.contains(entry.id) && !strays.contains(entry.id) && untouched ? was[entry.id] : entry
+            }
+            undo.leave(sent.begun(by: driver), clips: timeline.clips, frameSeconds: frameSeconds)
             undo.store()
             await driver.restoreView(selecting: selection)
             throw error

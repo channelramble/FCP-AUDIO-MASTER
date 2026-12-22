@@ -130,77 +130,159 @@ struct MixStanding: Codable {
 struct MixErrand: Codable {
     var id: String
     var name: String
+    /// Where the driver looks for it, in timeline frames: the clip that begins there, or else the one that ends there.
+    var start: Int
+    var end: Int
     /// Decibels up or down, or one flat volume.
     var steps: Int?
     var volume: Double?
-    /// The Amount of Loudness or of Voice Isolation, -1 for switched off.
+    /// The Amount of Loudness, -1 for switched off, and its Uniformity.
     var loudness: Double?
+    var uniformity: Double?
+    /// The Amount of Voice Isolation, -1 for switched off.
     var isolation: Double?
     /// The amount of a Gain effect. With none of these values it is a volume line.
     var gain: Double?
     /// The run was stopped while the driver was at it, so some of it can be missing.
     var halfway: Bool?
 
-    /// Whether a clip has got this since it was last seen, or, with `partly`, a part of it.
-    private func landed(on clip: MixClip, since was: MixStanding, partly: Bool = false) -> Bool {
-        guard let before = was.state else { return false }
-        func reached(_ goal: Double, _ now: Double?, _ then: Double?) -> Bool {
-            let now = now ?? -1, then = then ?? -1
-            return abs(then - goal) > 1 && (abs(now - goal) <= 1 || (partly && abs(now - then) > 1))
+    /// The settings of a clip that a run can change. `setting` says which one an errand is about.
+    private enum Setting { case volume, loudness, isolation, gain }
+    private var setting: Setting { loudness != nil ? .loudness : isolation != nil ? .isolation : gain != nil ? .gain : .volume }
+
+    /// A setting as numbers to compare, -9 for one that is switched off. Keyframes make a volume of its own kind.
+    private static func value(_ setting: Setting, _ state: MixState, isolation: Double?) -> [Double] {
+        switch setting {
+        case .volume: state.volume.map { [$0, 0] } ?? [0, 999]
+        case .loudness: state.loudness ? [state.amount ?? 0, state.uniformity ?? 0] : [-9, -9]
+        case .isolation: [isolation ?? -9]
+        case .gain: [state.gain ?? 0]
         }
-        if let loudness { return reached(loudness, clip.loudness ? clip.loudnessAmount : nil, before.loudness ? before.amount : nil) }
-        if let isolation { return reached(isolation, clip.voiceIsolation ? clip.isolationAmount : nil, was.isolation) }
-        if let volume { return !clip.keyframed && abs(clip.volume - volume) < 0.1 && before.volume.map { abs($0 - volume) > 0.1 } ?? true }
-        if let steps {
-            guard !clip.keyframed, let volume = before.volume else { return false }
-            let way = steps > 0 ? clip.volume - volume : volume - clip.volume, all = Double(abs(steps))
-            // Final Cut goes no further than +12 and -96 dB.
-            let limit = clip.volume > 11.95 || clip.volume < -95.95
-            return abs(way - all) < 0.1 || (way > 0.5 && way < all && (limit || (partly && abs(way - way.rounded()) < 0.1)))
-        }
-        if let gain { return abs((before.gain ?? 0) - gain) > 0.6 && (abs((clip.gain ?? 0) - gain) <= 0.6 || (partly && abs((clip.gain ?? 0) - (before.gain ?? 0)) > 0.6)) }
-        return clip.keyframed && before.volume != nil
+    }
+    private static func same(_ setting: Setting, _ one: [Double], _ other: [Double]) -> Bool {
+        let most = setting == .volume ? 0.1 : setting == .gain ? 0.6 : 1
+        return zip(one, other).allSatisfy { abs($0 - $1) <= most }
     }
 
-    /// Takes this off a clip that nobody saw without it.
-    private func clear(_ was: inout MixStanding) {
+    /// The settings in which a clip is not as it was at another moment.
+    private static func changed(_ clip: MixClip, since was: MixStanding) -> [Setting] {
+        guard let state = was.state else { return [] }
+        let now = MixState(clip), amount = clip.voiceIsolation ? clip.isolationAmount ?? 0 : nil
+        return [Setting.volume, .loudness, .isolation, .gain].filter { !same($0, value($0, now, isolation: amount), value($0, state, isolation: was.isolation)) }
+    }
+
+    /// Does this to a clip as it was.
+    private func apply(to was: inout MixStanding) {
         guard var state = was.state else { return }
-        if loudness != nil { (state.loudness, state.amount, state.uniformity) = (false, nil, nil) }
-        else if isolation != nil { was.isolation = nil }
-        else if gain != nil { state.gain = nil }
-        else { state.volume = 0 }
+        if let loudness { state.loudness = loudness >= 0; if loudness >= 0 { (state.amount, state.uniformity) = (loudness, uniformity ?? state.uniformity) } }
+        else if let isolation { was.isolation = isolation < 0 ? nil : isolation }
+        else if let gain { state.gain = gain }
+        else if let volume { state.volume = volume }
+        // Final Cut goes no further than +12 and -96 dB.
+        else if let steps { state.volume = state.volume.map { max(-96, min(12, $0 + Double(steps))) } }
+        else { state.volume = nil }
         was.state = state
+    }
+
+    /// What a clip shows of this since a moment: nothing, all of it, what can be a part of it, or another change.
+    private enum Sign { case none, all, part, other }
+    private func sign(on clip: MixClip, since was: MixStanding) -> Sign {
+        guard let before = was.state else { return .other }
+        var done = was
+        apply(to: &done)
+        guard let after = done.state else { return .other }
+        let from = Self.value(setting, before, isolation: was.isolation), goal = Self.value(setting, after, isolation: done.isolation)
+        let to = Self.value(setting, MixState(clip), isolation: clip.voiceIsolation ? clip.isolationAmount ?? 0 : nil)
+        if Self.same(setting, to, from) { return .none }
+        if Self.same(setting, to, goal) { return .all }
+        guard let steps else { return .part }
+        // On its way a volume goes by whole decibels.
+        guard to[1] == from[1] else { return .other }
+        let way = steps > 0 ? to[0] - from[0] : from[0] - to[0]
+        return way > 0 && way < Double(abs(steps)) && abs(way - way.rounded()) < 0.1 ? .part : .other
     }
 
     /// The clips that got what was meant for others, with how they were before.
     ///
-    /// Something can only have gone astray when the clip it was meant for has gone, or no longer stands where it stood at the
-    /// last reading, and shows nothing of it. (The one that was in hand when the run was stopped may show what was meant for a
-    /// third clip.) Then another clip of that name that has just this since the last reading got it. A part of it counts only
-    /// on the clip that stands in the old place, after a stop: a volume set by hand soon looks like a part of something.
+    /// Something has gone astray when the clip it was meant for has gone, or shows nothing of it, or something else. Then
+    /// another clip of that name that shows just this since the last reading got it, and that one stands where the driver was
+    /// sent. While the run goes on it need not stand there any more, when it is certain that something is missing elsewhere.
     ///
-    /// Of a clip that came in after that reading nobody knows what it had. It must stand in the old place of one of them. What
-    /// one of them explains, starting from a clip as it comes from the browser, is taken off, and anything else on it is the
-    /// editor's. A single decibel can be the editor's too.
-    static func strays(_ clips: [MixClip], seen: [MixStanding], errands: [MixErrand], frameSeconds: Double) -> [(clip: MixClip, was: MixStanding)] {
+    /// After a run was `stopped` the place decides: what it had sent is held against the timeline when the next command is
+    /// chosen, and that can be days later. A clip the editor has since set to just what the others had got is theirs. A part of
+    /// something counts only for what was in hand at the stop, only in its place, and only while the right clip is still there
+    /// without it.
+    static func strays(_ clips: [MixClip], seen: [MixStanding], errands: [MixErrand], stopped: Bool, frameSeconds: Double) -> [(clip: MixClip, was: MixStanding)] {
         guard !errands.isEmpty else { return [] }
         let now = Dictionary(clips.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first }), before = Dictionary(seen.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        func stands(_ clip: MixClip, inPlaceOf errand: MixErrand) -> Bool { before[errand.id]?.start.map { abs(Double(clip.start) * frameSeconds - $0) < 1.5 * frameSeconds } ?? false }
-        let astray = Dictionary(grouping: errands.filter { errand in
-            guard let clip = now[errand.id], let was = before[errand.id] else { return true }
-            return !stands(clip, inPlaceOf: errand) && (errand.halfway == true || !errand.landed(on: clip, since: was))
-        }, by: \.name)
+        let named = Dictionary(grouping: errands, by: \.name)
+        func others(_ clip: MixClip) -> [MixErrand] { (named[clip.name] ?? []).filter { $0.id != clip.id } }
+        func stands(_ clip: MixClip, for errand: MixErrand) -> Bool {
+            let start = clip.start - clip.startPad
+            return abs(start - errand.start) <= 1 || abs(start + clip.frames - errand.end) <= 1
+        }
+        func half(_ errand: MixErrand, on clip: MixClip, since was: MixStanding) -> Bool {
+            errand.halfway == true && now[errand.id] != nil && stands(clip, for: errand) && errand.sign(on: clip, since: was) == .part
+        }
+        let astray = Dictionary(grouping: errands.compactMap { errand -> (errand: MixErrand, certain: Bool)? in
+            guard let clip = now[errand.id], let was = before[errand.id] else { return (errand, false) }
+            let others = others(clip), sign = errand.sign(on: clip, since: was)
+            // What it shows can also be what was meant for a third clip, or a part of that.
+            func another(_ sign: Sign) -> Bool { others.contains { ($0.halfway == true || sign == .all) && $0.sign(on: clip, since: was) == sign && stands(clip, for: $0) } }
+            switch sign {
+            case .all: return another(.part) || (errand.halfway == true && another(.all)) ? (errand, false) : nil
+            case .part where errand.halfway == true: return another(.all) ? (errand, false) : nil
+            case .none: return (errand, errand.halfway != true)
+            case .part, .other: return (errand, another(.all))
+            }
+        }, by: \.errand.name)
         return clips.compactMap { clip in
-            guard var named = astray[clip.name]?.filter({ $0.id != clip.id }), !named.isEmpty else { return nil }
-            if let was = before[clip.id] { return named.contains { $0.landed(on: clip, since: was, partly: $0.halfway == true && stands(clip, inPlaceOf: $0)) } ? (clip, was) : nil }
-            guard var was = MixStanding(clip, frameSeconds: frameSeconds), errands.contains(where: { $0.name == clip.name && stands(clip, inPlaceOf: $0) }) else { return nil }
-            var bare = was
-            var state = MixState(clip)
-            (state.volume, state.gain, state.loudness, state.amount, state.uniformity) = (0, nil, false, nil, nil)
-            (bare.state, bare.isolation) = (state, nil)
-            named = named.filter { $0.steps.map { abs($0) > 1 } ?? true && $0.landed(on: clip, since: bare) }
-            for errand in named { errand.clear(&was) }
-            return named.isEmpty ? nil : (clip, was)
+            let missing = (astray[clip.name] ?? []).filter { $0.errand.id != clip.id }
+            guard !missing.isEmpty else { return nil }
+            let others = others(clip)
+            if let was = before[clip.id] {
+                func shows(_ errand: MixErrand) -> Bool { errand.sign(on: clip, since: was) == .all }
+                if missing.contains(where: { half($0.errand, on: clip, since: was) }) { return (clip, was) }
+                guard missing.contains(where: { shows($0.errand) }) else { return nil }
+                return others.contains { stands(clip, for: $0) && shows($0) } || (!stopped && missing.contains { $0.certain && shows($0.errand) }) ? (clip, was) : nil
+            }
+            // Of a clip that came in since then nobody saw what it had. It stands where the driver was sent, and what it has now
+            // is what it had and what it got. Put in after a stop, in the place of one that has gone, it is the editor's.
+            let likely = stopped ? missing.filter { now[$0.errand.id] != nil } : missing
+            guard others.contains(where: { stands(clip, for: $0) }), var was = MixStanding(clip, frameSeconds: frameSeconds) else { return nil }
+            func got(_ errand: MixErrand, on base: MixStanding) -> Bool { errand.sign(on: clip, since: base) == .all || half(errand, on: clip, since: base) }
+            // Cut out and pasted, copied or cut from a clip that was there, it had what that one had, at the last reading or since.
+            let near = 1.5 * frameSeconds * max(1, was.pace)
+            // One that has gone may have had what was meant for it. Then that did not go to this one as well.
+            var bases = [(rank: Int, place: MixStanding, had: String?)]()
+            for place in seen where place.media == was.media && place.hidden == was.hidden && place.from < was.from + near && place.from + place.seconds > was.from + was.seconds - near {
+                let gone = now[place.id] == nil, rank = (abs(place.from - was.from) < near && abs(place.seconds - was.seconds) < near ? 0 : 2) + (gone ? 0 : 1)
+                bases.append((rank, place, nil))
+                var since = place
+                if let other = now[place.id] { MixStanding(other, frameSeconds: frameSeconds).map { since = $0 } } else { for errand in errands where errand.id == place.id { errand.apply(to: &since) } }
+                bases.append((rank, since, gone ? place.id : nil))
+            }
+            if bases.contains(where: { changed(clip, since: $0.place).isEmpty }) { return nil }
+            let fitting = bases.filter { base in changed(clip, since: base.place).allSatisfy { setting in likely.contains { $0.errand.id != base.had && $0.errand.setting == setting && got($0.errand, on: base.place) } } }
+            if let base = fitting.min(by: { $0.rank < $1.rank }) {
+                (was.state, was.isolation) = (base.place.state, base.place.isolation)
+                return (clip, was)
+            }
+            // From the browser it comes with nothing on it. What an errand explains is taken off, and anything else is the
+            // editor's. A single decibel can be the editor's too.
+            var bare = was, nothing = MixState(clip)
+            (nothing.volume, nothing.gain, nothing.loudness, nothing.amount, nothing.uniformity) = (0, nil, false, nil, nil)
+            (bare.state, bare.isolation) = (nothing, nil)
+            let found = likely.map(\.errand).filter { $0.steps.map { abs($0) > 1 } ?? true && got($0, on: bare) }
+            for errand in found {
+                switch errand.setting {
+                case .volume: was.state?.volume = 0
+                case .loudness: was.state?.loudness = false; was.state?.amount = nil; was.state?.uniformity = nil
+                case .isolation: was.isolation = nil
+                case .gain: was.state?.gain = nil
+                }
+            }
+            return found.isEmpty ? nil : (clip, was)
         }
     }
 }
@@ -282,6 +364,13 @@ struct MixUndoEntry: Codable {
             || (clip.loudness && goal.loudness && (!first.loudness || set(clip.loudnessAmount, first.amount, goal.amount, 1)))
     }
 
+    /// Whether a clip is just as it was when the run now under way took it up. A volume line the balancer writes can go on a
+    /// clip that had one from it before.
+    func unchanged(_ clip: MixClip) -> Bool {
+        guard let balanced, balanced.count == 2, rides != true || !clip.keyframed else { return false }
+        return MixState.likeness(of: clip, to: [balanced[0]], noted: 1, between: false).whole
+    }
+
     /// Takes over what another entry says about Voice Isolation.
     mutating func takeIsolation(from other: MixUndoEntry) {
         (isolation, isolationAmount, isolated) = (other.isolation, other.isolationAmount, other.isolated)
@@ -329,7 +418,8 @@ extension MixUndoEntry {
         let state = was.state
         self.init(id: clip.id, name: clip.name, volume: state?.volume ?? clip.volume, gain: state?.gain, loudness: state?.loudness ?? false, amount: state?.amount, uniformity: state?.uniformity)
         if state?.volume == nil { keyed = true }
-        if clip.loudness != loudness || (loudness && abs((clip.loudnessAmount ?? -9) - (amount ?? -9)) > 1) { dialled = true }
+        func far(_ now: Double?, _ then: Double?) -> Bool { abs((now ?? -9) - (then ?? -9)) > 1 }
+        if clip.loudness != loudness || (loudness && (far(clip.loudnessAmount, amount) || far(clip.loudnessUniformity, uniformity))) { dialled = true }
         let volumeSame = clip.keyframed ? state?.volume == nil : state?.volume.map { abs($0 - clip.volume) < 0.1 } ?? false
         if dialled != true, volumeSame, abs((clip.gain ?? 0) - (gain ?? 0)) <= 0.6 { echoOnly = true } else { mark(clip, frameSeconds: frameSeconds, [MixState(clip)]) }
         let now = clip.voiceIsolation ? clip.isolationAmount ?? 0 : nil
@@ -337,6 +427,18 @@ extension MixUndoEntry {
             (isolation, isolationAmount, isolated, isolationSet) = (was.isolation != nil, was.isolation, true, now)
             (isolationMedia, isolationStart, isolationSeconds) = (clip.mediaKey, clip.sourceStart, Double(clip.frames) * frameSeconds)
         }
+    }
+}
+
+extension MixClip {
+    /// The clip with the settings it had at another moment.
+    func like(_ was: MixStanding) -> MixClip {
+        guard let state = was.state else { return self }
+        var clip = self
+        if let volume = state.volume { (clip.volume, clip.keyframed) = (volume, false) }
+        (clip.gain, clip.loudness, clip.loudnessAmount, clip.loudnessUniformity) = (state.gain, state.loudness, state.amount, state.uniformity)
+        (clip.voiceIsolation, clip.isolationAmount) = (was.isolation != nil, was.isolation)
+        return clip
     }
 }
 
@@ -481,19 +583,42 @@ struct MixUndoRecord: Codable {
     @discardableResult
     mutating func adopt(_ clips: [MixClip], frameSeconds: Double, underway: Bool = false, sent: [MixErrand] = [], since last: [MixClip]? = nil) -> Set<String> {
         let before = last.map { $0.compactMap { MixStanding($0, frameSeconds: frameSeconds) } } ?? seen ?? []
-        let strays = MixErrand.strays(clips, seen: before, errands: last == nil ? errands ?? [] : sent, frameSeconds: frameSeconds)
+        let strays = MixErrand.strays(clips, seen: before, errands: last == nil ? errands ?? [] : sent, stopped: last == nil, frameSeconds: frameSeconds)
+        let standing = Dictionary(clips.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        // A run stopped between ticking Voice Isolation and setting its Amount left the clip in hand with the Amount that had
+        // when it was last on, or with 50, where Final Cut begins. The editor may have set another one since.
+        var ticked = [String: [Double]]()
+        for errand in last == nil ? errands ?? [] : [] where errand.halfway == true && (errand.isolation ?? -1) >= 0 {
+            guard let entry = entries.first(where: { $0.id == errand.id && $0.isolated == true }) else { continue }
+            ticked[errand.id] = [entry.isolationAmount ?? 50] + [standing[errand.id].flatMap { $0.voiceIsolation ? $0.isolationAmount : nil }].compactMap { $0 }
+        }
         errands = nil
-        // Those that were there before come first: a piece may have been cut from one of them since.
-        let there = Set(before.map(\.id))
+        // Those that were there before come first: a piece may have been cut from one of them since. The others are traced as
+        // they were before they got that.
+        let there = Set(before.map(\.id)), came = strays.filter { !there.contains($0.clip.id) }
         enter(strays.filter { there.contains($0.clip.id) }, frameSeconds: frameSeconds)
+        let earlier = Dictionary(came.map { ($0.clip.id, $0.clip.like($0.was)) }, uniquingKeysWith: { first, _ in first })
+        let clips = clips.map { earlier[$0.id] ?? $0 }
         // A piece can be known by standing beside another piece, so this goes on until nothing more is found.
-        var found = trace(clips, frameSeconds: frameSeconds, underway: underway, found: [], latest: nil), latest = found
+        var found = trace(clips, frameSeconds: frameSeconds, underway: underway, ticked: ticked, found: [], latest: nil), latest = found
         while !latest.isEmpty {
-            latest = trace(clips, frameSeconds: frameSeconds, underway: underway, found: found, latest: latest)
+            latest = trace(clips, frameSeconds: frameSeconds, underway: underway, ticked: ticked, found: found, latest: latest)
             found += latest
         }
-        let own = Set(entries.map(\.id))
-        enter(strays.filter { !there.contains($0.clip.id) && !own.contains($0.clip.id) }, frameSeconds: frameSeconds)
+        enter(came, frameSeconds: frameSeconds)
+        for (clip, _) in came {
+            if let index = entries.firstIndex(where: { $0.id == clip.id }), entries[index].echoOnly != true { entries[index].mark(clip, frameSeconds: frameSeconds, [MixState(clip)]) }
+        }
+        // What a stopped run left on a clip is known now, and what is cut from it or copied from here on has just that.
+        for index in entries.indices {
+            guard let amounts = ticked[entries[index].id] else { continue }
+            if amounts.count > 1 { entries[index].isolationSet = amounts[1] } else if entries[index].isolationEarlier == nil { entries[index].isolationEarlier = amounts[0] }
+        }
+        for index in entries.indices where last == nil {
+            guard let clip = standing[entries[index].id], let states = entries[index].balanced, states.count == 2,
+                  MixState.likeness(of: clip, to: states, noted: 2, between: entries[index].halfway == true).whole else { continue }
+            entries[index].mark(clip, frameSeconds: frameSeconds, [MixState(clip)])
+        }
         return Set(strays.map(\.clip.id))
     }
 
@@ -512,19 +637,15 @@ struct MixUndoRecord: Codable {
 
     /// Goes before the record is saved when a run was stopped: nobody has seen yet whether each clip got what the driver was
     /// `sent` to do since the last reading, which found these `clips`.
-    mutating func leave(_ sent: [MixErrand], inHand: Set<String>, clips: [MixClip], frameSeconds: Double) {
+    mutating func leave(_ sent: [MixErrand], clips: [MixClip], frameSeconds: Double) {
         see(clips, frameSeconds: frameSeconds)
-        errands = sent.isEmpty ? nil : sent.map { errand in
-            var errand = errand
-            if inHand.contains(errand.id) { errand.halfway = true }
-            return errand
-        }
+        errands = sent.isEmpty ? nil : sent
     }
 
     /// One round of `adopt`. Returns the pieces it found. After the first round only what the round before found is new
     /// (`latest`), so only clips that can come from one of those are looked at again: 200 pieces in a row are known one by the
     /// other, and going through all of them each time took a minute.
-    private mutating func trace(_ clips: [MixClip], frameSeconds: Double, underway: Bool, found: [MixStanding], latest: [MixStanding]?) -> [MixStanding] {
+    private mutating func trace(_ clips: [MixClip], frameSeconds: Double, underway: Bool, ticked: [String: [Double]], found: [MixStanding], latest: [MixStanding]?) -> [MixStanding] {
         let own = Dictionary(entries.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         var fresh = [MixStanding]()
         var places = (seen ?? []) + found
@@ -605,7 +726,7 @@ struct MixUndoRecord: Codable {
             // What the echo command set.
             func isolated(_ origin: Origin) -> Bool {
                 guard clip.voiceIsolation, let amount = clip.isolationAmount else { return false }
-                let set = origin.entry?.isolated == true ? [origin.entry?.isolationSet, origin.entry?.isolationEarlier] : [origin.place.isolation]
+                let set = origin.entry?.isolated == true ? [origin.entry?.isolationSet, origin.entry?.isolationEarlier] + (ticked[origin.place.id] ?? []) : [origin.place.isolation]
                 return set.contains { $0.map { abs($0 - amount) <= 1 } ?? false }
             }
 
@@ -645,6 +766,7 @@ struct MixUndoRecord: Codable {
             if piece.echoOnly != true { piece.mark(clip, frameSeconds: frameSeconds, [MixState(clip)]) }
             if let echo {
                 piece.takeIsolation(from: echo)
+                (piece.isolationSet, piece.isolationEarlier) = (clip.isolationAmount, nil)
                 (piece.isolationMedia, piece.isolationStart, piece.isolationSeconds) = (media, clip.sourceStart, seconds)
             }
             pieces.append(piece)
