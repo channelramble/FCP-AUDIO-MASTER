@@ -57,7 +57,7 @@ enum EchoMeter {
             AVLinearPCMBitDepthKey: 16, AVLinearPCMIsFloatKey: false,
             AVLinearPCMIsBigEndianKey: false, AVLinearPCMIsNonInterleaved: false,
         ]
-        // One track with more than two channels: the system's mix would drop all but the first (see `LevelMeter.levels`),
+        // One track with more than two channels: the system's mix would drop all but the first (see `LevelMeter.read`),
         // so the channels are read as they are and added up here.
         var many = false
         if tracks.count == 1, let formats = try? await tracks[0].load(.formatDescriptions), formats.count == 1,

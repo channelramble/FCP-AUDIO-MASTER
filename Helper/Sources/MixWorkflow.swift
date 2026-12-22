@@ -68,6 +68,8 @@ struct AudioBalance {
                 if next < jobs.count { add() }
             }
         }
+        // A run stopped meanwhile leaves files unread too. It ends as stopped, not with a word about the drive.
+        try Task.checkCancellation()
         // With not one clip heard, nothing is known about the project. Until 3.4.2 the run went on, took every clip for
         // silent and ended with "Audio already balanced. Nothing changed."
         guard wanted == 0 || heard > 0 else {
