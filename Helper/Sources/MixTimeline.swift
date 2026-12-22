@@ -54,6 +54,8 @@ struct MixClip {
     /// A sound file with no picture: music, or a sound effect.
     var audioOnly = false
     var hasAudio = true
+    /// It holds other clips (a compound, multicam or synchronized clip) and has no sound file of its own to measure.
+    var nested = false
     var role: String?
     var audition = false
     /// The clip's volume over time, when Final Cut holds any. Its times are on the clip's own clock.
@@ -226,7 +228,8 @@ private struct Reader {
 
     mutating func readAssets() {
         for asset in archive.members(archive.top["media"]?.uid) {
-            guard let identifier = archive.string(asset, "mediaIdentifier") else { continue }
+            // A compound clip's own timeline is not a file. Taken for one, it would be measured by a file inside it.
+            guard let identifier = archive.string(asset, "mediaIdentifier"), !archive.className(asset).hasPrefix("FFAnchored") else { continue }
             var reference = MediaReference()
             if let rep = archive.reference(asset, "originalMediaRep") {
                 reference.relativePath = archive.string(rep, "projectRelativePath")
@@ -393,6 +396,7 @@ private struct Reader {
         guard let component, let reference = archive.reference(component, "media"),
               let identifier = archive.string(reference, "mediaIdentifier"), var media = assets[identifier] else {
             clip.hasAudio = false
+            clip.nested = holdsClips(index, sound: component)
             clips.append(clip)
             return
         }
@@ -437,6 +441,20 @@ private struct Reader {
         clip.loudnessUniformity = loudnessFound?.uniformity
         clip.isolationAmount = isolationFound
         clips.append(clip)
+    }
+
+    /// Whether a clip for which no sound file was found is one that holds other clips: compound, multicam or synchronized.
+    /// Until 3.4.2 such a clip was counted as one without speech, and nothing said that it has to be opened.
+    ///
+    /// No copy of a real one has been looked at yet, so this only says yes to what can hardly be anything else: a clip or
+    /// an audition inside it, or a part with sound whose media is not among the files of the copy, which is also how the
+    /// caption command knows one (`SourceClip`). Pictures, titles and gaps are neither.
+    private func holdsClips(_ index: Int, sound component: Int?) -> Bool {
+        if let component, archive.fields(component)["hasAudio"]?.bool == true,
+           let reference = archive.reference(component, "media"), archive.string(reference, "mediaIdentifier") != nil { return true }
+        return archive.members(archive.reference(index, "containedItems")).contains { item in
+            archive.classes(item).contains("FFAnchoredCollection") || archive.className(item) == "FFAnchoredStack"
+        }
     }
 
     /// The Loudness settings of the clip last looked at by `enhancements`.

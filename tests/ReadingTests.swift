@@ -17,6 +17,7 @@ import AVFoundation
         try await unreadable()
         try pictures()
         try auditions()
+        try nested()
         try? FileManager.default.removeItem(at: folder)
         print(failures == 0 ? "All reading checks passed." : "\(failures) reading checks failed.")
         exit(failures == 0 ? 0 : 1)
@@ -256,6 +257,46 @@ import AVFoundation
             }
             let report = MixReport.text(project: "Test", timeline: timeline, decisions: plan(timeline, talking(timeline.clips)), gains: [:], offline: [], notes: [], targets: MixTargets())
             expect(report.contains("1 audition not finalized: 00:00:02:00"), "the report counts it with the auditions not finalized")
+        }
+    }
+
+    /// A compound, multicam or synchronized clip has no sound file of its own. Until 3.4.2 it was counted with the clips
+    /// without speech and never named. No real copy of one was at hand: these are the two ways it can show, a clip that
+    /// holds clips, and sound that comes from something that is no media file.
+    static func nested() throws {
+        var copy = ClipFixture()
+        let camera = copy.media("Original Media/talk.mov"), photo = copy.media("Original Media/photo.png")
+        let talk = copy.clip("Talk", media: camera, from: 12, seconds: 6), inner = copy.clip("Inside", media: camera, from: 40, seconds: 6)
+        let compound = copy.object("FFAnchoredCollection", ["displayName": .string("Compound"), "persistentID": .string("id-Compound"), "clippedRange": ClipFixture.range(0, 6), "unclippedStart": .string("0/1"), "containedItems": copy.list([inner])])
+        let sequence = copy.object("FFMediaRef", ["mediaIdentifier": .string("sequence-1"), "library": .string("library-1")])
+        let multicam = copy.clip("Multicam", media: sequence, from: 0, seconds: 6)
+        // None of these holds clips: a still, a picture without sound in an ordinary clip, a title and a sound file.
+        let still = copy.object("FFAnchoredMediaComponent", ["displayName": .string("Still"), "persistentID": .string("id-Still"), "hasVideo": .bool(true), "hasAudio": .bool(false), "media": photo, "clippedRange": ClipFixture.range(0, 6)])
+        let picture = copy.object("FFAnchoredMediaComponent", ["displayName": .string("Mute - v1"), "hasVideo": .bool(true), "hasAudio": .bool(false), "media": photo, "clippedRange": ClipFixture.range(0, 600)])
+        let mute = copy.object("FFAnchoredCollection", ["displayName": .string("Mute"), "persistentID": .string("id-Mute"), "clippedRange": ClipFixture.range(0, 6), "unclippedStart": .string("0/1"), "containedItems": copy.list([picture])])
+        let title = copy.object("FFAnchoredGeneratorComponent", ["displayName": .string("Title"), "persistentID": .string("id-Title"), "clippedRange": ClipFixture.range(0, 6)])
+        let sound = copy.clip("Sound", media: camera, from: 3, seconds: 6, video: false)
+        let plain = copy.timeline([talk, compound, multicam, still, mute, title, sound], seconds: 42)
+        // The same with the sequence among the files that come with the copy, holding a clip with a file of its own.
+        guard var outer = try BinaryPlist.read(plain).dict, var archive = try outer["ffpasteboardobject"]?.data.map({ try KeyedArchive(data: $0) }), let event = archive.top["media"]?.uid else { return expect(false, "the copy can be opened") }
+        let kind = archive.add(.dict(["$classname": .string("FFAnchoredSequence"), "$classes": .array([.string("FFAnchoredSequence"), .string("NSObject")])]))
+        let file = archive.add(.dict(["NS.keys": .array([.string("bookmark")]), "NS.objects": .array([archive.add(.data(Data([1, 2, 3])))])]))
+        let entry = archive.add(.dict(["$class": kind, "mediaIdentifier": .string("sequence-1"), "primaryObject": file]))
+        archive.setMembers(event, archive.members(event) + [entry.uid!])
+        outer["ffpasteboardobject"] = .data(archive.data())
+        for clipboard in [plain, BinaryPlist.write(.dict(outer))] {
+            let timeline = try MixTimeline(clipboard: clipboard)
+            expect(timeline.clips.map(\.name) == ["Talk", "Compound", "Multicam", "Still", "Mute", "Title", "Sound"], "every clip is read: \(timeline.clips.map(\.name))")
+            expect(timeline.clips.filter(\.nested).map(\.name) == ["Compound", "Multicam"], "only the clips that hold clips are called that: \(timeline.clips.filter(\.nested).map(\.name))")
+            expect(timeline.clips.filter(\.nested).allSatisfy { !$0.hasAudio && $0.media == nil }, "and they are not measured")
+            let heard = timeline.clips.filter { $0.name == "Talk" }
+            for scope in [BalanceScope.voices, .music] {
+                let report = MixReport.text(project: "Test", timeline: timeline, decisions: plan(timeline, talking(heard)), gains: [:], offline: [], notes: [], targets: MixTargets(), scope: scope)
+                expect(report.contains("2 clips hold other clips") && report.contains("00:00:06:00  Compound") && report.contains("00:00:12:00  Multicam"), "the \(scope.rawValue) report names them and says where they are")
+                if scope == .voices { expect(report.contains("Left alone: 4 clips with no speech"), "and does not count them as silent") }
+            }
+            let nothing = MixReport.text(project: "Test", timeline: timeline, decisions: plan(timeline, [:]), gains: [:], offline: [], notes: [], targets: MixTargets())
+            expect(nothing.contains("2 clips hold other clips"), "a project with no other dialogue names them too")
         }
     }
 }

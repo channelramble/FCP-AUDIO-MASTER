@@ -55,6 +55,12 @@ enum MixReport {
 
         // Clips nothing is known about, because their sound could not be heard.
         var unheard = [String]()
+        let nested = timeline.clips.filter(\.nested)
+        if !nested.isEmpty {
+            unheard.append("\(count(nested.count, "clip")) \(nested.count == 1 ? "holds" : "hold") other clips (compound, multicam or synchronized), which are not balanced from here. Open \(nested.count == 1 ? "it" : "each") in Final Cut and balance the clips inside:")
+            unheard += nested.prefix(15).map { "    \(time($0.start))  \($0.name)" }
+            if nested.count > 15 { unheard.append("    and \(nested.count - 15) more") }
+        }
         if !unreadable.isEmpty {
             unheard.append("Could not read the sound of: " + unreadable.prefix(10).joined(separator: ", ") + (unreadable.count > 10 ? " and \(unreadable.count - 10) more" : "")
                            + ". The files are there. Either FCP Audio Master may not open their folder (System Settings › Privacy & Security › Files & Folders), or macOS cannot play them.")
@@ -117,7 +123,7 @@ enum MixReport {
             if !kept.isEmpty { lines.append("\(count(kept.count, "clip")) with volume keyframes of yours: Loudness set, volume left as it is.") }
             // A clip that could not be heard is named further down. It is not one without speech.
             let unknown = Set(offline + unreadable)
-            let other = decisions.filter { $0.loudness == nil && ($0.kind == .ambience || $0.kind == .silent || $0.kind == .muted || $0.kind == .effect) && !($0.kind == .silent && unknown.contains($0.clip.name)) }
+            let other = decisions.filter { $0.loudness == nil && ($0.kind == .ambience || $0.kind == .silent || $0.kind == .muted || $0.kind == .effect) && !($0.kind == .silent && ($0.clip.nested || unknown.contains($0.clip.name))) }
             if !other.isEmpty { lines.append("Left alone: \(count(other.count, "clip")) with no speech (silence, room sound, muted clips, sound effects)\(other.contains { $0.change < 0 } ? ", except sound that was too loud, which was turned down" : "").") }
             if let musicAlone { lines.append(musicAlone) }
             lines.append("")
