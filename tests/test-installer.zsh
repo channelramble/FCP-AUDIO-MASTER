@@ -16,7 +16,7 @@ if (( $# != 2 )); then print -u2 'Usage: test-installer.zsh Subtitle.moti "FCP A
 moti=${1:A}; built=${2:A}; repo=${0:A:h:h}
 [[ -f "$moti" && -d "$built" ]] || { print -u2 'The template or the app is not there.'; exit 2; }
 root=$(/usr/bin/mktemp -d -t FCPAudioMasterInstallerTests); root=${root:A}
-trap '/bin/rm -rf -- "$root"' EXIT
+trap '/bin/chmod -R u+w "$root" 2>/dev/null; /bin/rm -rf -- "$root"' EXIT
 id=com.apple.FinalCutApp
 uid='~/Titles.localized/Outline Captions/SF Outline/SF Outline.moti'
 own='~/Titles.localized/Mine/Mine.moti'
@@ -73,12 +73,22 @@ settings() {
   /usr/bin/plutil -insert FFSomething -string x "$folder/$id.plist"
   if [[ -n "${2:-}" ]]; then /usr/bin/plutil -insert FFDefaultSubtitleEffect -string "$2" "$folder/$id.plist"; fi
 }
-# run <name> [rule for the sandbox …]: the installer, with macOS refusing what the rules say.
+# there <name> [version]: a helper is in this Mac's Applications folder already, of another version when one is named.
+there() {
+  local place="$root/$1/Applications/$app"
+  /usr/bin/ditto "$built" "$place"
+  if [[ -n "${2:-}" ]]; then
+    /usr/bin/plutil -replace CFBundleShortVersionString -string "$2" "$place/Contents/Info.plist"
+    /usr/bin/codesign --force --deep --sign - "$place" 2>/dev/null
+  fi
+}
+# run <name> [rule for the sandbox …]: the installer, with macOS refusing what the rules say. It is started as Terminal
+# starts it, by its first line, so what that line says about the person's own shell settings is part of the test.
 run() {
   local case="$root/$1"; shift
   print -l '(version 1)' '(allow default)' "$@" > "$case/rules.sb"
   HOME="$case/home" FINAL_CUT_APP="${WITHOUT_FINAL_CUT:-$case/Final Cut Pro.app}" FCP_AUDIO_MASTER_NO_MODEL=1 \
-    /usr/bin/sandbox-exec -f "$case/rules.sb" /bin/zsh "$case/release/Install.command" >> "$case/output" 2>&1
+    /usr/bin/sandbox-exec -f "$case/rules.sb" "$case/release/Install.command" >> "$case/output" 2>&1
   print $? > "$case/status"
 }
 # What macOS does for a folder of another app that Terminal may not look into: the files are there, and cannot be read.
@@ -94,6 +104,8 @@ helper_in() { /usr/bin/codesign --verify --strict "$root/$1/$2/$app" 2>/dev/null
 setting() { /usr/bin/plutil -extract "$2" raw "$root/$1/home/Library/$3" 2>/dev/null; }
 subtitle_is() { [[ "$(setting "$1" FFDefaultSubtitleEffect "Containers/$id/Data/Library/Preferences/$id.plist")" == "$2" ]] || fail "$1" "the default subtitle is not ${2:-as it was}"; }
 shortcut_in() { [[ "$(setting "$1" 'NSUserKeyEquivalents.Generate Quoted Captions' "$2")" == '@$j' ]] || fail "$1" "no shortcut in $2"; }
+version_in() { local is; is=$(/usr/bin/plutil -extract CFBundleShortVersionString raw "$root/$1/$2/$app/Contents/Info.plist" 2>/dev/null); [[ "$is" == "$3" ]] || fail "$1" "holds version ${is:-none} in $2, not $3"; }
+nothing_in() { [[ -z "$(/bin/ls "$root/$1/$2" 2>/dev/null)" ]] || fail "$1" "put something in $2"; }
 opened() { /usr/bin/grep -Fq -- "$2" "$root/$1/home/opened" 2>/dev/null; }
 finals="Containers/$id/Data/Library/Preferences/$id.plist"; globals='Preferences/.GlobalPreferences.plist'
 
@@ -109,7 +121,15 @@ prepare again;    settings again; print on > "$root/again/home/accessibility"
 prepare guarded;  settings guarded
 prepare missing;  settings missing
 prepare old;      settings old
-/usr/bin/ditto "$built" "$root/guarded/Applications/$app"; /usr/bin/plutil -replace CFBundleVersion -string 1 "$root/guarded/Applications/$app/Contents/Info.plist"
+prepare newer;    settings newer;   there newer 99.0
+prepare older;    settings older;   there older 3.3.0
+prepare beside;   settings beside;  there beside;       /bin/chmod 555 "$root/beside/Applications"
+prepare behind;   settings behind;  there behind 3.3.0; /bin/chmod 555 "$root/behind/Applications"
+prepare closed;   settings closed
+prepare alone;    settings alone;   /bin/rm -rf "$root/alone/release/"{Style,Helper,Title}
+prepare source;   settings source;  /bin/rm -rf "$root/source/release/Helper/$app"
+prepare options;  settings options; print 'setopt noclobber' > "$root/options/home/.zshenv"
+there guarded; /usr/bin/plutil -replace CFBundleVersion -string 1 "$root/guarded/Applications/$app/Contents/Info.plist"
 /usr/bin/codesign --force --deep --sign - "$root/guarded/Applications/$app" 2>/dev/null
 /usr/bin/xattr -r -w com.apple.quarantine '0083;00000000;Safari;' "$root/held/release/Helper/$app"
 /usr/bin/sed -i '' 's#/usr/bin/sw_vers -productVersion#print 15.7#' "$root/old/release/Install.command"
@@ -125,6 +145,14 @@ run student "(deny file-write* (subpath \"$root/student/Applications\"))" &
 run guarded "(deny file-write* (subpath \"$root/guarded/Applications/$app\"))" &
 WITHOUT_FINAL_CUT="$root/nowhere.app" run missing &
 run old &
+run newer &
+run older &
+run beside &
+run behind &
+run closed "(deny file-read-data (subpath \"$root/closed/release\"))(allow file-read-data (literal \"$root/closed/release/Install.command\"))" &
+run alone &
+run source &
+{ run options; run options; } &
 wait
 
 status_is new 0; helper_in new Applications; subtitle_is new "$uid"; shortcut_in new "$finals"
@@ -155,6 +183,26 @@ status_is guarded 1; says guarded 'macOS did not let Terminal replace'; says gua
 
 status_is missing 1; says missing 'Install Final Cut Pro'; [[ -z "$(/bin/ls "$root/missing/Applications")" ]] || fail missing 'installed something'
 status_is old 1; says old 'needs macOS 26 or later, and this Mac has 15.7'; [[ -z "$(/bin/ls "$root/old/Applications")" ]] || fail old 'installed something'
+
+# The installer is run again, from the download the helper once came from. The helper has updated itself since.
+release=$(/usr/bin/plutil -extract CFBundleShortVersionString raw "$built/Contents/Info.plist")
+status_is newer 0; version_in newer Applications 99.0; says newer 'Kept FCP Audio Master 99.0, which is newer'; says newer 'Done.'
+status_is older 0; version_in older Applications "$release"; helper_in older Applications; silent older 'Kept FCP'
+
+# An account that may not change Applications, on a Mac where another account installed the helper. The same version is
+# used as it is, with no second copy. An older one stays whole, and what is started and named is this account's own.
+status_is beside 0; nothing_in beside home/Applications; says beside 'which another account of this Mac installed'; says beside "is installed in $root/beside/Applications."
+opened beside "$root/beside/Applications/$app --args" || fail beside 'the helper that is there was not the one started'
+status_is behind 0; helper_in behind home/Applications; helper_in behind Applications; version_in behind Applications 3.3.0; version_in behind home/Applications "$release"
+says behind "is installed in $root/behind/home/Applications."; says behind 'could not be removed'
+opened behind "$root/behind/home/Applications/$app --args" || fail behind 'the helper of this account was not the one started'
+
+# What Install.command needs is not there, or cannot be read: said in words that help, before anything is installed.
+for case in closed alone source; do status_is $case 1; nothing_in $case Applications; nothing_in $case home/Movies; says $case 'Nothing was installed.'; done
+says closed 'macOS does not let Terminal read the folder'; says alone 'Extract the whole ZIP first'; says source 'This is the source code'
+
+# An option the person set for their own shell.
+status_is options 0; helper_in options Applications; silent options 'file exists'
 
 if (( failures )); then
   for case in "$root"/*/output; do print -- "\n--- ${case:h:t}"; /bin/cat "$case"; done

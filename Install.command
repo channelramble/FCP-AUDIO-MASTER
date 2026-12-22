@@ -1,4 +1,4 @@
-#!/bin/zsh
+#!/bin/zsh -f
 # Install FCP Audio Master: the SF Outline caption title, the helper app, and the caption shortcut.
 #
 # There are two kinds of step. The title and the helper app are what the commands need: if one of them cannot be
@@ -28,6 +28,30 @@ if (( ${system%%.*} < 26 )); then
   exit 1
 fi
 
+# Install.command works with the files beside it. They are missing when it was opened from inside the ZIP, and cannot be
+# read when macOS keeps Terminal out of the folder they are in: it asks that once for Downloads, the desktop and
+# Documents, and remembers a "Don't Allow". Running it again cannot help in either case, so say what does.
+for part in Style/build-title.zsh Helper/install.zsh Helper/get-model.zsh; do
+  why=$(/usr/bin/head -c 1 "$PWD/$part" 2>&1 >/dev/null) && continue
+  if [[ "$why" == *'No such file'* ]]; then
+    print -u2 'The files that belong to Install.command are not beside it. Nothing was installed.'
+    print -u2 'Extract the whole ZIP first (double-click it), then open Install.command in the folder that appears.'
+  else
+    print -u2 'macOS does not let Terminal read the folder Install.command is in. Nothing was installed.'
+    print -u2 'Move that whole folder into your home folder and open Install.command there, or allow Terminal in'
+    print -u2 'System Settings → Privacy & Security → Files & Folders and open it again.'
+  fi
+  exit 1
+done
+# GitHub offers the source code beside every release, and it looks just as good. It holds no app, and one built from it
+# here would never update itself and would lose its permission with every build.
+if [[ ! -d "$PWD/Helper/$name" && -z "${FCP_AUDIO_MASTER_SIGN_ID:-}" ]]; then
+  print -u2 'This is the source code, which holds no app. Nothing was installed.'
+  print -u2 'Download the file named FCP-Audio-Master and a version number, not “Source code”, from:'
+  print -u2 'https://github.com/channelramble/FCP-AUDIO-MASTER/releases/latest'
+  exit 1
+fi
+
 factory=''
 for app in "${apps[@]}"; do
   provider="$app/Contents/PlugIns/MediaProviders/MotionEffect.fxp/Contents/Resources"
@@ -43,7 +67,9 @@ fi
 
 # ---------------------------------------------------------------- What the commands need. A failure here stops it.
 installed=0
+work=$(/usr/bin/mktemp -d -t FCPAudioMasterStart)
 stopped() {
+  /bin/rm -rf -- "$work"
   if (( ! installed )); then
     print -u2 ''
     print -u2 'FCP Audio Master is not installed: the step above failed. Run Install.command again.'
@@ -56,11 +82,14 @@ trap stopped EXIT
 target="$HOME/Movies/Motion Templates.localized/Titles.localized/$category/$label"
 "$PWD/Style/build-title.zsh" "$factory" "$target"
 print "Installed $label in Titles → $category."
-"$PWD/Helper/install.zsh"
+"$PWD/Helper/install.zsh" "$work/place"
 installed=1
 
 # ---------------------------------------------------------------- Conveniences. Nothing from here on may stop it.
 set +e
+# Which of the two Applications folders the helper is in is for Helper/install.zsh to say. Until 3.4.2 it was guessed
+# here, and beside another account's copy that was the wrong one.
+helper=$(/bin/cat "$work/place")
 set +o pipefail
 domain=$(/usr/bin/plutil -extract CFBundleIdentifier raw "$app/Contents/Info.plist" 2>/dev/null)
 container="$HOME/Library/Containers/$domain"
@@ -120,10 +149,6 @@ if bound "$domain" NSUserKeyEquivalents 'Accuracy Mode'; then
 fi
 
 # ---------------------------------------------------------------- Start the helper, and say what is left to do.
-helper="/Applications/$name"
-[[ -d "$helper" ]] || helper="$HOME/Applications/$name"
-work=$(/usr/bin/mktemp -d -t FCPAudioMasterStart)
-trap '/bin/rm -rf -- "$work"' EXIT
 # The helper is asked a question, and its answer is what counts. `open` reports success also for an app that macOS is
 # holding back, and there is a process of such an app too, frozen before its first instruction.
 /usr/bin/open -gjn "$helper" --args --status "$work/answer" --check 2>/dev/null

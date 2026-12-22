@@ -1,4 +1,4 @@
-#!/bin/zsh
+#!/bin/zsh -f
 # Build a native title folder from the user's installed Final Cut template.
 set -euo pipefail
 if (( $# != 2 )); then print -u2 'Usage: build-title.zsh factory.moti output-folder'; exit 2; fi

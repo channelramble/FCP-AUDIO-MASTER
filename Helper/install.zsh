@@ -1,7 +1,8 @@
-#!/bin/zsh
+#!/bin/zsh -f
 # Put the helper app in the Applications folder and tell macOS about its commands. Install.command runs this, and
-# starts the helper itself when everything else is done.
+# starts the helper itself when everything else is done. With a file named, the app's place is written into it.
 set -euo pipefail
+place=${1:+${1:A}}
 cd -- "${0:A:h}"
 name='FCP Audio Master.app'
 executable='FCPAudioMaster'
@@ -23,6 +24,21 @@ is_ours() {
 verify_bundle() {
   is_ours "$1" && /usr/bin/codesign --verify --strict "$1"
 }
+version_of() { /usr/bin/plutil -extract CFBundleShortVersionString raw "$1/Contents/Info.plist" 2>/dev/null || print 0; }
+# Whether version $1 is newer than version $2, number by number: 3.10 is newer than 3.9.
+newer() {
+  local -a one=(${(s:.:)1}) two=(${(s:.:)2})
+  local place a b
+  for place in 1 2 3 4; do
+    a=${one[place]:-0} b=${two[place]:-0}
+    a=${a//[^0-9]/} b=${b//[^0-9]/}
+    if (( ${a:-0} != ${b:-0} )); then (( ${a:-0} > ${b:-0} )); return; fi
+  done
+  return 1
+}
+# Deletes an app only where its folder may be changed too. Without that right everything inside the app would go and an
+# empty shell of it stay behind, which is what happened until 3.4.2.
+remove() { [[ -w "${1:h}" ]] && /bin/rm -rf -- "$1" 2>/dev/null; }
 # Stops a helper that is running from the given bundle, or from the hidden copy macOS runs a downloaded app from.
 stop_helper() {
   local pid place arguments
@@ -39,7 +55,8 @@ stop_helper() {
 }
 verify_bundle "$candidate" || { print -u2 'The helper bundle could not be verified. Extract the release again.'; exit 1; }
 
-folder='/Applications'
+common='/Applications'
+folder="$common"
 in_home=0
 for existing in "$name" "$old_name"; do
   if [[ -d "$HOME/Applications/$existing" && ! -d "$folder/$existing" ]]; then in_home=1; fi
@@ -47,12 +64,26 @@ done
 if (( in_home )) && [[ ! -d "$folder/$name" ]] || [[ ! -w "$folder" ]]; then
   folder="$HOME/Applications"
 fi
+release=$(version_of "$candidate")
+# An account that may not change /Applications uses the helper another account put there, if that is no older than this
+# one. A second copy in the home folder would list every command twice, and only the other account could take one away.
+if [[ "$folder" != "$common" && ! -d "$folder/$name" ]] && verify_bundle "$common/$name" 2>/dev/null &&
+   ! newer "$release" "$(version_of "$common/$name")"; then
+  folder="$common"
+fi
 /bin/mkdir -p "$folder"
 target="$folder/$name"
 if [[ -e "$target" ]]; then
   verify_bundle "$target" || { print -u2 "A different or modified app is at $target. Move it aside before installing."; exit 1; }
 fi
-if [[ ! -x "$target/Contents/MacOS/$executable" ]] ||
+installed=$(version_of "$target")
+if newer "$installed" "$release"; then
+  # The helper updates itself, so it can be newer than the download it once came from, and people run that installer
+  # again: to fetch the speech model, or because a command is missing. Until 3.4.2 that put the old version back.
+  print "Kept ${name:r} $installed, which is newer than this release ($release)."
+elif [[ "$installed" == "$release" && ! -w "$folder" ]]; then
+  print "Kept ${name:r} $installed in $folder, which another account of this Mac installed."
+elif [[ ! -x "$target/Contents/MacOS/$executable" ]] ||
    ! /usr/bin/diff -qr "$candidate/Contents" "$target/Contents" >/dev/null; then
   pending=$(/usr/bin/mktemp -d "$folder/.fcp-audio-master.XXXXXXXX")
   cleanup() {
@@ -83,7 +114,7 @@ for old in "/Applications/$old_name" "$HOME/Applications/$old_name"; do
   fi
   stop_helper "$old" "$old_executable"
   "$lsregister" -u "$old" >/dev/null 2>&1 || true
-  if /bin/rm -rf -- "$old" 2>/dev/null; then
+  if remove "$old"; then
     print "Removed the earlier version, ${old_name:r}."
   else
     print -u2 "Could not remove $old. Move it to the Trash, or Services will list each command twice."
@@ -96,7 +127,7 @@ for other in "/Applications/$name" "$HOME/Applications/$name"; do
   [[ "$other" != "$target" && ! "$other" -ef "$target" ]] && is_ours "$other" || continue
   stop_helper "$other" "$executable"
   "$lsregister" -u "$other" >/dev/null 2>&1 || true
-  if /bin/rm -rf -- "$other" 2>/dev/null; then
+  if remove "$other"; then
     print "Removed the second copy at $other."
   else
     print -u2 "Another copy is at $other and could not be removed. Move it to the Trash, or Services will list each command twice."
@@ -106,4 +137,5 @@ done
 # Tell macOS about the commands. It finds them by itself too, only later, so a refusal here is no reason to stop.
 "$lsregister" -f "$target" >/dev/null 2>&1 || true
 /System/Library/CoreServices/pbs -update >/dev/null 2>&1 || true
-print "Installed ${name:r} in $folder."
+if [[ -n "$place" ]]; then print -r -- "$target" > "$place"; fi
+print "${name:r} $(version_of "$target") is in $folder."

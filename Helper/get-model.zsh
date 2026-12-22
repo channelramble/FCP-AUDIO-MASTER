@@ -1,4 +1,4 @@
-#!/bin/zsh
+#!/bin/zsh -f
 # Fetch the speech model that Whisper, the second listener for captions, needs: 1.1 GB, once.
 # The installer runs this as its last step. Run it by itself to fetch the model later, or again after a download
 # that was cut short: it carries on where it stopped. Captions work without the model, only less accurately.
