@@ -378,11 +378,38 @@ final class MixDriver {
         return best.key
     }
 
+    // MARK: The selection
+
+    /// What is selected: how many clips, and which one when it is a single one.
+    typealias Selection = (count: Int, label: String, start: String)
+
+    /// What the driver selected last.
+    private var chosen: Selection?
+
+    private func selection(_ elements: [AXUIElement]) -> Selection {
+        let one = elements.count == 1 ? TimelineItem(elements[0]) : nil
+        return (elements.count, one?.label ?? "", one?.start ?? "")
+    }
+
+    /// Whether somebody has selected something else since. The menus and the inspector work on what is selected, so
+    /// from then on a setting would go to a clip the run knows nothing about, and Undo neither. Until 3.4.2 it did.
+    private func selectionMoved() -> Bool { chosen.map { Self.isAnother(selection(fcp.selected), than: $0) } ?? false }
+
+    /// Only a selection that is plainly another one counts. With nothing to go by, the run goes on as it always has: every
+    /// change is read back from the timeline afterwards, and what is missing is done again.
+    nonisolated static func isAnother(_ now: Selection, than chosen: Selection) -> Bool {
+        if now.count == 0 { return false }
+        if now.count != chosen.count { return true }
+        guard now.count == 1, !now.start.isEmpty, !chosen.start.isEmpty else { return false }
+        return now.start != chosen.start || now.label != chosen.label
+    }
+
     // MARK: Volume
 
     private func step(_ change: Int) async throws {
         let command = change > 0 ? "Up (+1 dB)" : "Down (-1 dB)"
         for _ in 0..<abs(change) {
+            guard !selectionMoved() else { return }
             try await fcp.choose(["Modify", "Adjust Volume", command])
             try await pause(120)
         }
@@ -413,6 +440,7 @@ final class MixDriver {
                 guard fcp.select(group.map(\.1)) else { continue }
                 try await pause(280)
                 guard fcp.selected.count == group.count else { continue }
+                chosen = selection(group.map(\.1))
                 try await step(change)
                 for (id, _) in group { pending[id] = nil; done.insert(id) }
             }
@@ -430,7 +458,7 @@ final class MixDriver {
             try await show(frame: target.start, at: position)
             if let element = pair([target], with: drawn(named: [target.name])).first?.element, fcp.select([element]) {
                 try await pause(350)
-                if fcp.selected.count == 1 { return true }
+                if fcp.selected.count == 1 { chosen = selection([element]); return true }
             }
         }
         return false
@@ -549,6 +577,7 @@ final class MixDriver {
             try await openAudioInspector()
             guard let box = control("loudness check box") else { continue }
             let wanted = on ? 1 : 0
+            guard !selectionMoved() else { continue }
             if (box.attribute("AXValue") as? NSNumber)?.intValue != wanted {
                 _ = box.press()
                 try await pause(400)
@@ -609,12 +638,14 @@ final class MixDriver {
         var high = (first.attribute("AXMaxValue") as? NSNumber)?.doubleValue ?? 1
         // A straight guess first: these sliders run evenly from 0 to 100. The ends matter most, since halving never reaches them.
         let guess = low + (high - low) * max(0, min(1, wanted / 100))
+        guard !selectionMoved() else { return nil }
         if slider()?.set("AXValue", guess as CFNumber) == true {
             try await pause(220)
             if let now = shown(), abs(now - wanted) <= tolerance { return now }
         }
         for _ in 0..<16 {
             let middle = (low + high) / 2
+            guard !selectionMoved() else { return nil }
             guard slider()?.set("AXValue", middle as CFNumber) == true else { break }
             try await pause(200)
             guard let now = shown() else { break }
@@ -646,6 +677,7 @@ final class MixDriver {
                 }
             }
             func ticked() -> Bool { (control("loudness check box")?.attribute("AXValue") as? NSNumber)?.intValue == 1 }
+            guard !selectionMoved() else { continue }
             if ticked() != target.on {
                 _ = control("loudness check box")?.press()
                 try await pause(600)
@@ -702,6 +734,7 @@ final class MixDriver {
                 }
             }
             func ticked() -> Bool { (control(box)?.attribute("AXValue") as? NSNumber)?.intValue == 1 }
+            guard !selectionMoved() else { continue }
             if ticked() != target.on {
                 _ = control(box)?.press()
                 try await pause(600)
@@ -733,7 +766,7 @@ final class MixDriver {
             var low = 0.0, high = 4.0
             for round in 0..<16 {
                 let middle = (low + high) / 2
-                guard slider.set("AXValue", middle as CFNumber) else { break }
+                guard !selectionMoved(), slider.set("AXValue", middle as CFNumber) else { break }
                 try await pause(220)
                 guard let now = shown() else {
                     // Nothing to go by: the first step alone would leave the clip at +6 dB, so it is taken back.
@@ -845,7 +878,7 @@ final class MixDriver {
                 }
                 if attempt == 0 { try await step(1) }
             }
-            guard let written else { continue }
+            guard let written, !selectionMoved() else { continue }
             try checkProject()
             pasteboard.clearContents()
             pasteboard.setData(written, forType: type)

@@ -564,6 +564,15 @@ import AppKit
         // Final Cut's inspector writes numbers the way the Mac's region does.
         expect(MixDriver.number(in: "42.0") == 42 && MixDriver.number(in: "42,0") == 42 && MixDriver.number(in: "−3,5 dB") == -3.5 && MixDriver.number(in: "-3.5") == -3.5, "a number with a comma is the same number")
         expect(MixDriver.number(in: "") == nil && MixDriver.number(in: "–") == nil, "and nothing is no number")
+        // A click on another clip during a run must not send the next setting there. Anything less plain does not stop the run.
+        let one: MixDriver.Selection = (1, "AV-Clip: A", "01:00:05:00")
+        expect(!MixDriver.isAnother(one, than: one), "the clip that was selected is still that clip")
+        expect(MixDriver.isAnother((1, "AV-Clip: A", "01:00:09:00"), than: one), "another piece of the same recording is another clip")
+        expect(MixDriver.isAnother((1, "AV-Clip: B", "01:00:05:00"), than: one), "and so is one of another name")
+        expect(MixDriver.isAnother((2, "", ""), than: one) && MixDriver.isAnother(one, than: (3, "", "")), "and any other number of clips")
+        expect(!MixDriver.isAnother((0, "", ""), than: one), "with nothing selected there is no other clip to change")
+        expect(!MixDriver.isAnother((1, "AV-Clip: A", ""), than: one) && !MixDriver.isAnother(one, than: (1, "AV-Clip: A", "")), "a clip too narrow to show its timecode is not taken for another")
+        expect(!MixDriver.isAnother((3, "", ""), than: (3, "", "")), "several clips are told by their number alone")
         expect(BalanceLevels(speech: -3, limit: -4).problem != nil && BalanceLevels(speech: -5.5, limit: -4).problem == nil, "speech cannot sit above the limiter")
 
         // Echo: how fast the sound dies away after a phrase. Bursts of noise stand in for phrases, each followed by a
