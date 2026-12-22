@@ -664,11 +664,12 @@ struct AudioBalance {
             try await driver.zoom(toPointsPerFrame: 0.5)
             try await driver.calibrate(with: affected.map { target($0, 0) })
 
-            // What is not as it was before the balance. A clip with anyone else's keyframes is beyond what Undo can restore.
+            // What is not as it was before the balance. A volume line of anyone else's is beyond what Undo can restore, but
+            // Loudness and Gain are not: until 3.4.2 a clip with one was dropped from the record whatever else was still off.
             func off(_ clip: MixClip) -> Bool {
-                if clip.keyframed { return flatVolume(clip) != nil || isolationOff(clip) }
-                guard let entry = before[clip.id], entry.echoOnly != true else { return isolationOff(clip) }
-                return abs(clip.volume - entry.volume) > 0.15 || abs((clip.gain ?? 0) - (entry.gain ?? 0)) > 0.6 || (entry.loudness && !clip.loudness) || loudnessOff(clip) || isolationOff(clip)
+                if isolationOff(clip) || loudnessOff(clip) || flatVolume(clip) != nil { return true }
+                guard let entry = before[clip.id], entry.echoOnly != true else { return false }
+                return (!clip.keyframed && abs(clip.volume - entry.volume) > 0.15) || abs((clip.gain ?? 0) - (entry.gain ?? 0)) > 0.6 || (entry.loudness && !clip.loudness)
             }
             /// Voice Isolation that Reduce Project Echo set and that is not as it was before.
             func isolationOff(_ clip: MixClip) -> Bool {
