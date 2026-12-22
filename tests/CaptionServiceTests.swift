@@ -2,8 +2,9 @@ import AppKit
 
 /// Checks for the part of the app that starts a caption, waits for it and gives up on it (`CaptionService` in Main.swift).
 /// A caption itself needs Final Cut, so a stand-in takes the place of `CaptionWorkflow`, and one of `Notice`, so that nothing
-/// is shown. HOME is set because the app writes its log and its last message. It takes about ten seconds.
-/// Run: mkdir -p /tmp/service-tests && sed 's/^@main struct/struct/' Helper/Sources/Main.swift > /tmp/service-tests/App.swift && swiftc -parse-as-library -swift-version 5 $(ls Helper/Sources/*.swift | grep -v -e /Main.swift -e /Notice.swift -e /Workflow.swift) /tmp/service-tests/App.swift tests/CaptionServiceTests.swift -o /tmp/service-tests/run && HOME=/tmp/service-tests CFFIXED_USER_HOME=/tmp/service-tests /tmp/service-tests/run
+/// is shown. HOME is set because the app writes a log. Its last message goes into a settings file named after this program,
+/// whatever HOME says, and is taken out again at the end. It takes about fifteen seconds.
+/// Run: mkdir -p /tmp/service-tests && sed 's/^@main struct/struct/' Helper/Sources/Main.swift > /tmp/service-tests/App.swift && swiftc -parse-as-library -swift-version 5 $(ls Helper/Sources/*.swift | grep -v -e /Main.swift -e /Notice.swift -e /Workflow.swift) /tmp/service-tests/App.swift tests/CaptionServiceTests.swift -o /tmp/service-tests/caption-service-tests && HOME=/tmp/service-tests CFFIXED_USER_HOME=/tmp/service-tests /tmp/service-tests/caption-service-tests
 @MainActor final class Notice {
     static var said = [String]()
     /// Whether the last message goes by itself.
@@ -109,6 +110,7 @@ import AppKit
         try await wait(2.5)
         expect(Notice.said.dropFirst(2) == ["Captioning…", "Added"], "and the caption is made when the model is there: \(Notice.said)")
 
+        UserDefaults.standard.removeObject(forKey: "lastStatus")
         print(failures == 0 ? "All caption service checks passed." : "\(failures) caption service checks failed.")
         exit(failures == 0 ? 0 : 1)
     }
