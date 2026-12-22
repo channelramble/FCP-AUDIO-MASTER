@@ -215,33 +215,81 @@ enum SecondOpinion {
         return parse(json)
     }
 
+    /// Where to cut a clip for Whisper, which hears sound in windows of 30 seconds.
+    ///
+    /// Given a longer clip whole, it takes window after window and loses what is said across the border of two. Measured on
+    /// 2026-12-22 with the model the helper ships, on 194 seconds of clear talk whose words were known: a phrase was gone at
+    /// three of the six borders ("the short answer is", "you would never know"), and none when it got the same talk in
+    /// pieces. The two take equally long. Asking it for time marks, so that it can carry on where a sentence began, is
+    /// no way out: this model then drops all punctuation and made up three sentences nobody had said.
+    ///
+    /// Each piece ends in a pause between Apple's words, the last good one before the limit, or else the longest there is.
+    static func pieces(_ heard: [SpokenWord], from start: Double, to end: Double, longest: Double = 28) -> [(start: Double, end: Double)] {
+        var out = [(start: Double, end: Double)](), at = start
+        while end - at > longest {
+            // What is left for the last piece must not be a scrap: Whisper needs a few words to go by.
+            let limit = min(at + longest, end - longest / 4)
+            var best = (quiet: -1, cut: limit), last = at
+            for (from, to) in heard.map({ ($0.start, $0.end) }) + [(end, end)] where to > at {
+                if from > last {
+                    let cut = min((last + from) / 2, limit)
+                    // The silence around the cut, in twentieths of a second. More than 0.6 s is no better than 0.6 s.
+                    let quiet = Int((20 * min(0.6, 2 * min(cut - last, from - cut))).rounded())
+                    if cut >= at + longest / 2, quiet >= best.quiet { best = (quiet, cut) }
+                }
+                last = max(last, to)
+                if last >= limit { break }
+            }
+            out.append((at, best.cut))
+            at = best.cut
+        }
+        return out + [(at, end)]
+    }
+
     /// The clip's words by Whisper, when they are the ones to use (`needed`) and Whisper has something to offer.
     /// Nil otherwise: then the words stay as they are. The words come back with Apple's times (`timed`).
     ///
     /// Everything Whisper does shares one deadline: loading the model, the server's answer, and the tool in its place. Until
     /// 3.4.2 each had a time of its own. On a long clip or a slow Mac they added up to more than the caption had, and it was
-    /// given up on with Apple's words long ready.
+    /// given up on with Apple's words long ready. A long clip is heard in pieces (`pieces`), and one that Whisper does not get
+    /// to in time, or fails on, keeps Apple's words.
     static func words(beside heard: [SpokenWord], media: URL, from start: Double, to end: Double, language: String, until deadline: Date = Date().addingTimeInterval(110)) async -> [SpokenWord]? {
+        guard available, hears(language), needed(heard), end > start else { return nil }
+        var words = [SpokenWord](), used = false
+        for piece in pieces(heard, from: start, to: end) {
+            // The cuts lie in pauses, so a word is on one side or the other. Words timed a little outside the clip count too.
+            let theirs = heard.filter { word in
+                let middle = (word.start + word.end) / 2
+                return (piece.start == start || middle >= piece.start) && (piece.end == end || middle < piece.end)
+            }
+            let texts = await self.texts(in: media, from: piece.start, to: piece.end, language: language, until: deadline)
+            if Task.isCancelled { return nil }
+            let said = texts.joined(separator: " ").lowercased().filter { $0.isLetter || $0 == " " }.trimmingCharacters(in: .whitespaces)
+            if texts.isEmpty || (theirs.isEmpty && phantoms.contains(said)) { words += theirs; continue }
+            words += timed(texts, beside: theirs, from: piece.start, to: piece.end)
+            used = true
+        }
+        return used ? words : nil
+    }
+
+    /// What Whisper hears in one stretch of a file. Empty when it hears nothing, fails, or cannot answer in time.
+    private static func texts(in media: URL, from start: Double, to end: Double, language: String, until deadline: Date) async -> [String] {
         func left() -> Double { deadline.timeIntervalSinceNow }
-        guard available, hears(language), needed(heard), end > start, left() > 1 else { return nil }
-        guard let samples = try? await Transcriber.extract(media, from: start, to: end), let sound = try? Transcriber.write(samples) else { return nil }
+        guard left() > 1, let samples = try? await Transcriber.extract(media, from: start, to: end), let sound = try? Transcriber.write(samples) else { return [] }
         defer { try? FileManager.default.removeItem(at: sound) }
         // The server, with the model already loaded, when there is one. The command-line tool otherwise, or when the
         // server lets the caption down.
-        var texts = [String]()
         if WhisperServer.tool != nil {
             WhisperServer.shared.warm(language: language)
-            if await WhisperServer.shared.ready(within: min(30, left())), let heard = try? await WhisperServer.shared.hear(sound, within: max(1, left())) { texts = heard }
+            if await WhisperServer.shared.ready(within: min(30, left())), let heard = try? await WhisperServer.shared.hear(sound, within: max(1, left())) {
+                if !heard.isEmpty { return heard }
+            }
             // A caption that was given up on leaves the server alone: the caption that replaced it is using it.
             else if !Task.isCancelled { WhisperServer.shared.stop() }
         }
-        if Task.isCancelled { return nil }
         // The tool loads the model anew, which takes seconds. With none to spare it is not begun.
-        if texts.isEmpty, left() > 3, !WhisperServer.shared.isRunning, let heard = try? await hear(sound, language: language, within: left()) { texts = heard }
-        guard !texts.isEmpty, !Task.isCancelled else { return nil }
-        let said = texts.joined(separator: " ").lowercased().filter { $0.isLetter || $0 == " " }.trimmingCharacters(in: .whitespaces)
-        if heard.isEmpty, phantoms.contains(said) { return nil }
-        return timed(texts, beside: heard, from: start, to: end)
+        guard !Task.isCancelled, left() > 3, !WhisperServer.shared.isRunning else { return [] }
+        return (try? await hear(sound, language: language, within: left())) ?? []
     }
 }
 
@@ -362,6 +410,8 @@ final class WhisperServer: @unchecked Sendable {
         let configuration = URLSessionConfiguration.ephemeral
         // Every request sets a time of its own.
         configuration.timeoutIntervalForRequest = 3600
+        // The server is on this Mac. With a proxy set in System Settings the questions for it could go there instead.
+        configuration.connectionProxyDictionary = [:]
         configuration.waitsForConnectivity = false
         return URLSession(configuration: configuration)
     }()
