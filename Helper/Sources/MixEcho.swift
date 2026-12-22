@@ -52,12 +52,21 @@ enum EchoMeter {
         let asset = AVURLAsset(url: url)
         guard let tracks = try? await asset.loadTracks(withMediaType: .audio), !tracks.isEmpty,
               let reader = try? AVAssetReader(asset: asset) else { return nil }
-        let settings: [String: Any] = [
+        var settings: [String: Any] = [
             AVFormatIDKey: kAudioFormatLinearPCM, AVNumberOfChannelsKey: 1,
             AVLinearPCMBitDepthKey: 16, AVLinearPCMIsFloatKey: false,
             AVLinearPCMIsBigEndianKey: false, AVLinearPCMIsNonInterleaved: false,
         ]
-        let output = AVAssetReaderAudioMixOutput(audioTracks: tracks, audioSettings: settings)
+        // One track with more than two channels: the system's mix would drop all but the first (see `LevelMeter.levels`),
+        // so the channels are read as they are and added up here.
+        var many = false
+        if tracks.count == 1, let formats = try? await tracks[0].load(.formatDescriptions), formats.count == 1,
+           let description = CMAudioFormatDescriptionGetStreamBasicDescription(formats[0]) {
+            many = description.pointee.mChannelsPerFrame > 2
+        }
+        if many { settings[AVNumberOfChannelsKey] = nil }
+        let output: AVAssetReaderOutput = many ? AVAssetReaderTrackOutput(track: tracks[0], outputSettings: settings)
+                                               : AVAssetReaderAudioMixOutput(audioTracks: tracks, audioSettings: settings)
         guard reader.canAdd(output) else { return nil }
         reader.add(output)
         if start > 0 || duration.isFinite {
@@ -74,18 +83,24 @@ enum EchoMeter {
     private static func drain(_ reader: AVAssetReader, _ output: AVAssetReaderOutput) -> [Double]? {
         guard reader.startReading() else { return nil }
         var band: EchoBand?
+        var channels = 1
         var chunk = [Int16]()
         while let buffer = output.copyNextSampleBuffer() {
             if band == nil, let format = CMSampleBufferGetFormatDescription(buffer), let description = CMAudioFormatDescriptionGetStreamBasicDescription(format),
                description.pointee.mSampleRate > 0 {
                 band = EchoBand(rate: description.pointee.mSampleRate)
+                channels = max(1, Int(description.pointee.mChannelsPerFrame))
             }
             guard let block = CMSampleBufferGetDataBuffer(buffer) else { continue }
             let length = CMBlockBufferGetDataLength(block)
             if chunk.count < length / 2 { chunk = [Int16](repeating: 0, count: length / 2) }
             let copied = chunk.withUnsafeMutableBytes { CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: length, destination: $0.baseAddress!) }
             guard copied == kCMBlockBufferNoErr else { continue }
-            for index in 0..<(length / 2) { band?.add(Double(chunk[index]) / 32768) }
+            for start in stride(from: 0, through: length / 2 - channels, by: channels) {
+                var sum = 0.0
+                for index in start..<(start + channels) { sum += Double(chunk[index]) }
+                band?.add(sum / 32768)
+            }
         }
         return reader.status == .completed ? band?.levels : nil
     }

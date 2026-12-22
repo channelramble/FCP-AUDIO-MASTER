@@ -241,7 +241,7 @@ enum LevelMeter {
     ///
     /// The audio is read at the file's own sample rate. Asking the system to change the rate gives slightly
     /// different samples on every read, and a different peak with them.
-    /// A stereo file keeps its two channels apart. Anything else is mixed to one channel.
+    /// One track keeps its channels apart, however many it has. Several tracks are mixed to one channel.
     /// A file with a single channel is reported the way Final Cut plays it (`ClipLevels.playedFromOneChannel`).
     static func levels(of url: URL, from start: Double, duration: Double) async -> ClipLevels? {
         let asset = AVURLAsset(url: url)
@@ -250,20 +250,26 @@ enum LevelMeter {
         // Mixing two channels into one adds them. Two matching channels then read 3 dB high and clip, one-sided sound
         // reads 3 dB low, and channels that are out of phase read as silence. So a stereo file is measured per channel.
         // One channel in one track: Final Cut plays it on both sides at half strength.
-        var stereo = false, single = false
+        var stereo = false, single = false, many = false
         if tracks.count == 1, let formats = try? await tracks[0].load(.formatDescriptions), formats.count == 1,
            let description = CMAudioFormatDescriptionGetStreamBasicDescription(formats[0]) {
             stereo = description.pointee.mChannelsPerFrame == 2
             single = description.pointee.mChannelsPerFrame == 1
+            many = description.pointee.mChannelsPerFrame > 2
         }
         let count = stereo ? 2 : 1
-        let settings: [String: Any] = [
+        var settings: [String: Any] = [
             AVFormatIDKey: kAudioFormatLinearPCM, AVNumberOfChannelsKey: count,
             AVLinearPCMBitDepthKey: 16, AVLinearPCMIsFloatKey: false,
             AVLinearPCMIsBigEndianKey: false, AVLinearPCMIsNonInterleaved: false,
         ]
+        // More than two channels in one track, as a field recorder writes them: each is measured on its own, like the two
+        // of a stereo file. Asked to mix them into one, the system keeps the first channel and drops the rest, unless the
+        // file names a loudspeaker for each. Until 3.4.2 it was asked to, so a voice on any other channel read as silence
+        // and its clip was left alone. Without a number of channels in the settings they all come as they are.
+        if many { settings[AVNumberOfChannelsKey] = nil }
         let output: AVAssetReaderOutput
-        if stereo {
+        if stereo || many {
             output = AVAssetReaderTrackOutput(track: tracks[0], outputSettings: settings)
         } else {
             let mixed = AVAssetReaderAudioMixOutput(audioTracks: tracks, audioSettings: settings)
@@ -289,23 +295,24 @@ enum LevelMeter {
         // Reading waits on the system's decoder. Swift runs tasks on one thread per processor core, and when every
         // one of those threads waits here the decoder never answers: the whole run stops. So wait on another thread.
         nonisolated(unsafe) let source = reader, samples = output
-        let one = single
+        let one = single, channels = many ? nil : count
         return await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
-                let levels = drain(source, samples, channels: count)
+                let levels = drain(source, samples, channels: channels)
                 continuation.resume(returning: one ? levels?.playedFromOneChannel : levels)
             }
         }
     }
 
-    private static func drain(_ reader: AVAssetReader, _ output: AVAssetReaderOutput, channels count: Int) -> ClipLevels? {
+    /// `channels` is how many channels the samples come in. Nil goes by what the samples say themselves.
+    private static func drain(_ reader: AVAssetReader, _ output: AVAssetReaderOutput, channels count: Int?) -> ClipLevels? {
         guard reader.startReading() else { return nil }
         var meter: LevelAccumulator?
         var chunk = [Int16]()
         while let buffer = output.copyNextSampleBuffer() {
             if meter == nil, let format = CMSampleBufferGetFormatDescription(buffer), let description = CMAudioFormatDescriptionGetStreamBasicDescription(format),
                description.pointee.mSampleRate > 0 {
-                meter = LevelAccumulator(rate: description.pointee.mSampleRate, channels: count)
+                meter = LevelAccumulator(rate: description.pointee.mSampleRate, channels: count ?? Int(description.pointee.mChannelsPerFrame))
             }
             guard let block = CMSampleBufferGetDataBuffer(buffer) else { continue }
             let length = CMBlockBufferGetDataLength(block)

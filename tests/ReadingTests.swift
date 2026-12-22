@@ -1,0 +1,107 @@
+import AVFoundation
+
+/// Checks for reading a timeline and measuring sound files, with files made here. They need no Final Cut Pro, show no
+/// window and play nothing. The command that builds and runs them is in AGENTS.md, under "Checks".
+@main struct ReadingTests {
+    static var failures = 0
+    static let folder = FileManager.default.temporaryDirectory.appendingPathComponent("fcp-audio-master-reading-tests-\(UUID().uuidString)")
+
+    static func expect(_ condition: @autoclosure () -> Bool, _ message: String, line: Int = #line) {
+        if !condition() { failures += 1; print("FAILED line \(line): \(message)") }
+    }
+
+    static func main() async throws {
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try await channels()
+        try? FileManager.default.removeItem(at: folder)
+        print(failures == 0 ? "All reading checks passed." : "\(failures) reading checks failed.")
+        exit(failures == 0 ? 0 : 1)
+    }
+
+    // MARK: Sound files
+
+    static let rate = 48_000
+    /// Something like talking: phrases of 0.7 s with pauses of room noise between them.
+    static func talk(_ level: Double = 0.1, seconds: Int = 8, pitch: Double = 440) -> [Double] {
+        (0..<(rate * seconds)).map { frame in
+            let time = Double(frame) / Double(rate)
+            return time.truncatingRemainder(dividingBy: 1) < 0.7 ? level * sin(2 * .pi * pitch * time) : level * 0.003 * sin(2 * .pi * 500 * time)
+        }
+    }
+    static func little<T: FixedWidthInteger>(_ value: T) -> Data { withUnsafeBytes(of: value.littleEndian) { Data($0) } }
+
+    /// A 16-bit WAV file, one array of samples per channel. `speakers` is the mask that names a loudspeaker for each
+    /// channel. Without one the header is the plain kind, which most field recorders write.
+    static func wav(_ name: String, _ sound: [[Double]], speakers: UInt32? = nil) throws -> URL {
+        var samples = [Int16]()
+        for frame in 0..<sound[0].count { for channel in sound { samples.append(Int16(max(-1, min(1, channel[frame])) * 32767)) } }
+        let body = samples.withUnsafeBytes { Data($0) }, count = sound.count
+        var format = little(UInt16(speakers == nil ? 1 : 0xFFFE)) + little(UInt16(count)) + little(UInt32(rate)) + little(UInt32(rate * count * 2)) + little(UInt16(count * 2)) + little(UInt16(16))
+        if let speakers {
+            format += little(UInt16(22)) + little(UInt16(16)) + little(speakers)
+            format += Data([1, 0, 0, 0, 0, 0, 0x10, 0, 0x80, 0, 0, 0xAA, 0, 0x38, 0x9B, 0x71])
+        }
+        let url = folder.appendingPathComponent(name)
+        try (Data("RIFF".utf8) + little(UInt32(20 + format.count + body.count)) + Data("WAVEfmt ".utf8) + little(UInt32(format.count)) + format + Data("data".utf8) + little(UInt32(body.count)) + body).write(to: url)
+        return url
+    }
+
+    /// A movie file with the first track of each sound file as a track of its own, its samples unchanged.
+    static func movie(_ name: String, _ files: [URL]) async throws -> URL {
+        let movie = AVMutableComposition()
+        for file in files {
+            let asset = AVURLAsset(url: file), source = try await asset.loadTracks(withMediaType: .audio)[0], length = try await asset.load(.duration)
+            try movie.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid)!.insertTimeRange(CMTimeRange(start: .zero, duration: length), of: source, at: .zero)
+        }
+        let url = folder.appendingPathComponent(name)
+        try await AVAssetExportSession(asset: movie, presetName: AVAssetExportPresetPassthrough)!.export(to: url, as: .mov)
+        return url
+    }
+
+    static func near(_ a: Double?, _ b: Double?, _ within: Double = 0.15) -> Bool { a != nil && b != nil && abs(a! - b!) <= within }
+    static func text(_ value: Double?) -> String { value.map { String(format: "%.1f", $0) } ?? "nothing" }
+    static func peak(_ samples: Data) -> Double {
+        let highest = samples.withUnsafeBytes { $0.bindMemory(to: Int16.self).map { abs(Int($0)) }.max() ?? 0 }
+        return LevelMeter.decibels(Double(highest) / 32768)
+    }
+
+    // MARK: One track with more than two channels
+
+    /// A recorder with a microphone on each channel of one track. Until 3.4.2 the system was asked to mix such a file into
+    /// one channel. It keeps the first channel only, unless the file names a loudspeaker for each, and then it drops the
+    /// one for the lowest bass. A voice on any other channel was silence to the balance, the echo command and the captions.
+    static func channels() async throws {
+        let voice = talk(), quiet = [Double](repeating: 0, count: voice.count)
+        // What the voice reads with both sides of a two-channel file to compare with: the meter's figure for one side.
+        let oneSide = await LevelMeter.levels(of: try wav("one side.wav", [voice, quiet]), from: 1, duration: 6)
+        let alone = try wav("alone.wav", [voice])
+        let aloneSamples = try await Transcriber.extract(alone, from: 1, to: 7)
+        let aloneBands = await EchoMeter.levels(of: alone, from: 1, duration: 6) ?? []
+        for (kind, speakers) in [("no layout", nil), ("a layout of 0", 0), ("front, centre and bass", 0xF), ("four corners", 0x33)] as [(String, UInt32?)] {
+            for place in 0..<4 {
+                let file = try wav("four \(kind) \(place).wav", (0..<4).map { $0 == place ? voice : quiet }, speakers: speakers)
+                for url in [file, try await movie("four \(kind) \(place).mov", [file])] {
+                    let what = "\(url.pathExtension), \(kind), voice on channel \(place + 1) of 4"
+                    let levels = await LevelMeter.levels(of: url, from: 1, duration: 6)
+                    expect(near(levels?.loud, oneSide?.loud) && near(levels?.peak, oneSide?.peak) && near(levels?.floor, oneSide?.floor), "\(what): the meter reads \(text(levels?.loud)), not \(text(oneSide?.loud))")
+                    let bands = await EchoMeter.levels(of: url, from: 1, duration: 6) ?? []
+                    expect(bands.count == aloneBands.count && near(bands.max(), aloneBands.max(), 0.3), "\(what): the echo meter reads \(text(bands.max())), not \(text(aloneBands.max()))")
+                    let samples = (try? await Transcriber.extract(url, from: 1, to: 7)) ?? Data()
+                    expect(abs(samples.count - aloneSamples.count) <= 64 && near(peak(samples), peak(aloneSamples), 0.3), "\(what): the captions hear \(text(peak(samples))), not \(text(peak(aloneSamples)))")
+                }
+            }
+        }
+        // Two people on two of the channels are both heard, and channels that are out of phase do not cancel.
+        let guest = talk(0.05, pitch: 700)
+        let two = try wav("two people.wav", [voice, guest, quiet, quiet]), pair = try wav("the same two.wav", [voice, guest])
+        let both = await LevelMeter.levels(of: two, from: 1, duration: 6), same = await LevelMeter.levels(of: pair, from: 1, duration: 6)
+        expect(near(both?.loud, same?.loud) && near(both?.peak, same?.peak), "both people in a four-channel file are measured: \(text(both?.loud)), not \(text(same?.loud))")
+        let turned = try wav("turned over.wav", [quiet, voice, voice.map { -$0 }, quiet])
+        let straight = try await Transcriber.extract(turned, from: 1, to: 7)
+        expect(near(peak(straight), peak(aloneSamples), 0.3), "the captions hear a voice whose second channel is turned over: \(text(peak(straight)))")
+        // Files with one and two channels are read as they always were: the one-channel rule, and a side for each channel.
+        let mono = await LevelMeter.levels(of: alone, from: 1, duration: 6)
+        expect(mono?.oneChannel == true && near(mono?.loud, (oneSide?.loud ?? 0) - 3.01) && near(mono?.peak, (oneSide?.peak ?? 0) - 6.02), "one channel counts as Final Cut plays it: \(text(mono?.loud)), \(text(mono?.peak))")
+        expect(oneSide?.side == .left && oneSide?.oneChannel == false, "a two-channel file with one silent side says so")
+    }
+}
