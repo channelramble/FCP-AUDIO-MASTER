@@ -322,24 +322,9 @@ private struct Reader {
 
     /// A clip wraps exactly one media item. A storyline holds several items, or items that are clips themselves.
     private func isStoryline(_ index: Int) -> Bool {
-        if isSoundClip(index) { return false }
+        if archive.isSoundClip(index) { return false }
         let contained = archive.members(archive.reference(index, "containedItems"))
         return contained.count > 1 || contained.contains { archive.className($0) != "FFAnchoredMediaComponent" }
-    }
-
-    /// A clip of sound with no picture of its own: a recorded voice-over, or audio detached from its video. Final Cut
-    /// keeps it as a clip that holds one gap, with the sound hung on the gap. The clip carries the name the timeline
-    /// shows ("vo1"), the volume and the enhancements; the piece on the gap ("vo1 - a1") carries none of them.
-    ///
-    /// Until 3.2 such a clip was taken for a storyline of one gap, and the piece on the gap for the clip: so its
-    /// Loudness read as off whatever it was set to. Found on 2026-12-20, when the user's voice-overs, set to
-    /// Loudness 31 like the clips around them, were reported as playing 12 dB under the rest.
-    private func isSoundClip(_ index: Int) -> Bool {
-        let contained = archive.members(archive.reference(index, "containedItems"))
-        guard contained.count == 1, archive.classes(contained[0]).contains("FFAnchoredGapGeneratorComponent") else { return false }
-        let hung = archive.members(archive.reference(contained[0], "anchoredItems"))
-        guard !hung.isEmpty, hung.allSatisfy({ archive.className($0) == "FFAnchoredMediaComponent" && archive.fields($0)["hasVideo"]?.bool != true }) else { return false }
-        return archive.fields(index)["audioComponentsLayoutMap"] != nil || hung.count == 1
     }
 
     private mutating func title(_ index: Int, at time: Double, duration: Double) {
@@ -380,7 +365,7 @@ private struct Reader {
         } else {
             let start = RationalTime(archive.string(index, "unclippedStart") ?? "")?.seconds
             // The media item itself, or for a clip of sound alone the gap its sound hangs on (`isSoundClip`).
-            let sound = isSoundClip(index)
+            let sound = archive.isSoundClip(index)
             for item in archive.members(archive.reference(index, "containedItems"))
             where archive.className(item) == "FFAnchoredMediaComponent" || (sound && archive.classes(item).contains("FFAnchoredGapGeneratorComponent")) {
                 var itemTime = own.start

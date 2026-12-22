@@ -59,8 +59,8 @@ struct EchoReduction {
         balance.onlyProject = onlyProject
         balance.language = language
         let fcp = try balance.openProject()
-        let saved = ClipboardSnapshot()
-        defer { saved.restore() }
+        let loan = ClipboardLoan.shared.begin()
+        defer { ClipboardLoan.shared.end(loan) }
         let editor = fcp.process.processIdentifier
         let selection = fcp.selected
 

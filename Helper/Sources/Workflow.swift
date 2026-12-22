@@ -31,8 +31,8 @@ struct CaptionWorkflow {
 
         // Borrow the clipboard to ask Final Cut what the selected clip is made of.
         let pasteboard = NSPasteboard.general
-        let saved = ClipboardSnapshot(pasteboard)
-        defer { saved.restore(to: pasteboard) }
+        let loan = ClipboardLoan.shared.begin()
+        defer { ClipboardLoan.shared.end(loan) }
         let type = NSPasteboard.PasteboardType(finalCutClipboardType)
         _ = fcp.area.set("AXFocused", kCFBooleanTrue)
         let change = pasteboard.changeCount

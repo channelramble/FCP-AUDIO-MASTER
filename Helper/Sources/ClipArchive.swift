@@ -27,6 +27,24 @@ struct TimelineFormat: Equatable {
     }
 }
 
+extension KeyedArchive {
+    /// A clip of sound with no picture of its own: a recorded voice-over, or audio detached from its video. Final Cut
+    /// keeps it as a clip that holds one gap, with the sound hung on the gap. The clip carries the name the timeline
+    /// shows ("vo1"), the volume and the enhancements; the piece on the gap ("vo1 - a1") carries none of them.
+    ///
+    /// Until 3.2 the balance took such a clip for a storyline of one gap, and the piece on the gap for the clip: so its
+    /// Loudness read as off whatever it was set to. Found on 2026-12-20, when the user's voice-overs, set to
+    /// Loudness 31 like the clips around them, were reported as playing 12 dB under the rest. Until 3.4.2 the caption
+    /// command looked for the sound beside the gap only, and refused every such clip: "has no media file to transcribe".
+    func isSoundClip(_ index: Int) -> Bool {
+        let contained = members(reference(index, "containedItems"))
+        guard contained.count == 1, classes(contained[0]).contains("FFAnchoredGapGeneratorComponent") else { return false }
+        let hung = members(reference(contained[0], "anchoredItems"))
+        guard !hung.isEmpty, hung.allSatisfy({ className($0) == "FFAnchoredMediaComponent" && fields($0)["hasVideo"]?.bool != true }) else { return false }
+        return fields(index)["audioComponentsLayoutMap"] != nil || hung.count == 1
+    }
+}
+
 /// The selected timeline clip, read from what Final Cut puts on the clipboard for it.
 struct SourceClip {
     var name: String
@@ -117,7 +135,9 @@ struct SourceClip {
             let start = RationalTime(archive.string(clip, "unclippedStart") ?? "")?.seconds
             let contained = archive.members(archive.reference(clip, "containedItems"))
             var fallback: (index: Int, time: Double)?
-            for item in contained where archive.className(item) == "FFAnchoredMediaComponent" {
+            // The media item itself, or for a clip of sound alone the gap its sound hangs on (`isSoundClip`).
+            let sound = archive.isSoundClip(clip)
+            for item in contained where sound || archive.className(item) == "FFAnchoredMediaComponent" {
                 // The primary item starts where the clip's own time starts.
                 var itemTime = clipTime
                 if let start, let own = parseTimeRange(archive.string(item, "clippedRange")) {

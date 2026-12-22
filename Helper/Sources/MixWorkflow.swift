@@ -156,8 +156,8 @@ struct AudioBalance {
 
     func run() async throws -> String {
         let fcp = try openProject()
-        let saved = ClipboardSnapshot()
-        defer { saved.restore() }
+        let loan = ClipboardLoan.shared.begin()
+        defer { ClipboardLoan.shared.end(loan) }
         let editor = fcp.process.processIdentifier
         let selection = fcp.selected
 
@@ -599,8 +599,8 @@ struct AudioBalance {
             throw CaptionError(others.isEmpty ? "There is no audio balance to undo."
                                               : "“\(fcp.projectName)” has no audio balance to undo. Open the balanced project first: \(others.joined(separator: ", ")).")
         }
-        let saved = ClipboardSnapshot()
-        defer { saved.restore() }
+        let loan = ClipboardLoan.shared.begin()
+        defer { ClipboardLoan.shared.end(loan) }
         let selection = fcp.selected
         status("Undoing audio balance: reading “\(fcp.projectName)”…")
         var timeline = try MixTimeline(clipboard: try await MixDriver.copyTimeline(fcp))

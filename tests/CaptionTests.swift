@@ -1,7 +1,7 @@
 import Foundation
 
 /// Checks for the parts of the helper that do not need Final Cut Pro.
-/// Run: swiftc -parse-as-library Helper/Sources/{BinaryPlist,KeyedArchive,ClipArchive,MediaLocator,TitleArchive,Captions}.swift tests/CaptionTests.swift -o /tmp/caption-tests && /tmp/caption-tests Helper/Resources/ConnectedTitle.plist
+/// Run: swiftc -parse-as-library Helper/Sources/{BinaryPlist,KeyedArchive,ClipArchive,MediaLocator,TitleArchive,Captions}.swift tests/{ClipFixture,CaptionTests}.swift -o /tmp/caption-tests && /tmp/caption-tests Helper/Resources/ConnectedTitle.plist
 @main struct CaptionTests {
     static var failures = 0
 
@@ -144,6 +144,28 @@ import Foundation
         expect(CaptionBuilder.written("dog?") == "dawg?" && CaptionBuilder.written("Dog") == "Dawg" && CaptionBuilder.written("little") == "lil'" && CaptionBuilder.written("dogs") == "dogs", "the editor's spellings are used, whole words only")
         expect(CaptionBuilder.text([word("That's", 0, 1), word("the", 1, 2), word("1st", 2, 3), word("thing,", 3, 4), word("dog.", 4, 5)]) == "That's the first thing, dawg.", "a caption is written with them")
         CaptionBuilder.spellings = [:]
+
+        // What Final Cut copies for a selected clip, read back: which file, where in it, how long.
+        func read(_ copy: Data) -> String {
+            do { let clip = try SourceClip(clipboard: copy); return String(format: "%@ %@ %.2f %d", clip.name, clip.relativePath ?? "-", clip.mediaStart, clip.frames) } catch { return error.localizedDescription }
+        }
+        var ordinary = ClipFixture()
+        let movie = ordinary.media("Original Media/talk.mov", origin: 100)
+        let talk = ordinary.clip("Talk", media: movie, from: 12, seconds: 4, origin: 100)
+        let ordinaryCopy = ordinary.timeline([talk], seconds: 4)
+        expect(read(ordinaryCopy) == "Talk Original Media/talk.mov 12.00 100", "an ordinary clip: \(read(ordinaryCopy))")
+        // A recorded voice-over, or sound detached from its video, holds a gap with the sound hung on it. Until 3.4.2 every
+        // such clip was refused: "has no media file to transcribe".
+        var spoken = ClipFixture()
+        let recording = spoken.media("Original Media/vo.caf")
+        let vo = spoken.voiceOver("vo1", media: recording, from: 6, seconds: 3)
+        let voCopy = spoken.bare(vo)
+        expect(read(voCopy) == "vo1 Original Media/vo.caf 6.00 75", "a voice-over is read as the clip it is: \(read(voCopy))")
+        var silent = ClipFixture()
+        let mute = silent.media("Original Media/mute.mov", hasAudio: false)
+        let still = silent.clip("Mute", media: mute, from: 0, seconds: 2)
+        let silentCopy = silent.timeline([still], seconds: 2)
+        expect(read(silentCopy) == "“Mute” has no audio to transcribe.", "a clip without sound says so: \(read(silentCopy))")
 
         print(failures == 0 ? "All caption checks passed." : "\(failures) caption checks failed.")
         exit(failures == 0 ? 0 : 1)

@@ -1,7 +1,7 @@
 import AppKit
 
 /// Checks for the audio balancer's parts that do not need Final Cut Pro.
-/// Run: swiftc -parse-as-library Helper/Sources/{Accessibility,BinaryPlist,KeyedArchive,ClipArchive,MediaLocator,TitleArchive,Captions,FinalCut,MixTimeline,MixLevels,MixPlan,MixDriver,MixReport,MixUndo,MixCurve,MixRides,Speech,Clipboard}.swift tests/MixTests.swift -o /tmp/mix-tests && /tmp/mix-tests
+/// The command that builds and runs them is in AGENTS.md, under "Checks".
 @main struct MixTests {
     static var failures = 0
 
@@ -703,6 +703,49 @@ import AppKit
         expect(MixDriver.frame(of: "00:27:13:36", rate: 60) == 98016, "60 fps timecode")
         expect(MixDriver.frame(of: "00:01:00;02", rate: 30) == 1800, "drop-frame minute")
         expect(MixDriver.frame(of: "00:10:00;00", rate: 30) == 17982, "drop-frame ten minutes")
+
+        // The clipboard goes back to what it was, and only once: a command that was overtaken by a newer one leaves it alone.
+        MainActor.assumeIsolated {
+            let board = NSPasteboard.withUniqueName(), clipType = NSPasteboard.PasteboardType(finalCutClipboardType)
+            func put(_ text: String) { board.clearContents(); board.setString(text, forType: .string) }
+            func putClip(_ name: String) { board.clearContents(); board.setData(Data(name.utf8), forType: clipType) }
+            let desk = ClipboardLoan(board)
+            put("the editor's")
+            let only = desk.begin(); putClip("a clip"); desk.end(only)
+            expect(board.string(forType: .string) == "the editor's" && board.data(forType: clipType) == nil, "the clipboard is put back after a command")
+            let first = desk.begin(); putClip("first clip")
+            let second = desk.begin(); putClip("second clip")
+            desk.end(first)
+            expect(board.data(forType: clipType) == Data("second clip".utf8), "a command that was overtaken does not touch the newer one's clipboard")
+            desk.end(second)
+            expect(board.string(forType: .string) == "the editor's", "and the newer one puts back what was there before the first")
+            putClip("copied in Final Cut")
+            let third = desk.begin(); putClip("a timeline"); desk.end(third); desk.end(third); desk.end(first)
+            expect(board.data(forType: clipType) == Data("copied in Final Cut".utf8), "a clip the editor had copied comes back too")
+            let long = desk.begin(); putClip("a timeline"); put("copied meanwhile"); desk.end(long)
+            expect(board.string(forType: .string) == "copied meanwhile", "what the editor copies in another app during a long run stays")
+            let empty = desk.begin(); board.clearContents(); desk.end(empty)
+            expect(board.string(forType: .string) == "copied meanwhile", "an emptied clipboard is filled again")
+            board.releaseGlobally()
+        }
+
+        // A timeline copy, read back. A voice-over hung under a clip is the clip the timeline shows: its own name, its
+        // length and place, and the Loudness set on it. Until 3.2 the piece of recording inside it was read in its place.
+        var copy = ClipFixture()
+        let camera = copy.media("Original Media/talk.mov", origin: 100), recording = copy.media("Original Media/vo.caf")
+        let level = copy.loudness(amount: 31)
+        let voice = copy.voiceOver("vo1", media: recording, from: 6, seconds: 3, at: (own: 6, parent: 13), extra: ["audioEffects": level])
+        let first = copy.clip("Talk", media: camera, from: 12, seconds: 4, origin: 100, hung: [voice]), second = copy.clip("More talk", media: camera, from: 30, seconds: 2, origin: 100)
+        do {
+            let timeline = try MixTimeline(clipboard: copy.timeline([first, second], seconds: 6))
+            expect(timeline.clips.map(\.name) == ["Talk", "vo1", "More talk"] && timeline.totalFrames == 150, "three clips, in order: \(timeline.clips.map(\.name)), \(timeline.totalFrames) frames")
+            if let vo = timeline.clips.first(where: { $0.name == "vo1" }) {
+                expect(vo.row == .connected && vo.start == 25 && vo.frames == 75, "the voice-over stands one second into the clip above it, three seconds long: \(vo.start), \(vo.frames)")
+                expect(vo.audioOnly && vo.hasAudio && vo.sourceStart == 6 && vo.media?.relativePath == "Original Media/vo.caf", "it plays its recording from the sixth second: \(vo.sourceStart)")
+                expect(vo.loudness && vo.loudnessAmount == 31 && vo.loudnessUniformity == 100, "its Loudness is the clip's own: \(vo.loudness) \(vo.loudnessAmount ?? -1) \(vo.loudnessUniformity ?? -1)")
+            }
+            expect(timeline.clips.first?.sourceStart == 12 && timeline.clips.last?.start == 100, "and the clips of the main storyline are where they were")
+        } catch { expect(false, "the timeline copy is read: \(error.localizedDescription)") }
 
         print(failures == 0 ? "All audio balance checks passed." : "\(failures) audio balance checks failed.")
         exit(failures == 0 ? 0 : 1)
