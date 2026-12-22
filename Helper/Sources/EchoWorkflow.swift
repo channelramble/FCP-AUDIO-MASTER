@@ -248,8 +248,11 @@ struct EchoReduction {
         }
         let changes = lines.filter(\.change)
 
+        // The report names files that were missing or could not be read, and clips inside a clip, in lines of their own. A clip
+        // whose speed change hides what it plays is among the clips left alone.
+        let hidden = wanted == 0 ? [] : unread.filter { $0.note == "speed change" }.map { Line(clip: $0.clip, note: MixPlanner.unfollowed) }
         func report(_ notes: [String], failed: Set<String>, origin: Int, dropFrame: Bool) -> String {
-            EchoReport.text(project: fcp.projectName, finding: finding, amount: wanted, lines: lines, failed: failed, notes: notes, offline: measured.offline, unreadable: measured.unreadable,
+            EchoReport.text(project: fcp.projectName, finding: finding, amount: wanted, lines: lines + hidden, failed: failed, notes: notes, offline: measured.offline, unreadable: measured.unreadable,
                             nested: timeline.clips.filter(\.nested), rate: timeline.rate, origin: origin, dropFrame: dropFrame)
         }
         if let rehearsal {
@@ -271,7 +274,13 @@ struct EchoReduction {
         driver.totalFrames = max(timeline.totalFrames, 1)
         var undo = MixUndoRecord(project: fcp.projectName, date: Date(), entries: earlier?.entries ?? [])
         undo.seen = earlier?.seen
+        // Another reading was taken since the clips were traced. This goes before the entries for this run are made: they
+        // already name the Amount that is to come, and a clip that has just that from the editor would pass for a piece.
+        undo.adopt(timeline.clips, frameSeconds: frameSeconds)
         var left = changes.map(\.clip)
+        let planned = Set(left.map(\.id)), listed = Set(timeline.clips.map(\.id))
+        /// What the driver was sent to do since the last reading, and the clips that got what was meant for others (`MixErrand`).
+        var sent = [MixErrand](), strays = Set<String>()
         do {
             // Listening took a while. Make sure the editor is still on this project before anything is changed.
             try driver.checkProject()
@@ -313,11 +322,15 @@ struct EchoReduction {
                     began()
                 }
                 let current = Dictionary(timeline.clips.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+                sent = left.map { MixErrand(id: $0.id, name: $0.name, isolation: wanted > 0 ? Double(wanted) : -1) }
                 _ = try await driver.setIsolation(left.sorted { $0.start < $1.start }.map { clip in
                     MixDriver.IsolationTarget(clip: balance.target(clip, 0), on: wanted > 0, amount: wanted > 0 ? Double(wanted) : nil, shows: current[clip.id]?.isolationAmount)
                 })
                 status("Reducing echo: checking…")
-                timeline = try await AudioBalance.reading(fcp, had: Set(timeline.clips.map(\.id))).timeline
+                let last = timeline.clips
+                timeline = try await AudioBalance.reading(fcp, had: Set(last.map(\.id))).timeline
+                strays.formUnion(undo.adopt(timeline.clips, frameSeconds: frameSeconds, sent: sent.filter { driver.lately.contains($0.id) }, since: last))
+                (sent, driver.lately) = ([], [])
                 let now = Dictionary(timeline.clips.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
                 // The editor may work on while the run is under way. Each clip is looked for where it stands now, and one
                 // that was deleted is no longer part of the plan, nor something that failed.
@@ -355,11 +368,15 @@ struct EchoReduction {
             // Every clip of the plan went on record before the first one was touched. The ones the run never got to are as
             // they were, and so is their entry: Voice Isolation the editor sets on them from here on is theirs.
             let was = Dictionary((earlier?.entries ?? []).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-            undo.entries = undo.entries.compactMap { driver.begun.contains($0.id) ? $0 : was[$0.id] }
+            undo.entries = undo.entries.compactMap { !planned.contains($0.id) || driver.begun.contains($0.id) || strays.contains($0.id) ? $0 : was[$0.id] }
+            undo.leave(sent.filter { driver.lately.contains($0.id) }, inHand: driver.inHand, clips: timeline.clips, frameSeconds: frameSeconds)
             undo.store()
             await driver.restoreView(selecting: selection)
             throw error
         }
+        // Clips the editor put in meanwhile, and pieces that were cut before their clip had its turn.
+        let added = wanted == 0 ? [] : timeline.clips.filter { !listed.contains($0.id) && $0.hasAudio && !$0.muted && !$0.audioOnly && $0.role != "music" && !$0.voiceIsolation }
+        if !added.isEmpty { notes.append("\(MixReport.count(added.count, "clip")) came in while the command was at work and \(added.count == 1 ? "was" : "were") not looked at: " + added.prefix(6).map(\.name).joined(separator: ", ") + ". Choose the command again.") }
         let failed = Set(left.map(\.id))
         let text = report(notes, failed: failed, origin: driver.origin ?? 0, dropFrame: driver.dropFrame)
         let file = MixReport.save(text, project: fcp.projectName, kind: "echo")
@@ -367,18 +384,18 @@ struct EchoReduction {
         await driver.restoreView(selecting: selection)
         // What somebody could still do something about. The report also names the clips that were left alone on purpose.
         let silent = lines.filter { $0.note.contains("could not be listened to") }.map { _ in "could not be listened to" }
-        return Self.closing(done: lines.filter(\.change).count - left.count, missed: left.count, alone: unread.map(\.note) + silent, amount: wanted, reported: file != nil)
+        return Self.closing(done: lines.filter(\.change).count - left.count, missed: left.count, alone: unread.map(\.note) + silent, added: added.count, amount: wanted, reported: file != nil)
     }
 
     /// What the screen says at the end of a run that changed something or tried to: how many clips were set, how many could
-    /// not be, and how many nothing could be heard of, with the reasons.
-    nonisolated static func closing(done: Int, missed: Int, alone: [String] = [], amount: Int, reported: Bool) -> String {
+    /// not be, how many nothing could be heard of, with the reasons, and how many came in meanwhile.
+    nonisolated static func closing(done: Int, missed: Int, alone: [String] = [], added: Int = 0, amount: Int, reported: Bool) -> String {
         let see = reported ? ", see the report." : ". " + MixReport.unsaved
         // Taking Voice Isolation off is about the clips that have it, and about no others.
         let silent = alone.isEmpty || amount == 0 ? [] : ["\(alone.count) left alone (\(Set(alone).sorted().joined(separator: ", ")))"]
         if done == 0, missed > 0 { return (["Voice Isolation could not be \(amount == 0 ? "taken off" : "set on") \(MixReport.count(missed, "clip"))"] + silent).joined(separator: ", ") + see }
         let first = amount == 0 ? "Took Voice Isolation off \(MixReport.count(done, "clip"))." : "Reduced echo on \(MixReport.count(done, "clip")) with Voice Isolation \(amount)."
-        let rest = (missed == 0 ? [] : ["\(missed) could not be reached"]) + silent
+        let rest = (missed == 0 ? [] : ["\(missed) could not be reached"]) + silent + (added == 0 ? [] : ["\(added) came in meanwhile (choose the command again)"])
         if !rest.isEmpty { return first + " " + rest.joined(separator: ", ") + see }
         return first + (amount == 0 ? "" : reported ? " Report is in Movies › Audio Balance Reports" : " " + MixReport.unsaved)
     }

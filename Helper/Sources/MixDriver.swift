@@ -404,13 +404,17 @@ final class MixDriver {
 
     // MARK: What was changed
 
-    /// The clips this run changed, or was about to. After a stopped run only these can differ from how they were.
+    /// The clips this run changed, or was about to. After a stopped run only these can differ from how they were, and any that
+    /// got what was meant for one of these (`MixErrand`).
     private(set) var begun = Set<String>()
+    /// Those of them since the last reading. The run empties it with every reading.
+    var lately = Set<String>()
     /// The clips it is changing at this very moment. Volume and Loudness go in small steps, so a run that is stopped can
     /// leave these halfway.
     private(set) var inHand = Set<String>()
 
-    private func begin(_ ids: [String]) { begun.formUnion(ids); inHand = Set(ids) }
+    private func begin(_ ids: [String]) { note(ids); inHand = Set(ids) }
+    private func note(_ ids: [String]) { begun.formUnion(ids); lately.formUnion(ids) }
 
     // MARK: Volume
 
@@ -751,14 +755,14 @@ final class MixDriver {
             func ticked() -> Bool { (control(box)?.attribute("AXValue") as? NSNumber)?.intValue == 1 }
             guard !selectionMoved() else { continue }
             if ticked() != target.on {
-                begun.insert(target.clip.id)
+                note([target.clip.id])
                 _ = control(box)?.press()
                 try await pause(600)
             }
             guard ticked() == target.on else { continue }
             var fine = true
             if target.on, let amount = target.amount {
-                begun.insert(target.clip.id)
+                note([target.clip.id])
                 let now = try await turn({ self.control("amount slider", after: box) }, shown: amountShown, to: amount, within: 0.5)
                 fine = now.map { abs($0 - amount) <= 0.6 } == true
             }

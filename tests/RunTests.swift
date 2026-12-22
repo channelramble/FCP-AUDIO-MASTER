@@ -114,6 +114,8 @@ import AppKit
         StandIn.stopLiningUp = nil
         StandIn.afterReading = nil
         StandIn.afterChanges = nil
+        StandIn.betweenChanges = nil
+        StandIn.stopReading = nil
         StandIn.clicked = nil
         StandIn.begin()
     }
@@ -779,6 +781,24 @@ import AppKit
         await undo()
         expect(StandIn["N"]?.volume == 1 && StandIn["E"]?.volume == 9, "a take put in again for one with Voice Isolation: \(StandIn.clips.map(describe))")
 
+        // A take is put in again for a clip that had Voice Isolation, Loudness or a Gain effect, balanced, and then copied.
+        for kind in 0..<3 {
+            fresh([clip("A", "near.wav", 0, 300) { clip in
+                clip.volume = 9
+                if kind == 0 { (clip.voiceIsolation, clip.isolationAmount) = (true, 60) } else if kind == 1 { (clip.loudnessAmount, clip.loudnessUniformity) = (0, 0) } else { clip.gain = 4 }
+            }, clip("B", "far.wav", 0, 300)])
+            await balance()
+            StandIn.delete("A")
+            StandIn.clips.insert(clip("N", "near.wav", 0, 300) { $0.volume = -3 }, at: 0)
+            StandIn.layOut()
+            start = originals(["N2": "N"])
+            start["B"] = nil
+            await balance()
+            copy("N", "N2") { $0.name = "Copy"; $0.row = .connected }
+            await undo()
+            expectBack(start, "a copy of a take that was put in again")
+        }
+
         // A piece cut off a clip that Undo had left halfway and another command had seen since. That clip is silenced then.
         fresh([clip("D", "far.wav", 5, 271) { $0.volume = 12 }, clip("A", "near.wav", 0, 200)])
         start = originals(["D2": "D"])
@@ -896,6 +916,31 @@ import AppKit
         expect(StandIn["A"].map { $0.volume > -12 } == true, "the flat volume is balanced: \(describe(StandIn["A"]))")
         await undo()
         expect(StandIn["A"].map { abs($0.volume + 12) < 0.2 && !$0.loudness } == true, "and comes back: \(describe(StandIn["A"]))")
+
+        // The same on a piece that was moved away: Loudness unticked, or set to something else. The volume and the Gain are
+        // still what the balance made of them. A take that was put in anew and has another volume by hand is not touched.
+        for (how, moved) in [("unticked", true), ("changed", true), ("changed", false)] {
+            fresh([clip("A", "near.wav", 0, 300) { $0.volume = 9; $0.gain = 4 }, clip("B", "far.wav", 0, 300), clip("C", "far.wav", 11, 100)])
+            var start = originals(["A2": "A"])
+            await balance()
+            StandIn.cut("A", at: 180, new: "A2")
+            if !moved {
+                StandIn.delete("A2")
+                StandIn.clips.append(clip("A2", "near.wav", 6, 120) { $0.volume = -3; $0.gain = 0; $0.loudness = true })
+            }
+            let piece = StandIn["A2"]!
+            StandIn.clips.removeAll { $0.id == "A2" }
+            StandIn.clips.append(piece)
+            StandIn.layOut()
+            StandIn.edit("A2") { if how == "unticked" { $0.loudness = false } else { ($0.loudnessAmount, $0.loudnessUniformity) = (50, 60) } }
+            let left = StandIn["A2"]!
+            if !moved { start["A2"] = left }
+            await undo()
+            expect(StandIn["A2"].map { $0.volume == start["A2"]!.volume && $0.gain == start["A2"]!.gain && $0.loudness == left.loudness && $0.loudnessAmount == left.loudnessAmount } == true,
+                   "\(moved ? "a piece moved away" : "a take put in anew"), its Loudness \(how) by hand: \(describe(StandIn["A2"]))")
+            start["A2"] = nil
+            expectBack(start, "the rest of that timeline")
+        }
 
         // Loudness set by hand on a piece stays. Its volume was the balance's, and goes back.
         fresh(talk())
@@ -1153,7 +1198,9 @@ import AppKit
             return (said, files.first.flatMap { try? String(contentsOf: $0, encoding: .utf8) } ?? "no report")
         }
         let voice = clip("V", "near.wav", 0, 300) { $0.name = "vo1"; $0.row = .connected; $0.start = 10; $0.audioOnly = true }
-        let ran = await run(talk() + [clip("P", "shot.wav", 0, 90) { $0.name = "Product" }, voice])
+        let ran = await run(talk() + [clip("P", "shot.wav", 0, 90) { $0.name = "Product" }, voice, clip("S", "near.wav", 3, 90) { $0.name = "Slow"; $0.retimed = true }])
+        expect(ran.said.contains("1 left alone (speed change)") || ran.said.contains(", speed change)"), "a speed change that hides what a clip plays: \(ran.said)")
+        expect(ran.report.contains("1 clip: " + MixPlanner.unfollowed) && ran.report.contains("  Slow\n"), "the echo report names a clip whose speed change hides what it plays: \(ran.report)")
         expect(ran.said.hasPrefix("Reduced echo on 3 clips"), "with two clips that cannot be listened to: \(ran.said)")
         expect(ran.report.contains("1 clip: could not be listened to, left alone (") && ran.report.contains("1 clip: could be someone talking, but could not be listened to, left alone (") && !ran.report.contains("no speech heard"),
                "the echo report says what could not be listened to: \(ran.report)")
@@ -1325,6 +1372,10 @@ import AppKit
         let song = music("M", at: 100, 330)
         fresh(talk() + [song])
         let start = originals()
+        // With nothing for the command to do on the clicked clip there would be no second reading that shows it.
+        StandIn.clicked = (1, "A")
+        let music = await balance(.music)
+        expect(music.hasPrefix("The timeline was edited while ") && StandIn.changes == 0 && record == nil, "a click on a clip of talk at the first reading of a music balance: \(music)")
         await balance()
         let set = originals()
         for id in ["C", "nothing"] {
@@ -1360,6 +1411,165 @@ import AppKit
                 expectBack(start, "a click on \(id) at reading \(reading) of the echo command, Undo")
             }
         }
+    }
+
+    /// Between a reading and the changes that follow it the editor deletes a clip or puts one in. The driver goes by name and
+    /// place, so what was meant for one clip lands on another. Undo brings all of them back, also when the run was stopped.
+    @MainActor static func astray() async {
+        func row() -> [MixClip] { [("A", 0.0), ("B", -6), ("C", -10), ("D", 0), ("E", 3)].enumerated().map { place, one in clip(one.0, "near.wav", Double(place) * 3, 150) { $0.volume = one.1 } } }
+        func away() { StandIn.delete("A") }
+        func new() { StandIn.clips.insert(clip("N", "near.wav", 15, 150), at: 1); StandIn.layOut() }
+        let ways: [(String, () -> Void)] = [("a clip deleted", away), ("a clip put in", new), ("a clip cut", { StandIn.cut("B", at: 70, new: "B2", keepSecond: true) })]
+        for (what, edit) in ways {
+            for (name, from) in [("a balance", 2), ("its Loudness", 3), ("an echo run", 2)] {
+                // Not stopped, stopped while the next reading is taken, and stopped at the third change after the edit.
+                for stopped in 0...2 {
+                    fresh(row())
+                    var start = originals(["B2": "B"])
+                    start["N"] = clip("N", "near.wav", 15, 150)
+                    StandIn.afterReading = (from, edit)
+                    if stopped == 1 { StandIn.stopReading = from + 1 }
+                    if stopped == 2 { StandIn.stop = ((name == "its Loudness" ? 5 : 0) + 2, true) }
+                    let ran = name == "an echo run" ? await echo(45) : await balance(), log = StandIn.log
+                    (StandIn.stop, StandIn.stopReading, StandIn.afterReading) = (nil, nil, nil)
+                    expect(stopped == 0 || ran == "Stopped.", "\(what) during \(name), stopped: \(ran)")
+                    let here = StandIn.clips
+                    await undo()
+                    expectBack(start, "\(what) during \(name)\(["", ", stopped at the next reading", ", stopped on the way"][stopped]) \(log), Undo")
+                    // A clip that has gone stays on record: it can come back.
+                    expect(record?.entries.allSatisfy { $0.id == "A" && StandIn["A"] == nil } ?? true, "\(what) during \(name): nothing else is left on record: \(record?.entries.map(\.id) ?? [])")
+                    // The same with one more run before Undo.
+                    guard stopped < 2 else { continue }
+                    StandIn.clips = here
+                    fresh(row())
+                    StandIn.afterReading = (from, edit)
+                    if stopped == 1 { StandIn.stopReading = from + 1 }
+                    if name == "an echo run" { await echo(45) } else { await balance() }
+                    (StandIn.stopReading, StandIn.afterReading) = (nil, nil)
+                    if name == "an echo run" { await echo(45) } else { await balance() }
+                    await undo()
+                    expectBack(start, "\(what) during \(name)\(stopped == 1 ? ", stopped" : ""), run once more, Undo")
+                }
+            }
+            // During Undo, with clips in the row that no command has ever changed.
+            for stopped in [false, true] {
+                fresh(row().map { var clip = $0; if ["C", "E"].contains(clip.id) { (clip.volume, clip.loudness, clip.loudnessAmount, clip.loudnessUniformity) = (1, true, 36, 100) }; return clip })
+                var start = originals(["B2": "B"])
+                start["N"] = clip("N", "near.wav", 15, 150)
+                await balance()
+                expect(record?.entries.contains { ["C", "E"].contains($0.id) } == false, "two clips are as a balance would set them: \(record?.entries.map(\.id) ?? [])")
+                StandIn.afterReading = (1, edit)
+                if stopped { StandIn.stopReading = 2 }
+                await undo()
+                (StandIn.stopReading, StandIn.afterReading) = (nil, nil)
+                if stopped { await undo() }
+                expectBack(start, "\(what) during Undo\(stopped ? ", stopped, Undo once more" : "")")
+                expect(record?.entries.allSatisfy { $0.id == "A" && StandIn["A"] == nil } ?? true, "\(what) during Undo: nothing else is left on record: \(record?.entries.map(\.id) ?? [])")
+            }
+        }
+        // A clip put in with a volume of its own, just before Loudness or Voice Isolation is set. It keeps the volume.
+        for (name, from) in [("its Loudness", 3), ("an echo run", 2)] {
+            fresh(row())
+            let own = clip("N", "near.wav", 15, 150) { $0.volume = -1.7 }
+            var start = originals()
+            start["N"] = own
+            StandIn.afterReading = (from, { StandIn.clips.insert(own, at: 1); StandIn.layOut() })
+            if name == "an echo run" { await echo(45) } else { await balance() }
+            StandIn.afterReading = nil
+            expect(StandIn["N"].map { $0.loudness || $0.voiceIsolation } == true, "a clip with its own volume put in during \(name) got what was meant for another: \(describe(StandIn["N"]))")
+            await undo()
+            expectBack(start, "a clip with its own volume put in during \(name)")
+        }
+        // Stopped with nothing astray. What the editor sets by hand from then on is theirs, also where it looks like a step.
+        fresh(row())
+        StandIn.stop = (2, false)
+        await balance()
+        StandIn.stop = nil
+        StandIn.edit("D") { $0.volume = 7 }
+        StandIn.edit("E") { ($0.volume, $0.loudness, $0.loudnessAmount, $0.loudnessUniformity) = (4, true, 50, 60) }
+        await undo()
+        expect(StandIn["D"]?.volume == 7 && StandIn["E"]?.volume == 4 && StandIn["E"]?.loudnessAmount == 50 && StandIn["A"]?.volume == 0 && StandIn["B"]?.volume == -6, "set by hand after a stop: \(StandIn.clips.map(describe))")
+    }
+
+    /// Editing after a balance the way it is done all day: pauses cut out, pieces used elsewhere and drawn out.
+    @MainActor static func editingDays() async {
+        // The pieces behind deleted pauses no longer stand where they were cut. Loudness is changed by hand on some of them.
+        fresh([clip("A", "near.wav", 1, 480) { $0.volume = 5 }, clip("B", "far.wav", 0, 300)])
+        var start = originals(["P1": "A", "P2": "A", "P3": "A", "P4": "A", "P5": "A"])
+        await balance()
+        for (number, at) in [420, 330, 250, 160, 90].enumerated() { StandIn.cut("A", at: at, new: "P\(5 - number)") }
+        StandIn.delete("P1")
+        StandIn.delete("P3")
+        StandIn.edit("P2") { ($0.loudnessAmount, $0.loudnessUniformity) = (50, 60) }
+        StandIn.edit("P4") { $0.loudness = false }
+        await undo()
+        expect(StandIn["P2"].map { $0.volume == 5 && $0.loudness && $0.loudnessAmount == 50 } == true && StandIn["P4"].map { $0.volume == 5 && !$0.loudness } == true, "Loudness by hand on pieces behind deleted pauses: \(StandIn.clips.map(describe))")
+        (start["P2"], start["P4"]) = (nil, nil)
+        expectBack(start, "pauses cut out")
+
+        // The last two seconds are moved to the front and drawn out over what follows there in the recording.
+        for longer in [30, 60, 150] {
+            fresh([clip("A", "near.wav", 1, 300) { $0.volume = 5 }, clip("B", "far.wav", 0, 300), clip("C", "near.wav", 16, 200) { $0.volume = -6 }])
+            start = originals(["T": "A"])
+            await balance()
+            StandIn.cut("A", at: 240, new: "T")
+            let teaser = StandIn["T"]!
+            StandIn.clips.removeAll { $0.id == "T" }
+            StandIn.clips.insert(teaser, at: 0)
+            // Something stands between it and the clip it was cut from.
+            StandIn.clips.insert(clip("X", "far.wav", 12, 60), at: 1)
+            StandIn.layOut()
+            StandIn.edit("T") { $0.frames += longer }
+            start["X"] = StandIn["X"]
+            await undo()
+            expectBack(start, "a teaser drawn out by \(longer) frames")
+        }
+
+        // A clip is drawn out over the rest of its recording and cut into pieces, with the pauses between them deleted.
+        fresh([clip("A", "near.wav", 0, 90) { $0.volume = 9 }, clip("B", "far.wav", 0, 300)])
+        start = originals(Dictionary(uniqueKeysWithValues: (1...20).map { ("A\($0)", "A") }))
+        await balance()
+        StandIn.edit("A") { $0.frames = 660 }
+        for number in stride(from: 20, through: 1, by: -1) { StandIn.cut("A", at: number * 30, new: "A\(number)") }
+        for number in stride(from: 3, through: 18, by: 5) { StandIn.delete("A\(number)") }
+        await undo()
+        expectBack(start, "a clip drawn out and cut into pieces")
+
+        // Turned down and cut while a run is at work that cannot reach it: both pieces are the editor's.
+        fresh(talk())
+        StandIn.unreachable = ["C"]
+        StandIn.afterReading = (2, { StandIn.edit("C") { $0.volume = -10 }; StandIn.cut("C", at: 100, new: "C2") })
+        await balance()
+        StandIn.unreachable = []
+        await undo()
+        expect(StandIn["C"]?.volume == -10 && StandIn["C2"]?.volume == -10 && StandIn["A"]?.volume == 0, "turned down and cut during a run that never got to it: \(StandIn.clips.map(describe))")
+
+        // A balanced song is shortened while the echo command listens, and the part that stays is the new clip.
+        fresh(talk() + [music("M", at: 60, 330) { $0.volume = -3 }])
+        start = originals(["M2": "M"])
+        await balance(.music)
+        StandIn.afterReading = (1, { StandIn.cut("M", at: 200, new: "M2", keepSecond: true); StandIn.delete("M") })
+        await echo(45)
+        await undo()
+        expectBack(start, "a song shortened while the echo command listens")
+
+        // Only the clips of the last reading are expected at the next one.
+        fresh(talk())
+        await balance()
+        for number in 1...6 { StandIn.cut("A", at: 40, new: "A\(number)"); StandIn.edit("A") { $0.frames = 300 } }
+        await balance()
+        for number in 1...6 { StandIn.delete("A\(number)") }
+        await balance()
+        expect(record?.known == ["A", "B", "C"], "the clips of the last reading: \(record?.known.sorted() ?? [])")
+
+        // A slipped piece stands between the clip it was cut from and another one that has all it plays, set the same.
+        fresh([clip("B", "far.wav", 0, 90), clip("E", "near.wav", 6, 270) { $0.loudnessAmount = 0; $0.loudnessUniformity = 0 }, clip("F", "near.wav", 4.5, 155) { $0.volume = 5 }])
+        start = originals(["F1": "F"])
+        await balance()
+        StandIn.cut("F", at: 107, new: "F1", keepSecond: true)
+        StandIn.edit("F1") { $0.sourceStart += 4; $0.curveOrigin += 4 }
+        await undo()
+        expectBack(start, "a slipped piece between two clips of the take")
     }
 
     /// The editor works on while a run measures or changes clips.
@@ -1401,6 +1611,21 @@ import AppKit
         expect(StandIn["M"]?.volume == -8 && StandIn["X"]?.volume == 0 && StandIn["X"]?.loudness == false, "what is not in the plan stays as the editor has it: \(describe(StandIn["M"]))")
         await undo()
         expect(StandIn["M"]?.volume == -8, "also after Undo")
+        // Clips that come in during a music balance, talk or a song, and during an echo run.
+        for song in [false, true] {
+            fresh(row())
+            func put() {
+                StandIn.clips.append(song ? music("X", at: 300, 200) { $0.name = "Other"; $0.sourceStart = 1; $0.curveOrigin = 1; $0.volume = 3 } : clip("X", "far.wav", 8, 90) { $0.volume = 3 })
+                StandIn.layOut()
+            }
+            StandIn.afterChanges = (1, put)
+            said = await balance(.music)
+            expect(said.hasPrefix("Balanced 1 music clip. 1 came in meanwhile (choose the command again), see"), "\(song ? "a song" : "talk") put in during a music balance: \(said)")
+            fresh(row())
+            StandIn.afterChanges = (1, put)
+            said = await echo(45)
+            expect(said.hasPrefix("Reduced echo on 4 clips with Voice Isolation 45. " + (song ? "Report" : "1 came in meanwhile (choose the command again), see")), "\(song ? "a song" : "talk") put in during an echo run: \(said)")
+        }
 
         // While it changes clips. The first four changes are volumes, the next four Loudness.
         for count in [1, 4, 5, 8] {
@@ -1800,6 +2025,8 @@ import AppKit
             if chance(35) { StandIn.stop = (Int.random(in: 0..<9, using: &random), chance(50)) }
             if chance(30) { StandIn.unreachable = Set(StandIn.clips.map(\.id).filter { _ in chance(30) }) }
             if chance(20) { StandIn.afterChanges = (Int.random(in: 1...8, using: &random), edit) }
+            if chance(12) { StandIn.betweenChanges = (Int.random(in: 0...8, using: &random), { note("  after \(StandIn.changes) changes:"); edit() }) }
+            if chance(8) { StandIn.stopReading = Int.random(in: 3...5, using: &random) }
             if chance(10) { StandIn.clicked = (Int.random(in: 1...6, using: &random), pick(StandIn.clips.map(\.id) + ["nothing"])) }
             let command = pick(["voices", "voices", "music", "echo 45", "echo 70", "echo 0", "undo"])
             let planned = "\(StandIn.stop.map { " stopped at \($0.at)\($0.late ? " late" : "")" } ?? "")\(StandIn.unreachable.isEmpty ? "" : ", out of reach \(StandIn.unreachable.sorted())")"
@@ -1813,7 +2040,7 @@ import AppKit
             default: said = await echo(Int(command.dropFirst(5))!)
             }
             running = false
-            (StandIn.stop, StandIn.unreachable, StandIn.afterChanges, StandIn.clicked) = (nil, [], nil, nil)
+            (StandIn.stop, StandIn.unreachable, StandIn.afterChanges, StandIn.clicked, StandIn.betweenChanges, StandIn.stopReading) = (nil, [], nil, nil, nil, nil)
             noteTouched()
             note("\(command)\(planned)\(click): \(said) \(StandIn.log)")
             for clip in StandIn.clips { note("    \(describe(clip))") }
@@ -1869,6 +2096,8 @@ import AppKit
         await stoppedEcho()
         await stoppedBalance()
         await clicks()
+        await astray()
+        await editingDays()
         await echoMessages()
         await echoUnheard()
         await edits()

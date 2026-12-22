@@ -21,6 +21,10 @@ enum StandIn {
     /// the first reading that follows the given number of changes.
     nonisolated(unsafe) static var afterReading: (count: Int, edit: () -> Void)?
     nonisolated(unsafe) static var afterChanges: (count: Int, edit: () -> Void)?
+    /// What the editor does between two changes, after the given number of them. The driver goes by the reading before that.
+    nonisolated(unsafe) static var betweenChanges: (count: Int, edit: () -> Void)?
+    /// The run is stopped while it takes this reading, the first being 1.
+    nonisolated(unsafe) static var stopReading: Int?
     /// The editor clicks a clip between Select All and Copy of the given reading, which then holds that clip alone. With no
     /// clip of that name the copy is no timeline at all.
     nonisolated(unsafe) static var clicked: (reading: Int, id: String)?
@@ -139,9 +143,10 @@ enum StandIn {
     }
 
     /// Hands the timeline over, with what the editor does around that moment.
-    static func read() -> Data {
+    static func read() throws -> Data {
         if let planned = afterChanges, changes >= planned.count { afterChanges = nil; planned.edit() }
         readings += 1
+        if stopReading == readings { stopReading = nil; throw CancellationError() }
         var data = copied()
         if let click = clicked, click.reading == readings {
             clicked = nil
@@ -221,7 +226,7 @@ final class MixDriver {
 
     static func copyTimeline(_ fcp: FinalCut) async throws -> Data {
         guard fcp.projectName == StandIn.project else { throw CaptionError("The open project changed, so the run stopped. Changes made so far are kept.") }
-        return StandIn.read()
+        return try StandIn.read()
     }
     func checkProject() throws { try Task.checkCancellation(); if project != StandIn.project { throw CaptionError("The open project changed, so the run stopped. Changes made so far are kept.") } }
     func zoom(toPointsPerFrame points: Double) async throws {}
@@ -236,23 +241,28 @@ final class MixDriver {
     func hasGainEffect() async throws -> Bool { true }
 
     private(set) var begun = Set<String>()
+    var lately = Set<String>()
     private(set) var inHand = Set<String>()
 
     /// The clip drawn where a target says, as `MixDriver.pairing` finds it: of the clips with that name the one drawn
-    /// on that start, or else the only one that ends there and that no other known clip stands on.
+    /// on that start, of several there the one that ends where it should, or else the only one that ends there and that no
+    /// other known clip stands on.
     private func find(_ target: ClipTarget) -> Int? {
         let named = StandIn.clips.indices.filter { StandIn.clips[$0].name == target.name }
         let there = named.filter { StandIn.clips[$0].start == target.start }
         if there.count == 1 { return there[0] }
         let taken = Set(known.filter { $0.name == target.name && $0.id != target.id }.map(\.start))
-        let ending = named.filter { !taken.contains(StandIn.clips[$0].start) && abs(StandIn.clips[$0].start + StandIn.clips[$0].frames - target.start - target.frames) <= 1 }
-        return there.isEmpty && ending.count == 1 ? ending[0] : nil
+        let free = there.isEmpty ? named.filter { !taken.contains(StandIn.clips[$0].start) } : there
+        let ending = free.filter { abs(StandIn.clips[$0].start + StandIn.clips[$0].frames - target.start - target.frames) <= 1 }
+        return ending.count == 1 ? ending[0] : nil
     }
 
     /// Makes one change to the clip a target points at. False when there is none there, or it cannot be selected.
     private func change(_ target: ClipTarget, _ what: String, half: ((inout MixClip) -> Void)? = nil, _ change: (inout MixClip) -> Void) throws -> Bool {
+        if let planned = StandIn.betweenChanges, StandIn.changes >= planned.count { StandIn.betweenChanges = nil; planned.edit() }
         guard let index = find(target), !StandIn.unreachable.contains(StandIn.clips[index].id) else { return false }
         begun.insert(target.id)
+        lately.insert(target.id)
         inHand = [target.id]
         if let stop = StandIn.stop, StandIn.changes == stop.at {
             if stop.late { if let half { half(&StandIn.clips[index]) } else { change(&StandIn.clips[index]) } }
