@@ -603,6 +603,64 @@ import AppKit
         }
     }
 
+    /// The message at the end counts what could not be reached or was left alone.
+    @MainActor static func messages() async {
+        func closing(_ scope: BalanceScope, _ changed: Int, missed: Int = 0, alone: [String] = []) -> String { AudioBalance.closing(scope, changed: changed, missed: missed, alone: alone) }
+        for (said, wanted) in [
+            (closing(.voices, 0), "Audio already balanced. Nothing changed."),
+            (closing(.music, 0), "Music already balanced. Nothing changed."),
+            (closing(.voices, 12), "Balanced 12 clips. Report is in Movies › Audio Balance Reports"),
+            (closing(.music, 1), "Balanced 1 music clip. Report is in Movies › Audio Balance Reports"),
+            (closing(.voices, 12, missed: 2), "Balanced 12 clips. 2 could not be reached, see the report."),
+            (closing(.voices, 0, missed: 1), "1 clip could not be balanced, see the report."),
+            (closing(.music, 0, missed: 2), "2 music clips could not be balanced, see the report."),
+            (closing(.music, 0, alone: ["keyframes"]), "No music was changed. 1 left alone (keyframes), see the report."),
+            (closing(.music, 2, alone: ["missing file", "keyframes", "keyframes"]), "Balanced 2 music clips. 3 left alone (keyframes, missing file), see the report."),
+            (closing(.voices, 0, alone: ["missing file", "missing file"]), "No clip was changed. 2 left alone (missing file), see the report."),
+            (closing(.music, 3, missed: 1, alone: ["speed change"]), "Balanced 3 music clips. 1 could not be reached, 1 left alone (speed change), see the report."),
+            (closing(.music, 0, missed: 1, alone: ["speed change"]), "1 music clip could not be balanced, 1 left alone (speed change), see the report."),
+        ] { expect(said == wanted, "“\(said)” should be “\(wanted)”") }
+
+        // Two of three clips cannot be selected, in two runs.
+        fresh(talk())
+        StandIn.unreachable = ["A", "B"]
+        var said = await balance()
+        expect(said == "Balanced 1 clip. 2 could not be reached, see the report.", "two clips out of reach: \(said)")
+        said = await balance()
+        expect(said == "2 clips could not be balanced, see the report.", "and again: \(said)")
+        StandIn.unreachable = ["A"]
+        said = await balance()
+        expect(said == "Balanced 1 clip. 1 could not be reached, see the report.", "one of them can be reached now: \(said)")
+
+        // Music that is left alone, next to a short sound effect with keyframes, which is no concern of the command's.
+        let effect = clip("E", "far.wav", 0, 60) { $0.name = "Effect"; $0.row = .connected; $0.start = 10; $0.audioOnly = true; keyed(&$0) }
+        fresh(talk() + [music("M", at: 60, 330) { keyed(&$0, 0, -6) }, effect])
+        said = await balance(.music)
+        expect(said == "No music was changed. 1 left alone (keyframes), see the report.", "music with keyframes: \(said)")
+        fresh(talk() + [music("M", at: 60, 330) { keyed(&$0, 0, -6) }, music("N", at: 400, 330), music("O", at: 400, 330) { $0.name = "Lost"; $0.media = recordings["gone.wav"] },
+                        music("P", at: 420, 330) { $0.retimed = true }, effect])
+        said = await balance(.music)
+        expect(said == "Balanced 1 music clip. 3 left alone (keyframes, missing file, speed change), see the report.", "music of every kind: \(said)")
+        said = await balance()
+        expect(said.hasPrefix("Balanced 3 clips. Report"), "none of which concerns the voices: \(said)")
+        fresh(talk().map { clip in var clip = clip; clip.media = recordings["gone.wav"]; return clip })
+        said = await balance()
+        expect(said == "No clip was changed. 3 left alone (missing file), see the report.", "every recording missing: \(said)")
+
+        // The echo command.
+        fresh(talk())
+        StandIn.unreachable = ["A", "B"]
+        said = await echo(45)
+        expect(said == "Reduced echo on 1 clip with Voice Isolation 45. 2 could not be reached, see the report.", "echo, two clips out of reach: \(said)")
+        said = await echo(45)
+        expect(said == "Voice Isolation could not be set on 2 clips, see the report.", "echo again: \(said)")
+        StandIn.unreachable = []
+        await echo(45)
+        StandIn.unreachable = ["A", "B"]
+        said = await echo(0)
+        expect(said == "Took Voice Isolation off 1 clip. 2 could not be reached, see the report.", "off, two clips out of reach: \(said)")
+    }
+
     /// Each command says once that it is about to change something: before the copy of the project is made, and not at
     /// all when there is nothing to change.
     @MainActor static func announced() async {
@@ -643,6 +701,7 @@ import AppKit
         await stoppedEcho()
         await echoMessages()
         await edits()
+        await messages()
         await announced()
         print(failures == 0 ? "All run checks passed in \(String(format: "%.1f", Date().timeIntervalSince(began))) s." : "\(failures) run checks failed.")
         if failures > 0 { try? FileManager.default.removeItem(at: home); exit(1) }

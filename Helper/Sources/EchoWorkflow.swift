@@ -347,8 +347,10 @@ struct EchoReduction {
         }
         await driver.restoreView(selecting: selection)
         let done = lines.filter(\.change).count - left.count
-        if wanted == 0 { return "Took Voice Isolation off \(MixReport.count(done, "clip"))." }
-        return "Reduced echo on \(MixReport.count(done, "clip")) with Voice Isolation \(wanted). Report is in Movies › Audio Balance Reports"
+        if done == 0, !left.isEmpty { return "Voice Isolation could not be \(wanted == 0 ? "taken off" : "set on") \(MixReport.count(left.count, "clip")), see the report." }
+        let missed = left.isEmpty ? "" : " \(left.count) could not be reached, see the report."
+        if wanted == 0 { return "Took Voice Isolation off \(MixReport.count(done, "clip"))." + missed }
+        return "Reduced echo on \(MixReport.count(done, "clip")) with Voice Isolation \(wanted)." + (left.isEmpty ? " Report is in Movies › Audio Balance Reports" : missed)
     }
 }
 

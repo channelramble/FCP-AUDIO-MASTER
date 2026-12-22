@@ -165,6 +165,36 @@ struct AudioBalance {
 
     // MARK: Running
 
+    /// What the screen says at the end of a run: how many clips were balanced, how many could not be, and how many this
+    /// command left alone, with the reasons. Until 3.4.2 a run in which every change failed said "already balanced".
+    nonisolated static func closing(_ scope: BalanceScope, changed: Int, missed: Int, alone: [String]) -> String {
+        let clip = scope == .music ? "music clip" : "clip"
+        if missed == 0, alone.isEmpty {
+            return changed == 0 ? "\(scope == .music ? "Music" : "Audio") already balanced. Nothing changed." : "Balanced \(MixReport.count(changed, clip)). Report is in Movies › Audio Balance Reports"
+        }
+        // Without one clip done, the ones that failed come first. Some of them can have got part of their change.
+        var rest = missed == 0 ? [] : [changed == 0 ? "\(MixReport.count(missed, clip)) could not be balanced" : "\(missed) could not be reached"]
+        if !alone.isEmpty { rest.append("\(alone.count) left alone (\(Set(alone).sorted().joined(separator: ", ")))") }
+        let first = changed > 0 ? "Balanced \(MixReport.count(changed, clip)). " : missed > 0 ? "" : scope == .music ? "No music was changed. " : "No clip was changed. "
+        return first + rest.joined(separator: ", ") + ", see the report."
+    }
+
+    /// Why a clip that this command is for was left alone, in a word or two for the screen. Nil for every other clip.
+    /// `songs` are the recordings that play as music somewhere in the timeline: a short piece of one is music too.
+    nonisolated static func leftAlone(_ decision: MixDecision, scope: BalanceScope, seconds: Double, songs: Set<String>, offline: [String]) -> String? {
+        let clip = decision.clip
+        guard clip.hasAudio, clip.volume > -90 else { return nil }
+        if scope == .music {
+            guard clip.role == "music" || (clip.audioOnly && !clip.narration && (seconds >= MixPlanner.shortestMusic || clip.mediaKey.map(songs.contains) == true)) else { return nil }
+        } else {
+            // Without its recording a sound file could be anything. A clip with a picture is taken for someone talking.
+            guard decision.levels.map({ LoudnessPlanner.isDialogue(clip, levels: $0, seconds: seconds) }) ?? (!clip.audioOnly && clip.role != "music") else { return nil }
+        }
+        if decision.levels == nil { return offline.contains(clip.name) ? "missing file" : nil }
+        guard decision.kind == .skipped else { return nil }
+        return clip.keyframed ? "keyframes" : clip.retimed ? "speed change" : "Loudness on"
+    }
+
     func run() async throws -> String {
         let fcp = try openProject()
         let loan = ClipboardLoan.shared.begin()
@@ -340,6 +370,8 @@ struct AudioBalance {
 
         var result = ""
         var unreached = [ClipTarget]()
+        /// Clips that did not get everything they were to get.
+        var unset = Set<String>()
         do {
             if !wanted.isEmpty {
                 // Keep a copy of the project as it was, next to it in the same event.
@@ -364,6 +396,7 @@ struct AudioBalance {
                     if off.count < loud.count {
                         // With Loudness still on, the clip plays louder than it measured. Raising it on top of that would overshoot.
                         let stuck = loud.filter { !off.contains($0.clip.id) }
+                        unset.formUnion(stuck.map(\.clip.id))
                         let names = stuck.prefix(5).map(\.clip.name).joined(separator: ", ") + (stuck.count > 5 ? " and \(stuck.count - 5) more" : "")
                         notes.append("Loudness could not be switched off on \(MixReport.count(stuck.count, "clip")), so \(stuck.count == 1 ? "its" : "their") volume was left alone: \(names). Switch Loudness off in the Audio inspector and balance again.")
                         for index in decisions.indices where decisions[index].loudnessOff && !off.contains(decisions[index].clip.id) {
@@ -406,6 +439,7 @@ struct AudioBalance {
                 unreached = remaining
                 if !remaining.isEmpty { notes.append("\(remaining.count) clips could not be reached and did not get their full change: " + remaining.prefix(6).map(\.name).joined(separator: ", ")) }
             }
+            unset.formUnion(unreached.map(\.id))
             // The report says what happened, so a change a clip did not get is taken off its line.
             for missed in unreached {
                 guard let index = decisions.firstIndex(where: { $0.clip.id == missed.id }) else { continue }
@@ -467,6 +501,7 @@ struct AudioBalance {
                 try await driver.zoom(toPointsPerFrame: 0.5)
                 if !(try await driver.hasGainEffect()) {
                     for id in Array(baseline.keys) { withoutLift(id) }
+                    unset.formUnion(gains.keys)
                     gains = [:]
                     notes.append("The Gain effect was not listed in the Effects browser, so no extra gain was added. Show All Video & Audio in the Effects browser and run it again.")
                 }
@@ -518,6 +553,7 @@ struct AudioBalance {
                     if !arrived {
                         if fresh.contains(decision.clip.id) { forgetRide(decision.clip.id) }
                         failed.append(decision.clip.name)
+                        unset.insert(decision.clip.id)
                         decisions[index].rides = []
                         decisions[index].rideIsNew = false
                         decisions[index].stretchOffsets = []
@@ -578,6 +614,7 @@ struct AudioBalance {
                 }
                 if !dial.isEmpty {
                     notes.append("Loudness could not be set on \(MixReport.count(dial.count, "clip")): " + dial.prefix(6).map(\.clip.name).joined(separator: ", ") + ". Run the balance again to try \(dial.count == 1 ? "it" : "them").")
+                    unset.formUnion(dial.map(\.clip.id))
                     for missed in dial {
                         guard let index = decisions.firstIndex(where: { $0.clip.id == missed.clip.id }) else { continue }
                         decisions[index].loudnessNew = false
@@ -594,9 +631,10 @@ struct AudioBalance {
                 try await driver.zoom(toPointsPerFrame: 0.5)
                 try await driver.calibrate(with: list)
                 if let applied = try await driver.applyGain(list, existing: alreadyThere) {
-                    for id in gains.keys where !applied.contains(id) { gains[id] = nil }
+                    for id in gains.keys where !applied.contains(id) { gains[id] = nil; unset.insert(id) }
                     if applied.count < list.count { notes.append("Gain could not be added to \(list.count - applied.count) clips.") }
                 } else {
+                    unset.formUnion(gains.keys)
                     gains = [:]
                     notes.append("The Gain effect was not listed in the Effects browser, so no extra gain was added. Show All Video & Audio in the Effects browser and run it again.")
                 }
@@ -609,7 +647,7 @@ struct AudioBalance {
                 var missing = 0
                 for (id, amount) in gains {
                     let wantedTotal = Double(amount) + (original[id]?.gain ?? 0)
-                    if let clip = standing[id], abs((clip.gain ?? 0) - wantedTotal) > 0.6 { gains[id] = nil; missing += 1 }
+                    if let clip = standing[id], abs((clip.gain ?? 0) - wantedTotal) > 0.6 { gains[id] = nil; unset.insert(id); missing += 1 }
                 }
                 if missing > 0 { notes.append("Gain did not take on \(missing) clips.") }
             }
@@ -634,7 +672,7 @@ struct AudioBalance {
             _ = undo.save()
 
             // Clips changed by this run. The undo record can hold more, from earlier runs.
-            let changed = decisions.filter { $0.change != 0 || $0.gain != 0 || $0.loudnessOff || $0.rideIsNew || $0.loudnessNew }.count
+            let changed = decisions.filter { !unset.contains($0.clip.id) && ($0.change != 0 || $0.gain != 0 || $0.loudnessOff || $0.rideIsNew || $0.loudnessNew) }.count
             let text = MixReport.text(project: fcp.projectName, timeline: MixTimeline.keepingOrder(timeline), decisions: decisions, gains: gains, offline: measured.offline, notes: notes, targets: targets,
                                       origin: driver.origin ?? 0, dropFrame: driver.dropFrame, scope: scope, wanted: levels)
             let folder = FileManager.default.urls(for: .moviesDirectory, in: .userDomainMask)[0].appendingPathComponent("Audio Balance Reports", isDirectory: true)
@@ -649,11 +687,9 @@ struct AudioBalance {
                 open.activates = false
                 NSWorkspace.shared.open(report, configuration: open, completionHandler: nil)
             }
-            if scope == .music {
-                result = changed == 0 ? "Music already balanced. Nothing changed." : "Balanced \(MixReport.count(changed, "music clip")). Report is in Movies › Audio Balance Reports"
-            } else {
-                result = changed == 0 ? "Audio already balanced. Nothing changed." : "Balanced \(MixReport.count(changed, "clip")). Report is in Movies › Audio Balance Reports"
-            }
+            let songs = Set(decisions.filter { $0.kind == .music }.compactMap(\.clip.mediaKey))
+            let alone = decisions.compactMap { Self.leftAlone($0, scope: scope, seconds: Double($0.clip.frames) * frameSeconds, songs: songs, offline: measured.offline) }
+            result = Self.closing(scope, changed: changed, missed: decisions.filter { unset.contains($0.clip.id) }.count, alone: alone)
         } catch {
             _ = undo.save()
             await driver.restoreView(selecting: selection)
