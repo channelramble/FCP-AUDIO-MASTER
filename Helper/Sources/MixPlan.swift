@@ -99,16 +99,26 @@ struct MixDecision {
     var levelAfter: Double? { rides.isEmpty ? levels.map { $0.loud + volumeAfter + Double(gain) + (clip.gain ?? 0) } : nil }
 }
 
+extension MixClip {
+    /// A clip at this volume or lower counts as muted, in every place that asks: nothing in it can be heard. Until 3.4.2
+    /// only -90 and lower did, and a cough pulled down to -77 came back as loud as the speech around it.
+    static let mutedVolume = -50.0
+    var muted: Bool { volume <= Self.mutedVolume }
+}
+
 enum MixPlanner {
     /// Sound files shorter than this are treated as effects, not music.
     static let shortestMusic = 8.0
+    /// Music is never set lower than this. At `MixClip.mutedVolume` the next run would take it for muted and leave it there,
+    /// also when the speech has come up since. With speech at the usual levels music ends far above this, around -25.
+    static let lowestMusic = -49.0
     /// Changes smaller than this are not worth making.
     static let smallest = 1.5
 
     static func decide(_ clip: MixClip, levels: ClipLevels?, seconds: Double, targets: MixTargets) -> MixDecision {
         var decision = MixDecision(clip: clip, kind: .skipped, levels: levels)
         guard clip.hasAudio, let levels else { decision.kind = .silent; return decision }
-        if clip.volume <= -90 { decision.kind = .muted; return decision }
+        if clip.muted { decision.kind = .muted; return decision }
         if clip.keyframed {
             // Keyframes the balancer made itself are replaced by `ride`. Anyone else's are left alone.
             decision.note = clip.ridden ? "" : "has volume keyframes, left as it is"
@@ -148,7 +158,7 @@ enum MixPlanner {
             wanted = min(0, targets.ambience - level)
         }
 
-        let reachable = min(12, max(-96, clip.volume + wanted))
+        let reachable = min(12, max(decision.kind == .music ? lowestMusic : -96, clip.volume + wanted))
         // A change too small to hear is not made. One that Final Cut's +12 dB limit cuts short still is:
         // the clip needs it, and only a clip at the limit can go on to get a Gain effect.
         var change = abs(wanted) < smallest ? 0 : Int((reachable - clip.volume).rounded())
@@ -185,7 +195,7 @@ enum MixPlanner {
             let total = decisions[longest].volumeAfter + (decisions[longest].clip.gain ?? 0)
             for index in indices where index != longest {
                 let piece = decisions[index].clip
-                let reachable = min(12, max(-96, total - (piece.gain ?? 0)))
+                let reachable = min(12, max(lowestMusic, total - (piece.gain ?? 0)))
                 let change = Int((reachable - piece.volume).rounded())
                 if change != decisions[index].change || decisions[index].note != decisions[longest].note {
                     decisions[index].change = change
@@ -204,7 +214,7 @@ enum MixPlanner {
     /// effect on the whole clip, and every stretch's volume comes down by that much, so only the quiet ones gain.
     static func ride(_ decision: MixDecision, stretches: [Stretch], levels: [ClipLevels?], targets: MixTargets, extra: [Int: Int] = [:]) -> MixDecision? {
         let clip = decision.clip
-        guard decision.kind == .speech, !clip.retimed, clip.volume > -90, !clip.keyframed || clip.ridden, stretches.count == levels.count, stretches.count > 1 else { return nil }
+        guard decision.kind == .speech, !clip.retimed, !clip.muted, !clip.keyframed || clip.ridden, stretches.count == levels.count, stretches.count > 1 else { return nil }
         var volumes = [Double](), current = [Double]()
         var decisions = [MixDecision?]()
         let lift = extra.values.max() ?? 0

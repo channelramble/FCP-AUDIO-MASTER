@@ -105,7 +105,7 @@ enum LoudnessPlanner {
     /// Whether a clip is dialogue that Loudness should level. Music, sound effects, muted and silent clips are not,
     /// and neither is steady sound with no speech in it.
     static func isDialogue(_ clip: MixClip, levels: ClipLevels?, seconds: Double) -> Bool {
-        guard clip.hasAudio, clip.volume > -90, clip.role != "music", !(clip.audioOnly && !clip.narration), let levels else { return false }
+        guard clip.hasAudio, !clip.muted, clip.role != "music", !(clip.audioOnly && !clip.narration), let levels else { return false }
         guard levels.loud >= -50 else { return false }
         if clip.narration { return true }
         // A short clip has no pause to show a floor. Longer sound that never rises clear of its floor is not speech.
@@ -139,7 +139,7 @@ enum LoudnessPlanner {
             // normal speed it is planned like any other clip: what was measured is still a stretch of its own recording.
             // Until 3.4.2 it then got the middle Amount of the whole timeline and the volume of any clip that came to
             // hand, also when it held no speech, and a talk that was sped up throughout was not balanced at all.
-            if clip.retimed, clip.hasAudio, clip.volume > -90, clip.role != "music", !clip.audioOnly, let key = clip.mediaKey, spoken.contains(key) { late.append(clip); continue }
+            if clip.retimed, clip.hasAudio, !clip.muted, clip.role != "music", !clip.audioOnly, let key = clip.mediaKey, spoken.contains(key) { late.append(clip); continue }
             guard let measured = levels[clip.id], isDialogue(clip, levels: measured, seconds: seconds) else { continue }
             // The quietest real stretch of speech, a second or longer.
             var lowest = measured.loud

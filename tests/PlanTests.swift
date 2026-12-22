@@ -53,6 +53,7 @@ import AppKit
 
     static func main() async {
         speedChanges()
+        muted()
         print(failures == 0 ? "All plan checks passed." : "\(failures) plan checks failed.")
         exit(failures == 0 ? 0 : 1)
     }
@@ -111,5 +112,45 @@ import AppKit
         // With talk at normal speed beside it, only that counts.
         sped[0].retimed = false
         expect(LoudnessPlanner.speechLevel(sped, levels: levels, frameSeconds: frame) == LoudnessPlanner.speechLevel([talk[0]], levels: levels, frameSeconds: frame), "sped-up clips do not count beside others")
+    }
+
+    /// A clip pulled down until it cannot be heard is muted, in every place that asks, and nothing the balancer sets is.
+    static func muted() {
+        let cough = measured(-10, floor: -37, peak: -7)
+        for (volume, isMuted) in [(-96.0, true), (-77, true), (-50, true), (-49.9, false), (-30, false)] {
+            var one = clip("cough", "talk.mov", volume: volume)
+            let plan = voices([one, clip("talk", "talk.mov", at: 300)], ["cough": cough, "talk": cough])[0]
+            expect((plan.kind == .muted) == isMuted && (plan.loudness == nil) == isMuted && (plan.volumeAfter == volume) == isMuted, "a clip at \(volume) dB: \(plan.kind), volume after \(plan.volumeAfter)")
+            expect((LoudnessPlanner.speechLevel([one], levels: ["cough": cough], frameSeconds: frame) == nil) == isMuted, "and its part in the speech level at \(volume) dB")
+            // The same with a speed change, beside its own recording.
+            one.retimed = true
+            let sped = voices([one, clip("talk", "talk.mov", at: 300)], ["cough": cough, "talk": cough])[0]
+            expect((sped.loudness == nil) == isMuted && (sped.volumeAfter == volume) == isMuted, "a sped-up clip at \(volume) dB: volume after \(sped.volumeAfter)")
+            // And when its parts would be evened out, the way it was done before 3.0.
+            let uneven = MixDecision(clip: clip("cough", "talk.mov", volume: volume), kind: .speech, levels: cough)
+            let halves = [Stretch(start: 0.5, end: 4), Stretch(start: 5, end: 9)]
+            let evened = MixPlanner.ride(uneven, stretches: halves, levels: [measured(-34, floor: -70, peak: -22), measured(-14, floor: -60, peak: -2)], targets: targets)
+            expect((evened == nil) == isMuted, "evening out a clip at \(volume) dB")
+        }
+
+        // The lowest volume music is set to: the quietest speech there can be, under the loudest music there can be, with a Gain
+        // effect at its highest. A second run must know that music for music, and bring it up when the speech has come up.
+        let whisper = clip("talk", "talk.mov", volume: -49, sound: false)
+        var levels = ["talk": measured(-47, floor: -80, peak: -30), "song": measured(3, floor: -3, peak: 0), "end": measured(-6, floor: -12, peak: -1)]
+        levels["song"]?.voice = 3
+        var song = clip("song", "song.mp3", frames: 3000, sound: true), end = clip("end", "song.mp3", at: 3000, frames: 90, sound: true)
+        song.gain = 12; end.gain = 24
+        let first = music([whisper, song, end], levels).decisions
+        expect(first[1].kind == .music && first[2].kind == .music && first.dropFirst().allSatisfy { $0.volumeAfter > MixClip.mutedVolume + 0.4 && $0.volumeAfter < -45 }, "music is never set as low as a muted clip: \(first.map(\.volumeAfter))")
+        song.volume = first[1].volumeAfter; end.volume = first[2].volumeAfter
+        let again = music([whisper, song, end], levels).decisions
+        expect(again.dropFirst().allSatisfy { $0.kind == .music && $0.change == 0 }, "a second run knows its own work: \(again.map(\.kind)), \(again.map(\.change))")
+        // An ordinary song, set as low as that while the speech was a whisper.
+        var tune = clip("tune", "tune.mp3", frames: 3000, sound: true)
+        levels["tune"] = measured(-20, floor: -28, peak: -8)
+        tune.volume = music([whisper, tune], levels).decisions[1].volumeAfter
+        levels["talk"] = measured(-14, floor: -60, peak: -3)
+        let later = music([clip("talk", "talk.mov"), tune], levels).decisions[1]
+        expect(tune.volume == MixPlanner.lowestMusic && later.kind == .music && later.volumeAfter > -20, "and it comes up with the speech: \(tune.volume) to \(later.volumeAfter)")
     }
 }
