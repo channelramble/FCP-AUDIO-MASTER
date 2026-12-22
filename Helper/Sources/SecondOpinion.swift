@@ -153,7 +153,20 @@ enum SecondOpinion {
                 var run = index
                 while run < texts.count, match[run] == nil { run += 1 }
                 let until = run < texts.count ? max(clock, inside(theirs[match[run]!].start)) : end
-                for word in spread(Array(texts[index..<run]), from: clock, to: max(until, clock + 0.001)) { times.append((word.start, word.end)) }
+                // Where Apple heard something else in that place, only written differently ("Okay" for "Ok"), the words sound
+                // when that did. Until 3.4.2 they took all the time since the last word in common, a pause included, and
+                // their caption came up seconds early.
+                var from = clock, to = until
+                let near = (index > 0 ? match[index - 1]! + 1 : 0)..<(run < texts.count ? match[run]! : theirs.count)
+                if let first = near.first, let last = near.last {
+                    from = min(until, max(clock, inside(theirs[first].start)))
+                    to = max(from, min(until, inside(theirs[last].end)))
+                    // Not in less time than it takes to say them, where there is room: Apple may have made out one short word of many.
+                    let least = 0.06 * Double(texts[index..<run].reduce(0) { $0 + $1.count + 1 })
+                    to = max(to, min(until, from + least))
+                    from = min(from, max(clock, to - least))
+                }
+                for word in spread(Array(texts[index..<run]), from: from, to: max(to, from + 0.001)) { times.append((word.start, word.end)) }
                 clock = until
                 index = run
             }
