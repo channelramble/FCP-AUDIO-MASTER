@@ -65,11 +65,11 @@ Open the project and choose **Final Cut Pro → Services → Balance Project Aud
 
 If Final Cut has a window open that blocks its menus, such as Media Import after a phone or camera is plugged in, the command says which window it is and changes nothing. Close the window and choose the command again.
 
-Both commands measure the actual sound of every clip, so footage from different microphones is handled clip by clip. A stereo clip is measured one channel at a time, so its peaks are the ones Final Cut's meters show. A recording with a single channel is measured the way Final Cut plays it: on both sides, each 6 dB lower than in the file.
+Both commands measure the actual sound of every clip, so footage from different microphones is handled clip by clip. A stereo clip is measured one channel at a time, so its peaks are the ones Final Cut's meters show. A recording with a single channel is measured the way Final Cut plays it: on both sides, each 6 dB lower than in the file. In a recording with more channels or tracks, as audio recorders and some cameras make them, all that hold sound count, and the silent ones do not.
 
 ### Balance Project Audio: the voices
 
-The command first asks for two levels, as Final Cut's meters show them: where the **main speech** should sit (−5.5 dB unless you change it) and the **limiter**, the level nothing should go above (−4 dB). Then, for every clip of dialogue:
+The command first asks for two levels, as Final Cut's meters show them: where the **main speech** should sit (−5.5 dB unless you change it) and the **limiter**, the level nothing should go above (−4 dB). The speech can sit at most 8 dB under the limiter: further down Loudness does not bring a voice. Then, for every clip of dialogue:
 
 - **Loudness is switched on, with Uniformity at 100.** Loudness is Final Cut's own enhancement in the Audio inspector. Uniformity is what makes the quiet and the loud parts of a clip come out alike.
 - **Amount is set for that clip.** Amount decides the level above which Loudness evens things out. At 0 nothing happens, whatever the Uniformity. A recording made close to the microphone needs a low Amount, a quiet one a high Amount, and the command works out which from the clip's own sound. With the right Amount every voice ends at the same level, however it was recorded.
@@ -105,11 +105,16 @@ It takes a snapshot first and writes a report like the balance commands, and **U
 
 ### What it leaves alone
 
-Muted clips, silent clips and sound effects stay as they are. On a clip with volume keyframes of your own, Loudness is set and the volume is left alone. A clip with a speed change gets the Amount of the clips around it that come from the same recording.
+- **Muted clips, silent clips and sound effects** stay as they are. A clip turned down to −50 dB or lower counts as muted.
+- **On a clip with volume keyframes of your own**, Loudness is set and the volume is left alone.
+- **A clip with a speed change** gets the Amount of the clips from the same recording that play at normal speed, or, when there are none, an Amount worked out from its own sound.
+- **A sound file that might be someone talking, but could not be listened to** (the Mac's speech recognizer was not there, for example), is left alone by both commands. Taken for music by mistake, a voice-over would be turned far down. The report names such files and says why.
+- **Compound, multicam and synchronized clips** hold a timeline of their own. The report names them: open each one and balance inside it.
+- **Clips whose file could not be found or read.** The report names those too. When no clip at all can be read, the command says so and changes nothing.
 
 ### Snapshot, report and undo
 
-Before changing anything, each command takes a **snapshot of the project** in the same event. When it finishes, it re-reads the timeline to confirm each change and opens a report from `~/Movies/Audio Balance Reports`. The music command's report lists the music it set. The audio command's report lists:
+Before changing anything, each command takes a **snapshot of the project** in the same event. When it finishes, it re-reads the timeline to confirm each change and opens a report from `~/Movies/Audio Balance Reports`. The music command's report lists the music it set, and any it left alone with the reason. The audio command's report lists:
 
 - every change;
 - what could not be fixed: clips whose background is too loud to bring the voice all the way up, and recordings that distorted at the source;
@@ -117,7 +122,7 @@ Before changing anything, each command takes a **snapshot of the project** in th
 
 Times in the report are the timecodes Final Cut shows, so you can type one into the timecode display to jump to the clip.
 
-**Final Cut Pro → Services → Undo Audio Balance** puts back the volume, the Loudness setting with its Amount and Uniformity, and the Gain amount of every clip either command changed in the open project, voices and music alike. If you balanced the project more than once, it returns each clip to how it was before the first run. Each project keeps its own undo, so balancing a second project does not cost you the first one's. Undo re-reads the timeline when it is done. If a clip could not be put back, it says which, and choosing the command again tries those clips once more.
+**Final Cut Pro → Services → Undo Audio Balance** puts back the volume, the Loudness setting with its Amount and Uniformity, and the Gain amount of every clip either command changed in the open project, voices and music alike. If you balanced the project more than once, it returns each clip to how it was before the first run. Each project keeps its own undo, so balancing a second project does not cost you the first one's. You can go on editing in between: when you have cut a balanced clip in two, both pieces go back to what the clip had, and what you have set by hand since stays yours. Undo re-reads the timeline when it is done. If a clip could not be put back, it says which, and choosing the command again tries those clips once more.
 
 ### Settings
 
@@ -137,10 +142,10 @@ Setting a clip takes two to three seconds, so a first balance of a long project 
 ## Caption a clip
 
 1. In the **timeline at the bottom**, click the body of the clip that contains the speech. Look for a yellow border around it.
-2. Hold **Command** and **Shift**, tap **J**, then release. On a Windows keyboard where **Alt** acts as Mac Command, use **Alt + Shift + J**. A small message at the bottom of the screen says `Captioning “clip name”…` and then what was added. Captions usually appear within a few seconds.
+2. Hold **Command** and **Shift**, tap **J**, then release. On a Windows keyboard where **Alt** acts as Mac Command, use **Alt + Shift + J**. A small message at the bottom of the screen says `Captioning “clip name”…` and then what was added. Captions usually appear within a few seconds. A long clip takes longer, about eight seconds for each minute of it. A voice-over, or sound detached from its video, is captioned the same way.
 3. To correct a word, click the **title clip** above the footage and open **Text** in the inspector at the upper right (**Command–4** shows the inspector). Edit the words between the quotation marks. To change timing, drag an edge of the title in the timeline.
 
-The titles are bold white SF Pro Display with a black outline, and the words sit inside straight double quotation marks, like `"What's going on?"`. Long phrases wrap upward from the bottom of the frame.
+The titles are bold white SF Pro Display with a black outline, and the words sit inside straight double quotation marks, like `"What's going on?"`. Words the speaker quotes get single ones inside them. Long phrases wrap upward from the bottom of the frame.
 
 ### Choose the font
 
@@ -158,7 +163,7 @@ If the chosen font is later removed from the Mac, new captions get SF Pro Displa
 
 Every caption is heard twice: by the speech recognizer built into macOS and by [Whisper](https://github.com/ggml-org/whisper.cpp), which the helper carries inside its app. Both run on your Mac. Whisper's words are used, timed by the first hearing, and the message ends in “(Whisper)”. The one exception: when the Mac's recognizer is fairly sure of a clip but not very sure, its words are kept, because that is where it measured the more reliable of the two.
 
-Measured on 96 clips of fast, casual talk whose captions had been corrected by hand: with the Mac's recognizer alone 36 % of the words needed a fix, with both 27 %. On clear talk to a camera Whisper is plainly the better listener: “this port actually works both ways” where the Mac's recognizer heard something else. A caption takes about two seconds.
+Measured on 96 clips of fast, casual talk whose captions had been corrected by hand: with the Mac's recognizer alone 36 % of the words needed a fix, with both 27 %. On clear talk to a camera Whisper is plainly the better listener: “this port actually works both ways” where the Mac's recognizer heard something else. A caption takes about two seconds. Captions in Japanese and Chinese are made from the Mac's recognizer alone: Whisper writes those languages without breaks between words, so its words cannot be given their times.
 
 **The speech model is only in memory while you are captioning.** The helper loads it at the first caption, which takes a few seconds longer, and keeps it, about 1.5 GB, so that the next captions are quick. It lets go of it when the helper quits: fifteen minutes after your last command, and at once when you quit Final Cut. Whisper runs as a small server that only this Mac can reach, and it cannot outlive the helper.
 
@@ -184,7 +189,7 @@ defaults write com.channelramble.sf-outline-captions.quotes captionSpellings -di
 
 No recognizer gets everything. On a hard project (a quiet voice off camera, in a noisy shop) about four captions in ten needed no edit at all. A clear voice near the microphone does much better.
 
-If a caption ever fails to appear, press ⇧⌘J again. A caption that has not finished after 45 seconds is given up on by itself, and `~/Library/Logs/FCP Audio Master.log` records how long each step of every caption took.
+If a caption ever fails to appear, press ⇧⌘J again. A caption that has not finished after 45 seconds is given up on by itself, and a long clip gets 15 % of its length on top of that. `~/Library/Logs/FCP Audio Master.log` records how long each step of every caption took.
 
 A clip that already has its SF Outline captions is left alone, so a second keypress cannot stack duplicates. Delete its captions first to caption it again. The helper goes by the words and where they stand, so a voice-over connected to a captioned clip, or a clip under a captioned voice-over, still gets captions of its own.
 
@@ -192,11 +197,12 @@ The same command is in the menu at **Final Cut Pro → Services → Generate Quo
 
 ## Requirements and limits
 
-- A Mac with Apple silicon and macOS 26 or later, and about 1.3 GB of free disk space for the speech model. Tested with Final Cut Pro 13.0 on macOS 27.2. Speech is recognized with the on-device model built into macOS. The first use of a language downloads that model once.
+- A Mac with Apple silicon and macOS 26 or later, and about 1.3 GB of free disk space for the speech model. Tested with Final Cut Pro 13.0 on macOS 27.2. Speech is recognized with macOS's own model, on your Mac. The first caption in a language fetches that model once, which can take a few minutes, and the message on screen says so.
 - English is the default language. To change it, run `defaults write com.channelramble.sf-outline-captions.quotes language fr-FR` with a locale macOS can transcribe. The audio balance uses the same setting to tell a voice-over from music and to find quiet speech. Set it before balancing footage in another language: with the wrong one, a voice-over is taken for music and turned down, and quiet speech gets no Gain.
 - The helper reads the English names of Final Cut's menu commands.
 - Final Cut's window must be on the desktop you are looking at while a command runs.
 - To caption a clip, it must play at normal speed and be an ordinary video or audio clip. For a compound, multicam or synchronized clip, open it and caption the clip inside.
+- How Final Cut plays files with more than two channels has not been measured, so check the level of such clips by ear after a balance.
 - The caption title uses **SF Pro Display Bold**, which you can install from [Apple's font page](https://developer.apple.com/fonts/).
 
 ## If something does not work
@@ -217,6 +223,9 @@ It prints the version, whether the Accessibility permission is on, the font capt
 - **A command does nothing, or the message says to turn on Accessibility.** Turn **FCP Audio Master** on in System Settings → Privacy & Security → Accessibility. If it is on already, switch it off and on again.
 - **The commands are not in Final Cut Pro → Services, or ⇧⌘J does nothing.** Quit and reopen Final Cut once. If they are still missing, run the installer again, and look under System Settings → Keyboard → Keyboard Shortcuts, in Services and in App Shortcuts.
 - **“Click a speaking clip in the timeline.”** The clip must be selected in the timeline, with its yellow border, not in the browser.
+- **“… is too narrow to work with at this zoom.”** Final Cut does not tell the helper where a clip of only a few pixels is. Zoom in on it with ⌘+ and press ⇧⌘J again.
+- **“Fetching Apple's speech model.”** The first caption in a language waits for it, once. You can go on editing. If it fails, check the internet connection and the free space on the Mac.
+- **“Could not read the sound of any clip.”** The drive with your media is not connected, or macOS does not let the helper open its folder: look under System Settings → Privacy & Security → Files & Folders for FCP Audio Master.
 - **“The Mac's screen is locked.”** Final Cut cannot be reached while the screen is locked. Unlock it and choose the command again.
 - **“Close the FCP Audio Master window first.”** A window of the helper, such as Customize Captions or the levels for a balance, is still waiting for an answer. Choosing any of the commands brings it to the front.
 - **“Final Cut has its … window open.”** A window such as Media Import is in the way. Close it and choose the command again.
@@ -288,19 +297,19 @@ Tools/make-release.zsh /tmp/release "/tmp/FCP Audio Master.app"
 
 ## Checks
 
-Run these from the repository root on a Mac. The style check needs the path to the factory `Subtitle.moti`.
+Run these from the repository root on a Mac. None of them needs Final Cut Pro open or changes anything on the Mac.
+
+```sh
+tests/run.zsh                # builds the checks, runs them side by side and says how each went, in about a minute
+tests/run.zsh caption plan   # only some of them: the head of the script lists all
+```
+
+Whole balances, echo runs and Undo are checked against a stand-in for Final Cut Pro (`tests/StandIn.swift`): a timeline that is read, changed, cut and stopped halfway like a real one.
+
+Two more need the `Subtitle.moti` from inside your copy of Final Cut Pro. The first checks the caption title. The second runs `Install.command` through a new Mac, one that keeps Terminal out of Final Cut's settings, one that holds the downloaded app back and others, each in a temporary home folder:
 
 ```sh
 python3 tests/test_style.py "/path/to/Subtitle.moti"
-swiftc -parse-as-library Helper/Sources/{BinaryPlist,KeyedArchive,ClipArchive,MediaLocator,TitleArchive,Captions}.swift tests/CaptionTests.swift -o /tmp/caption-tests
-/tmp/caption-tests Helper/Resources/ConnectedTitle.plist
-swiftc -parse-as-library Helper/Sources/{Accessibility,BinaryPlist,KeyedArchive,ClipArchive,MediaLocator,TitleArchive,Captions,FinalCut,MixTimeline,MixLevels,MixPlan,MixDriver,MixReport,MixUndo,MixCurve,MixRides,MixLoudness,MixEcho,MixWorkflow,EchoWorkflow,Speech,SecondOpinion,Clipboard,LevelsDialog,CaptionStyleDialog}.swift tests/MixTests.swift -o /tmp/mix-tests
-/tmp/mix-tests
-```
-
-The installer has a test of its own. It runs `Install.command` through a new Mac, one that keeps Terminal out of Final Cut's settings, one that holds the downloaded app back and others, each in a temporary home folder. Nothing on your Mac is installed or changed:
-
-```sh
 tests/test-installer.zsh "/path/to/Subtitle.moti" "/tmp/FCP Audio Master.app"
 ```
 
@@ -310,9 +319,9 @@ The helper has flags for trying things without changing a project. Run it as `"/
 - `--update` looks for a newer release now and puts it in place.
 - `--customize-captions [picture.png]` opens the Customize Captions window, or saves a picture of it.
 - `--hear <file.wav>` says what Whisper hears in a 16 kHz sound file, through the same server the captions use.
+- `--balance-plan <folder>` rehearses an audio balance on the open project. It measures and writes the report it would produce into that folder, and changes nothing. It also writes `clips.tsv`, every clip's measurements and planned change, and `timeline.archive`, the copy of the timeline it read.
 - `--balance-music-plan <folder>` does the same for **Balance Project Music**.
 - `--echo-plan <folder>` does the same for **Reduce Project Echo** and writes `echo-plan.txt`. Add `--echo-amount <number>` to rehearse a given amount.
-- `--balance-plan <folder>` rehearses an audio balance on the open project. It measures and writes the report it would produce into that folder, and changes nothing. It also writes `clips.tsv`, every clip's measurements and planned change, and `timeline.archive`, the copy of the timeline it read.
 - `--rehearse <folder>` rehearses captions for the selected clip. It writes the recognized words and the titles it would paste into that folder.
 
 `Tools/Plan.swift` plans a balance from a saved `timeline.archive` without contacting Final Cut at all, which is the quickest way to try a change to the meter or the planner against a real project. Build and usage are at the top of the file.
