@@ -188,6 +188,42 @@ import Foundation
         expect(timed([]) == asRecorded, "a map that says nothing changes nothing: \(timed([]))")
         expect(timed([(0, 0), (40, 20)], onPicture: true) == asRecorded, "a slowed picture beside sound at its own speed is captioned: \(timed([(0, 0), (40, 20)], onPicture: true))")
 
+        // A clip whose own file is out of reach is not captioned from another file of the same name. Cameras number their
+        // files alike, so two events can each hold a C0001. A stand-in library, held open by this program as Final Cut holds
+        // its own open.
+        let desk = FileManager.default.temporaryDirectory.appendingPathComponent("caption-tests-\(UUID().uuidString)")
+        func event(_ library: String, _ name: String, _ file: String, bytes: Int?) throws {
+            let folder = desk.appendingPathComponent("\(library).fcpbundle/\(name)/Original Media")
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            // No bytes: a link to a drive that is not there.
+            if let bytes { try Data(count: bytes).write(to: folder.appendingPathComponent(file)) }
+            else { try FileManager.default.createSymbolicLink(at: folder.appendingPathComponent(file), withDestinationURL: desk.appendingPathComponent("no such drive/\(file)")) }
+        }
+        try event("One", "Monday", "C0001.MP4", bytes: nil)
+        try event("One", "Tuesday", "C0001.MP4", bytes: 5000)
+        try event("One", "Tuesday", "C0002.MP4", bytes: 6000)
+        try event("Two", "Friday", "C0003.MP4", bytes: 7000)
+        try event("Two", "Friday", "C0002.MP4", bytes: 8000)
+        var held = [FileHandle]()
+        for library in ["One", "Two"] {
+            let settings = desk.appendingPathComponent("\(library).fcpbundle/Settings.plist")
+            try PropertyListSerialization.data(fromPropertyList: ["libraryID": "id-\(library)"], format: .xml, options: 0).write(to: settings)
+            held.append(try FileHandle(forReadingFrom: settings))
+        }
+        func found(_ file: String, in library: String?, size: Int64?) -> String {
+            let url = MediaLocator.find(relativePath: "Original Media/\(file)", libraryID: library, fileSize: size, editor: getpid())
+            return url.map { $0.deletingLastPathComponent().deletingLastPathComponent().lastPathComponent } ?? "offline"
+        }
+        expect(found("C0001.MP4", in: "id-One", size: 123_456_789) == "offline", "the other event's file of that name is not taken: \(found("C0001.MP4", in: "id-One", size: 123_456_789))")
+        expect(found("C0003.MP4", in: "id-One", size: 123_456_789) == "offline", "nor one from another library: \(found("C0003.MP4", in: "id-One", size: 123_456_789))")
+        expect(found("C0001.MP4", in: "id-One", size: 5000) == "Tuesday", "the file of the right size is found: \(found("C0001.MP4", in: "id-One", size: 5000))")
+        expect(found("C0002.MP4", in: "id-One", size: 8000) == "Friday", "also in another library: \(found("C0002.MP4", in: "id-One", size: 8000))")
+        expect(found("C0002.MP4", in: "id-One", size: 6001) == "Tuesday", "the only file of that name in the clip's library may have changed its size: \(found("C0002.MP4", in: "id-One", size: 6001))")
+        expect(found("C0002.MP4", in: "id-One", size: nil) == "Tuesday" && found("C0003.MP4", in: "id-One", size: nil) == "Friday", "with no size to go by, the clip's library first and then the others")
+        expect(found("C0009.MP4", in: "id-One", size: 5000) == "offline", "a file that is nowhere is not found")
+        for handle in held { try handle.close() }
+        try FileManager.default.removeItem(at: desk)
+
         print(failures == 0 ? "All caption checks passed." : "\(failures) caption checks failed.")
         exit(failures == 0 ? 0 : 1)
     }
