@@ -54,6 +54,8 @@ struct MixClip {
     /// A sound file with no picture: music, or a sound effect.
     var audioOnly = false
     var hasAudio = true
+    /// It holds other clips (a compound, multicam or synchronized clip) and has no sound file of its own to measure.
+    var nested = false
     var role: String?
     var audition = false
     /// The clip's volume over time, when Final Cut holds any. Its times are on the clip's own clock.
@@ -193,6 +195,31 @@ extension MixTimeline {
         return curved >= mix ? mix : curved
     }
 
+    /// True when a speed change changes nothing: its time map gives every moment from `start` to `end` as itself.
+    ///
+    /// Set back to normal speed, a clip can keep the effect (one in a real project of 496 clips had such a map). Until
+    /// 3.4.2 it still counted as a speed change, and the clip got its neighbours' Amount and not one of its own. The map
+    /// has to be exact to a thousandth of a second, cover the clip and run straight, or the speed change counts.
+    static func keepsTime(_ settings: Data?, from start: Double, to end: Double) -> Bool {
+        guard let settings, let xml = String(data: settings, encoding: .utf8),
+              let map = xml.range(of: "<parameter name=\"Time Map\""),
+              let close = xml.range(of: "</curve>", range: map.upperBound..<xml.endIndex) else { return false }
+        var moments = [Double]()
+        for point in xml[map.upperBound..<close.lowerBound].components(separatedBy: "<keypoint ").dropFirst() {
+            func value(_ name: String) -> String? {
+                guard let open = point.range(of: "<\(name)>"), let end = point.range(of: "</\(name)>", range: open.upperBound..<point.endIndex) else { return nil }
+                return String(point[open.upperBound..<end.lowerBound])
+            }
+            // A time is written as "value timescale flags epoch". Tangents of -1 are ones nobody has set.
+            let time = (value("time") ?? "").split(separator: " ").compactMap { Double($0) }
+            guard time.count >= 2, time[1] > 0, let plays = value("value").flatMap({ Double($0) }), abs(time[0] / time[1] - plays) < 0.001,
+                  value("inputTangentValue") == "-1", value("outputTangentValue") == "-1" else { return false }
+            moments.append(time[0] / time[1])
+        }
+        guard moments.count >= 2, let first = moments.min(), let last = moments.max() else { return false }
+        return first <= start + 0.001 && last >= end - 0.001
+    }
+
     static func switchedOff(_ settings: Data?) -> Bool {
         guard let settings, let xml = String(data: settings, encoding: .utf8),
               let parameter = xml.range(of: "<parameter name="),
@@ -228,7 +255,8 @@ private struct Reader {
 
     mutating func readAssets() {
         for asset in archive.members(archive.top["media"]?.uid) {
-            guard let identifier = archive.string(asset, "mediaIdentifier") else { continue }
+            // A compound clip's own timeline is not a file. Taken for one, it would be measured by a file inside it.
+            guard let identifier = archive.string(asset, "mediaIdentifier"), !archive.className(asset).hasPrefix("FFAnchored") else { continue }
             var reference = MediaReference()
             if let rep = archive.reference(asset, "originalMediaRep") {
                 reference.relativePath = archive.string(rep, "projectRelativePath")
@@ -300,13 +328,17 @@ private struct Reader {
 
     /// Items attached to a clip: titles, connected clips and connected storylines.
     private mutating func walkConnected(_ parent: Int, at parentTime: Double, range parentRange: (start: Double, duration: Double)) {
-        for item in archive.members(archive.reference(parent, "anchoredItems")) {
+        for hung in archive.members(archive.reference(parent, "anchoredItems")) {
+            // An audition stands for the clip it is showing, as in the main storyline. Until 3.4.2 one that hangs on a clip
+            // was passed over without a word, so music being tried out that way was never set.
+            let shown = archive.className(hung) == "FFAnchoredStack" ? archive.reference(hung, "activeVariant") : nil
+            let item = shown ?? hung
             // A connected storyline has no range of its own. Its clock starts at zero.
             let own = range(item)
             var time = parentTime
-            if let pair = parseTimeRange(archive.string(item, "anchorPair")) {
+            if let pair = parseTimeRange(archive.string(hung, "anchorPair") ?? archive.string(item, "anchorPair")) {
                 // The pair holds the item's own time first, then the matching time on the clip it hangs from.
-                time = parentTime + (pair.duration.seconds - parentRange.start) - (pair.start.seconds - (own?.start ?? 0))
+                time = parentTime + (pair.duration.seconds - parentRange.start) - (pair.start.seconds - ((range(hung) ?? own)?.start ?? 0))
             }
             let kind = archive.className(item)
             if kind == "FFAnchoredCollection", isStoryline(item) {
@@ -315,7 +347,7 @@ private struct Reader {
                 if kind == "FFAnchoredGeneratorComponent" {
                     title(item, at: time, duration: own.duration)
                 } else if kind == "FFAnchoredCollection" || kind == "FFAnchoredMediaComponent" {
-                    emit(item, at: time, row: .connected, pad: 0, audition: false)
+                    emit(item, at: time, row: .connected, pad: 0, audition: shown != nil)
                     walkConnected(item, at: time, range: own)
                 }
             }
@@ -391,6 +423,7 @@ private struct Reader {
         guard let component, let reference = archive.reference(component, "media"),
               let identifier = archive.string(reference, "mediaIdentifier"), var media = assets[identifier] else {
             clip.hasAudio = false
+            clip.nested = holdsClips(index, sound: component)
             clips.append(clip)
             return
         }
@@ -437,6 +470,20 @@ private struct Reader {
         clips.append(clip)
     }
 
+    /// Whether a clip for which no sound file was found is one that holds other clips: compound, multicam or synchronized.
+    /// Until 3.4.2 such a clip was counted as one without speech, and nothing said that it has to be opened.
+    ///
+    /// No copy of a real one has been looked at yet, so this only says yes to what can hardly be anything else: a clip or
+    /// an audition inside it, or a part with sound whose media is not among the files of the copy, which is also how the
+    /// caption command knows one (`SourceClip`). Pictures, titles and gaps are neither.
+    private func holdsClips(_ index: Int, sound component: Int?) -> Bool {
+        if let component, archive.fields(component)["hasAudio"]?.bool == true,
+           let reference = archive.reference(component, "media"), archive.string(reference, "mediaIdentifier") != nil { return true }
+        return archive.members(archive.reference(index, "containedItems")).contains { item in
+            archive.classes(item).contains("FFAnchoredCollection") || archive.className(item) == "FFAnchoredStack"
+        }
+    }
+
     /// The Loudness settings of the clip last looked at by `enhancements`.
     private var loudnessFound: (amount: Double, uniformity: Double)?
     private var isolationFound: Double?
@@ -449,10 +496,12 @@ private struct Reader {
         var seen = Set<Int>()
         var queue: [(Int, Int)] = [(clip, 0)]
         let skipped: Set<String> = ["$class", "media", "persistedAnchoredObject", "metadata", "videoEffects", "savedAnalyzingAudioEffects", "effects"]
+        let own = range(clip)
         while let (index, depth) = queue.popLast() {
             guard seen.insert(index).inserted, depth <= 7, seen.count < 600 else { continue }
             let item = archive.fields(index)
             for effect in archive.members(item["intrinsicEffects"]?.uid) {
+                if archive.string(effect, "displayName") == "Retiming", let own, MixTimeline.keepsTime(archive.field(effect, "channelData")?.data, from: own.start, to: own.start + own.duration) { continue }
                 if let name = archive.string(effect, "displayName"), !MixTimeline.switchedOff(archive.field(effect, "channelData")?.data) { names.insert(name) }
                 if archive.string(effect, "displayName") == "Compressor", let settings = MixTimeline.loudnessSettings(archive.field(effect, "channelData")?.data) {
                     loudnessFound = settings
