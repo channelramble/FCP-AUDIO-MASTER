@@ -22,7 +22,7 @@ final class MixDriver {
     let fcp: FinalCut
     let project: String
     let rate: Int
-    let totalFrames: Int
+    var totalFrames: Int
     private let scrollArea: AXUIElement
     /// The timeline's horizontal scroll bar. There is none while the whole timeline fits in the view, as after Zoom to Fit.
     private var bar: AXUIElement? { scrollArea.element("AXHorizontalScrollBar") }
@@ -710,6 +710,9 @@ final class MixDriver {
         var shows: Double?
     }
 
+    /// The clips whose Voice Isolation this run changed, or was about to. After a stopped run only these can differ.
+    private(set) var isolationBegun = Set<String>()
+
     /// The Voice Isolation check box of the Audio inspector, as accessibility describes it.
     static let isolationBox = "voice isolation check box"
 
@@ -736,12 +739,14 @@ final class MixDriver {
             func ticked() -> Bool { (control(box)?.attribute("AXValue") as? NSNumber)?.intValue == 1 }
             guard !selectionMoved() else { continue }
             if ticked() != target.on {
+                isolationBegun.insert(target.clip.id)
                 _ = control(box)?.press()
                 try await pause(600)
             }
             guard ticked() == target.on else { continue }
             var fine = true
             if target.on, let amount = target.amount {
+                isolationBegun.insert(target.clip.id)
                 let now = try await turn({ self.control("amount slider", after: box) }, shown: amountShown, to: amount, within: 0.5)
                 fine = now.map { abs($0 - amount) <= 0.6 } == true
             }

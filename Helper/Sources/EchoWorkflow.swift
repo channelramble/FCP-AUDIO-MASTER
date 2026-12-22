@@ -36,6 +36,8 @@ struct EchoFinding {
 @MainActor
 struct EchoReduction {
     var status: (String) -> Void = { _ in }
+    /// Called once, just before the first change to the project. A run stopped before that has changed nothing.
+    var began: () -> Void = {}
     /// When set, only measures and plans, writes its report here and changes nothing.
     var rehearsal: URL?
     var onlyProject: String?
@@ -51,6 +53,18 @@ struct EchoReduction {
         /// Why the clip is left alone. Empty when it gets the Amount.
         var note = ""
         var change = false
+    }
+
+    /// What the screen says when there was nothing to change. When clips were left alone it says so and why, in a few
+    /// words: until 3.4.2 it said that every clip had the Amount already, also when none had.
+    nonisolated static func unchanged(_ lines: [Line], amount: Int) -> String {
+        if amount == 0 { return "No clip has Voice Isolation from this command. Nothing changed." }
+        // The reason without what is particular to one clip, or said already.
+        let reasons = lines.filter { !$0.note.isEmpty }.map { $0.note.replacingOccurrences(of: " (to|at) -?[0-9]+( dB)?|, left .*$", with: "", options: .regularExpression) }
+        guard let most = Dictionary(grouping: reasons, by: { $0 }).values.max(by: { ($0.count, $1[0]) < ($1.count, $0[0]) }) else { return "Every dialogue clip already has Voice Isolation \(amount). Nothing changed." }
+        let there = lines.count - reasons.count
+        return "Nothing changed. " + (there > 0 ? "\(MixReport.count(there, "clip")) already at \(amount), " : "")
+            + "\(MixReport.count(reasons.count, "clip")) left alone\(most.count < reasons.count ? ", most of them" : ""): \(most[0])."
     }
 
     func run() async throws -> String {
@@ -177,7 +191,10 @@ struct EchoReduction {
             status("Reducing echo: choose the Amount…")
             guard let answer = await ask(finding) else { return "Cancelled. Nothing was changed." }
             chosen = answer
-            // The screen may have been up for a while. The plan stands only if the clips it names are as they were.
+        }
+        if rehearsal == nil {
+            // Listening took a while, and the screen may have been up for longer. The plan stands only if the clips it
+            // names are as they were.
             status("Reducing echo: reading “\(fcp.projectName)” again…")
             let fresh = try MixTimeline(clipboard: try await MixDriver.copyTimeline(fcp))
             let now = Dictionary(fresh.clips.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
@@ -185,7 +202,7 @@ struct EchoReduction {
                 guard let clip = now[line.clip.id] else { return false }
                 return clip.start == line.clip.start && clip.frames == line.clip.frames && clip.voiceIsolation == line.clip.voiceIsolation
             }
-            guard same else { throw CaptionError("The timeline was edited while the screen was up, so nothing was changed. Choose Reduce Project Echo again.") }
+            guard same else { throw CaptionError("The timeline was edited while \(amount == nil ? "the screen was up" : "the recordings were listened to"), so nothing was changed. Choose Reduce Project Echo again.") }
             timeline = fresh
         }
         let wanted = max(0, min(100, chosen))
@@ -198,7 +215,9 @@ struct EchoReduction {
         } else {
             for index in lines.indices where lines[index].note.isEmpty {
                 let clip = lines[index].clip
-                lines[index].change = !clip.voiceIsolation || abs((clip.isolationAmount ?? -9) - Double(wanted)) > 2
+                // The same distance the check after the run allows. It was 2 until 3.4.2, and an Amount typed close to the
+                // one there was not set.
+                lines[index].change = !clip.voiceIsolation || abs((clip.isolationAmount ?? -9) - Double(wanted)) > 1
             }
         }
         let changes = lines.filter(\.change)
@@ -217,20 +236,20 @@ struct EchoReduction {
             try copied.write(to: rehearsal.appendingPathComponent("timeline.archive"))
             return "Rehearsed: \(changes.count) of \(MixReport.count(lines.count, "dialogue clip")) would get Voice Isolation \(wanted)"
         }
-        guard !changes.isEmpty else {
-            return wanted == 0 ? "No clip has Voice Isolation from this command. Nothing changed." : "Every dialogue clip already has Voice Isolation \(wanted). Nothing changed."
-        }
+        guard !changes.isEmpty else { return Self.unchanged(lines, amount: wanted) }
 
         var notes = [String]()
         let driver = try MixDriver(fcp: fcp, rate: timeline.rate, totalFrames: timeline.totalFrames)
         driver.progress = status
         driver.known = timeline.clips.map { balance.target($0, 0) }
+        driver.totalFrames = max(timeline.totalFrames, 1)
         var undo = MixUndoRecord(project: fcp.projectName, date: Date(), entries: earlier?.entries ?? [])
         undo.seen = earlier?.seen
         var left = changes.map(\.clip)
         do {
             // Listening took a while. Make sure the editor is still on this project before anything is changed.
             try driver.checkProject()
+            began()
             if UserDefaults.standard.object(forKey: "balanceSnapshot") == nil || UserDefaults.standard.bool(forKey: "balanceSnapshot") {
                 await driver.closeInspector()
                 _ = fcp.area.set("AXFocused", kCFBooleanTrue)
@@ -272,8 +291,12 @@ struct EchoReduction {
                 status("Reducing echo: checking…")
                 timeline = try MixTimeline(clipboard: try await driver.snapshot())
                 let now = Dictionary(timeline.clips.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-                left = left.filter { clip in
-                    guard let after = now[clip.id] else { return true }
+                // The editor may work on while the run is under way. Each clip is looked for where it stands now, and one
+                // that was deleted is no longer part of the plan, nor something that failed.
+                driver.known = timeline.clips.map { balance.target($0, 0) }
+                driver.totalFrames = max(timeline.totalFrames, 1)
+                lines.removeAll { now[$0.clip.id] == nil }
+                left = left.compactMap { now[$0.id] }.filter { after in
                     if wanted == 0 { return after.voiceIsolation }
                     return !after.voiceIsolation || abs((after.isolationAmount ?? -9) - Double(wanted)) > 1
                 }
@@ -301,6 +324,11 @@ struct EchoReduction {
                 notes.append("Voice Isolation could not be set on \(MixReport.count(left.count, "clip")): " + left.prefix(6).map(\.name).joined(separator: ", ") + ". Run the command again to try \(left.count == 1 ? "it" : "them").")
             }
         } catch {
+            // Every clip of the plan went on record before the first one was touched. The ones the run never got to are as
+            // they were, and so is their entry: Voice Isolation the editor sets on them from here on is theirs.
+            let was = Dictionary((earlier?.entries ?? []).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            undo.entries = undo.entries.compactMap { driver.isolationBegun.contains($0.id) ? $0 : was[$0.id] }
+            if undo.entries.isEmpty { MixUndoRecord.remove(project: undo.project) } else { _ = undo.save() }
             await driver.restoreView(selecting: selection)
             throw error
         }
@@ -318,9 +346,11 @@ struct EchoReduction {
             NSWorkspace.shared.open(file, configuration: open, completionHandler: nil)
         }
         await driver.restoreView(selecting: selection)
-        let done = changes.count - left.count
-        if wanted == 0 { return "Took Voice Isolation off \(MixReport.count(done, "clip"))." }
-        return "Reduced echo on \(MixReport.count(done, "clip")) with Voice Isolation \(wanted). Report is in Movies › Audio Balance Reports"
+        let done = lines.filter(\.change).count - left.count
+        if done == 0, !left.isEmpty { return "Voice Isolation could not be \(wanted == 0 ? "taken off" : "set on") \(MixReport.count(left.count, "clip")), see the report." }
+        let missed = left.isEmpty ? "" : " \(left.count) could not be reached, see the report."
+        if wanted == 0 { return "Took Voice Isolation off \(MixReport.count(done, "clip"))." + missed }
+        return "Reduced echo on \(MixReport.count(done, "clip")) with Voice Isolation \(wanted)." + (left.isEmpty ? " Report is in Movies › Audio Balance Reports" : missed)
     }
 }
 

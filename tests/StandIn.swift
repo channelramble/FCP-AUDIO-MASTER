@@ -175,11 +175,12 @@ final class MixDriver {
 
     var progress: (String) -> Void = { _ in }
     var known = [ClipTarget]()
+    var totalFrames: Int
     let origin: Int? = 0
     let dropFrame = false
     private let project: String
 
-    init(fcp: FinalCut, rate: Int, totalFrames: Int) throws { project = fcp.projectName }
+    init(fcp: FinalCut, rate: Int, totalFrames: Int) throws { (project, self.totalFrames) = (fcp.projectName, totalFrames) }
 
     static func copyTimeline(_ fcp: FinalCut) async throws -> Data {
         guard fcp.projectName == StandIn.project else { throw CaptionError("The open project changed, so the run stopped. Changes made so far are kept.") }
@@ -254,9 +255,12 @@ final class MixDriver {
         return done
     }
 
+    private(set) var isolationBegun = Set<String>()
+
     func setIsolation(_ targets: [IsolationTarget]) async throws -> Set<String> {
         var done = Set<String>()
         for target in targets {
+            if let index = find(target.clip), !StandIn.unreachable.contains(StandIn.clips[index].id) { isolationBegun.insert(target.clip.id) }
             let made = try change(target.clip, target.on ? "Voice Isolation \(target.amount ?? -1)" : "Voice Isolation off") { clip in
                 clip.voiceIsolation = target.on
                 if target.on { clip.isolationAmount = target.amount ?? clip.isolationAmount ?? 0 }

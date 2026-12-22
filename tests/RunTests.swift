@@ -118,19 +118,29 @@ import AppKit
 
     static func said(_ run: () async throws -> String) async -> String {
         StandIn.begin()
+        begun = []
         do { return try await run() } catch { return error is CancellationError ? "Stopped." : error.localizedDescription }
     }
     @MainActor @discardableResult static func balance(_ scope: BalanceScope = .voices) async -> String {
         var balance = AudioBalance()
         balance.scope = scope
+        balance.began = { begun.append(StandIn.log.count) }
         return await said { try await balance.run() }
     }
-    @MainActor @discardableResult static func undo() async -> String { await said { try await AudioBalance().undo() } }
-    @MainActor @discardableResult static func echo(_ amount: Int) async -> String {
+    @MainActor @discardableResult static func undo() async -> String {
+        var balance = AudioBalance()
+        balance.began = { begun.append(StandIn.log.count) }
+        return await said { try await balance.undo() }
+    }
+    /// `asked` goes by the screen that asks for the Amount, answered at once.
+    @MainActor @discardableResult static func echo(_ amount: Int, asked: Bool = true) async -> String {
         var echo = EchoReduction()
-        echo.amount = amount
+        if asked { echo.ask = { _ in amount } } else { echo.amount = amount }
+        echo.began = { begun.append(StandIn.log.count) }
         return await said { try await echo.run() }
     }
+    /// How much had been done each time the last command said that it was about to change something: once, and nothing.
+    nonisolated(unsafe) static var begun = [Int]()
 
     static var record: MixUndoRecord? { MixUndoRecord.load(project: StandIn.project) }
 
@@ -450,6 +460,32 @@ import AppKit
         expectBack(start, "echo at two Amounts, Undo")
     }
 
+    /// An echo run that changes nothing says why, and an Amount typed close to the one there is still set.
+    @MainActor static func echoMessages() async {
+        fresh(talk().map { clip in var clip = clip; (clip.voiceIsolation, clip.isolationAmount) = (true, 60); return clip })
+        var said = await echo(45)
+        expect(said == "Nothing changed. 3 clips left alone: Voice Isolation already on.", "the editor's own Voice Isolation everywhere: \(said)")
+        fresh(talk().enumerated().map { index, clip in var clip = clip; clip.volume = -15 - Double(index); return clip })
+        said = await echo(45)
+        expect(said == "Nothing changed. 3 clips left alone: turned down as background.", "every clip turned down: \(said)")
+        StandIn.edit("A") { $0.voiceIsolation = true; $0.volume = 0; $0.isolationAmount = 45 }
+        said = await echo(45)
+        expect(said == "Nothing changed. 3 clips left alone, most of them: turned down as background.", "two reasons: \(said)")
+
+        fresh(talk())
+        await echo(45)
+        said = await echo(45)
+        expect(said == "Every dialogue clip already has Voice Isolation 45. Nothing changed.", "the same Amount again: \(said)")
+        StandIn.edit("C") { $0.volume = -15 }
+        said = await echo(45)
+        expect(said == "Nothing changed. 2 clips already at 45, 1 clip left alone: turned down as background.", "the same Amount, one clip turned down since: \(said)")
+        said = await echo(43)
+        expect(said.hasPrefix("Reduced echo on 2 clips") && StandIn["A"]?.isolationAmount == 43, "two points less: \(said)")
+        await echo(0)
+        said = await echo(0)
+        expect(said == "No clip has Voice Isolation from this command. Nothing changed.", "off, twice: \(said)")
+    }
+
     /// A stopped echo run has no claim on the clips it never got to.
     @MainActor static func stoppedEcho() async {
         for late in [false, true] {
@@ -461,6 +497,8 @@ import AppKit
             expect(said == "Stopped." && StandIn["A"]?.voiceIsolation == true && StandIn["C"]?.voiceIsolation == false, "stopped after the first clip: \(said)")
             StandIn.edit("C") { $0.voiceIsolation = true; $0.isolationAmount = 60 }
             (start["C"]!.voiceIsolation, start["C"]!.isolationAmount) = (true, 60)
+            said = await echo(45)
+            expect(StandIn["C"]?.isolationAmount == 60 && StandIn["B"]?.isolationAmount == 45, "the next echo run leaves the editor's own setting alone: \(said)")
             await undo()
             expectBack(start, "echo stopped, the editor's own Voice Isolation, Undo")
 
@@ -475,6 +513,172 @@ import AppKit
             await undo()
             expectBack(start, "echo at 45, stopped on the way to 70, cut, Undo")
         }
+    }
+
+    /// The editor works on while a run measures or changes clips.
+    @MainActor static func edits() async {
+        // Four clips of one recording and one length: after a deletion each stands where its neighbour stood.
+        func row() -> [MixClip] {
+            let talk = ["A", "B", "C", "D"].enumerated().map { place, id in clip(id, id == "C" ? "far.wav" : "near.wav", Double(place) * 4, 150) { $0.name = "IMG_1" } }
+            return talk + [music("M", at: 200, 330)]
+        }
+        let refused = "The timeline was edited while the balance was reading it, so nothing was changed. Choose the command again."
+        fresh(row())
+        await balance()
+        let set = originals()
+        expect(set["C"]!.loudnessAmount! > set["A"]!.loudnessAmount! + 5, "the quiet clip gets more Loudness than its neighbours")
+        func expectSet(_ ids: [String], _ what: String, line: Int = #line) {
+            for id in ids { expect(StandIn[id].map { changed($0, since: set[id]!).isEmpty } == true, "\(what): \(describe(StandIn[id])), not \(describe(set[id]))", line: line) }
+        }
+
+        // While it measures: a clip of the plan deleted, trimmed, or changed by hand.
+        let whileMeasuring: [(String, () -> Void)] = [("deleted", { StandIn.delete("A") }), ("cut", { StandIn.cut("A", at: 50, new: "A2") }), ("trimmed", { StandIn.edit("B") { $0.frames -= 40 } }),
+                                                      ("slipped", { StandIn.edit("B") { $0.sourceStart += 1; $0.curveOrigin += 1 } }), ("turned down", { StandIn.edit("B") { $0.volume = -4 } }),
+                                                      ("given Loudness", { StandIn.edit("B") { ($0.loudness, $0.loudnessAmount, $0.loudnessUniformity) = (true, 20, 50) } }), ("given a Gain effect", { StandIn.edit("B") { $0.gain = 3 } })]
+        for (what, edit) in whileMeasuring {
+            fresh(row())
+            StandIn.afterReading = (1, edit)
+            let said = await balance()
+            expect(said == refused && StandIn.changes == 0 && record == nil && begun.isEmpty, "a clip \(what) while measuring: \(said) \(StandIn.log)")
+        }
+        // Clips that only moved are found where they are now, and what is not in the plan may change.
+        fresh(row())
+        StandIn.afterReading = (1, {
+            StandIn.clips.insert(clip("X", "music.wav", 3, 77) { $0.name = "IMG_1" }, at: 0)
+            StandIn.layOut()
+            StandIn.edit("M") { $0.volume = -8 }
+        })
+        var said = await balance()
+        expect(said.hasPrefix("Balanced 4 clips."), "clips that moved while measuring: \(said)")
+        expectSet(["A", "B", "C", "D"], "clips that moved while measuring")
+        expect(StandIn["M"]?.volume == -8 && StandIn["X"]?.volume == 0 && StandIn["X"]?.loudness == false, "what is not in the plan stays as the editor has it: \(describe(StandIn["M"]))")
+        await undo()
+        expect(StandIn["M"]?.volume == -8, "also after Undo")
+
+        // While it changes clips. The first four changes are volumes, the next four Loudness.
+        for count in [1, 4, 5, 8] {
+            fresh(row())
+            StandIn.afterChanges = (count, { StandIn.delete("A") })
+            said = await balance()
+            expect(said.hasPrefix("Balanced 3 clips. Report"), "a clip deleted after \(count) changes: \(said)")
+            expectSet(["B", "C", "D"], "a clip deleted after \(count) changes")
+            expect(!StandIn.log.contains { $0.hasPrefix("M") }, "nothing else is touched")
+
+            fresh(row())
+            let start = originals(["B2": "B"])
+            StandIn.afterChanges = (count, { StandIn.cut("B", at: 60, new: "B2") })
+            await balance()
+            expectSet(["A", "C", "D"], "a clip cut after \(count) changes")
+            await undo()
+            expectBack(start, "a clip cut after \(count) changes, Undo")
+        }
+
+        // Undo and the echo command.
+        for count in [1, 4, 5] {
+            fresh(row())
+            var start = originals(["B2": "B"])
+            await balance()
+            StandIn.afterChanges = (count, { StandIn.delete("A"); StandIn.cut("B", at: 60, new: "B2") })
+            said = await undo()
+            // With five changes made, the clip was cut when it was back already.
+            expect(said == "Put back \(count == 5 ? 3 : 4) clips" && record?.entries.contains { $0.id != "A" } != true, "a clip deleted and one cut after \(count) changes of Undo: \(said)")
+            expectBack(start, "edited after \(count) changes of Undo")
+
+            fresh(row())
+            start = originals(["B2": "B"])
+            StandIn.unreachable = ["D"]
+            StandIn.afterChanges = (min(count, 3), { StandIn.delete("A"); StandIn.cut("B", at: 60, new: "B2"); StandIn.unreachable = [] })
+            said = await echo(45)
+            expect(said.hasPrefix("Reduced echo on 3 clips with Voice Isolation 45. Report"), "a clip deleted and one cut during an echo run: \(said)")
+            expect(StandIn.clips.allSatisfy { $0.id == "M" ? !$0.voiceIsolation : $0.isolationAmount == 45 }, "the clips that are left have it: \(StandIn.clips.map(describe))")
+            await undo()
+            expectBack(start, "edited during an echo run, Undo")
+        }
+        for asked in [true, false] {
+            fresh(row())
+            StandIn.afterReading = (1, { StandIn.delete("A") })
+            said = await echo(45, asked: asked)
+            expect(said.hasPrefix("The timeline was edited while ") && said.hasSuffix(", so nothing was changed. Choose Reduce Project Echo again.") && StandIn.changes == 0 && record == nil && begun.isEmpty,
+                   "a clip deleted while the echo command listens: \(said)")
+        }
+    }
+
+    /// The message at the end counts what could not be reached or was left alone.
+    @MainActor static func messages() async {
+        func closing(_ scope: BalanceScope, _ changed: Int, missed: Int = 0, alone: [String] = []) -> String { AudioBalance.closing(scope, changed: changed, missed: missed, alone: alone) }
+        for (said, wanted) in [
+            (closing(.voices, 0), "Audio already balanced. Nothing changed."),
+            (closing(.music, 0), "Music already balanced. Nothing changed."),
+            (closing(.voices, 12), "Balanced 12 clips. Report is in Movies › Audio Balance Reports"),
+            (closing(.music, 1), "Balanced 1 music clip. Report is in Movies › Audio Balance Reports"),
+            (closing(.voices, 12, missed: 2), "Balanced 12 clips. 2 could not be reached, see the report."),
+            (closing(.voices, 0, missed: 1), "1 clip could not be balanced, see the report."),
+            (closing(.music, 0, missed: 2), "2 music clips could not be balanced, see the report."),
+            (closing(.music, 0, alone: ["keyframes"]), "No music was changed. 1 left alone (keyframes), see the report."),
+            (closing(.music, 2, alone: ["missing file", "keyframes", "keyframes"]), "Balanced 2 music clips. 3 left alone (keyframes, missing file), see the report."),
+            (closing(.voices, 0, alone: ["missing file", "missing file"]), "No clip was changed. 2 left alone (missing file), see the report."),
+            (closing(.music, 3, missed: 1, alone: ["speed change"]), "Balanced 3 music clips. 1 could not be reached, 1 left alone (speed change), see the report."),
+            (closing(.music, 0, missed: 1, alone: ["speed change"]), "1 music clip could not be balanced, 1 left alone (speed change), see the report."),
+        ] { expect(said == wanted, "“\(said)” should be “\(wanted)”") }
+
+        // Two of three clips cannot be selected, in two runs.
+        fresh(talk())
+        StandIn.unreachable = ["A", "B"]
+        var said = await balance()
+        expect(said == "Balanced 1 clip. 2 could not be reached, see the report.", "two clips out of reach: \(said)")
+        said = await balance()
+        expect(said == "2 clips could not be balanced, see the report.", "and again: \(said)")
+        StandIn.unreachable = ["A"]
+        said = await balance()
+        expect(said == "Balanced 1 clip. 1 could not be reached, see the report.", "one of them can be reached now: \(said)")
+
+        // Music that is left alone, next to a short sound effect with keyframes, which is no concern of the command's.
+        let effect = clip("E", "far.wav", 0, 60) { $0.name = "Effect"; $0.row = .connected; $0.start = 10; $0.audioOnly = true; keyed(&$0) }
+        fresh(talk() + [music("M", at: 60, 330) { keyed(&$0, 0, -6) }, effect])
+        said = await balance(.music)
+        expect(said == "No music was changed. 1 left alone (keyframes), see the report.", "music with keyframes: \(said)")
+        fresh(talk() + [music("M", at: 60, 330) { keyed(&$0, 0, -6) }, music("N", at: 400, 330), music("O", at: 400, 330) { $0.name = "Lost"; $0.media = recordings["gone.wav"] },
+                        music("P", at: 420, 330) { $0.retimed = true }, effect])
+        said = await balance(.music)
+        expect(said == "Balanced 1 music clip. 3 left alone (keyframes, missing file, speed change), see the report.", "music of every kind: \(said)")
+        said = await balance()
+        expect(said.hasPrefix("Balanced 3 clips. Report"), "none of which concerns the voices: \(said)")
+        fresh(talk().map { clip in var clip = clip; if clip.id != "A" { clip.media = recordings["gone.wav"] }; return clip })
+        said = await balance()
+        expect(said == "Balanced 1 clip. 2 left alone (missing file), see the report.", "two recordings missing: \(said)")
+        said = await balance()
+        expect(said == "No clip was changed. 2 left alone (missing file), see the report.", "and again: \(said)")
+
+        // The echo command.
+        fresh(talk())
+        StandIn.unreachable = ["A", "B"]
+        said = await echo(45)
+        expect(said == "Reduced echo on 1 clip with Voice Isolation 45. 2 could not be reached, see the report.", "echo, two clips out of reach: \(said)")
+        said = await echo(45)
+        expect(said == "Voice Isolation could not be set on 2 clips, see the report.", "echo again: \(said)")
+        StandIn.unreachable = []
+        await echo(45)
+        StandIn.unreachable = ["A", "B"]
+        said = await echo(0)
+        expect(said == "Took Voice Isolation off 1 clip. 2 could not be reached, see the report.", "off, two clips out of reach: \(said)")
+    }
+
+    /// Each command says once that it is about to change something: before the copy of the project is made, and not at
+    /// all when there is nothing to change.
+    @MainActor static func announced() async {
+        UserDefaults.standard.register(defaults: ["balanceSnapshot": true])
+        defer { UserDefaults.standard.register(defaults: ["balanceSnapshot": false]) }
+        fresh(talk() + [music("M", at: 100, 330)])
+        for (name, command) in [("voices", { await balance() }), ("music", { await balance(.music) }), ("echo", { await echo(45) })] as [(String, @MainActor () async -> String)] {
+            var said = await command()
+            expect(begun == [0] && StandIn.log.first == "menu Edit > Snapshot Project", "\(name): \(begun), \(said), \(StandIn.log.first ?? "nothing done")")
+            said = await command()
+            expect(begun.isEmpty && StandIn.log.isEmpty, "\(name), again: \(begun), \(said)")
+        }
+        await undo()
+        expect(begun == [0] && !StandIn.log.isEmpty, "Undo: \(begun)")
+        await undo()
+        expect(begun.isEmpty, "nothing to undo: \(begun)")
     }
 
     @MainActor static func main() async {
@@ -496,6 +700,11 @@ import AppKit
         await evenedLines()
         await keyframedByHand()
         await echoPieces()
+        await stoppedEcho()
+        await echoMessages()
+        await edits()
+        await messages()
+        await announced()
         print(failures == 0 ? "All run checks passed in \(String(format: "%.1f", Date().timeIntervalSince(began))) s." : "\(failures) run checks failed.")
         if failures > 0 { try? FileManager.default.removeItem(at: home); exit(1) }
     }
