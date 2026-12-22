@@ -89,6 +89,47 @@ import AppKit
         began = Date()
         expect((35.8...36.2).contains(after(limit.ends) + 1), "and the rest of it afterwards: \(after(limit.ends)) s")
 
+        // The clipboard is borrowed twice, for the copy and for the paste, and not while listening. A caption that was given up on
+        // does not borrow it any more.
+        let board = NSPasteboard.withUniqueName(), clipType = NSPasteboard.PasteboardType(finalCutClipboardType), loans = ClipboardLoan(board)
+        func put(_ text: String) { board.clearContents(); board.setString(text, forType: .string) }
+        func putClip(_ name: String) { board.clearContents(); board.setData(Data(name.utf8), forType: clipType) }
+        /// A caption's use of the clipboard, in the order of `CaptionWorkflow.run`: copy, listen, paste.
+        func caption(_ name: String, listening seconds: Double) -> Task<String, Never> {
+            Task { @MainActor in
+                do {
+                    let copy = try loans.borrow()
+                    defer { loans.end(copy) }
+                    putClip(name)
+                    let read = board.data(forType: clipType).map { String(decoding: $0, as: UTF8.self) } ?? "nothing"
+                    loans.end(copy)
+                    // Listening does not stop when it is given up on.
+                    let until = Date().addingTimeInterval(seconds)
+                    while Date() < until { try? await Task.sleep(nanoseconds: 10_000_000); await Task.yield() }
+                    let paste = try loans.borrow()
+                    defer { loans.end(paste) }
+                    putClip("captions for " + name)
+                    return "pasted " + read
+                } catch { return error is CancellationError ? "given up" : "\(error)" }
+            }
+        }
+        put("the editor's")
+        let calm = caption("one", listening: 0.3)
+        try await Task.sleep(nanoseconds: 100_000_000)
+        expect(board.string(forType: .string) == "the editor's", "while it listens the editor's clipboard is in place")
+        put("copied meanwhile")
+        let calmly = await calm.value
+        expect(calmly == "pasted one" && board.string(forType: .string) == "copied meanwhile", "and what is copied then stays: \(calmly), \(board.string(forType: .string) ?? "nothing")")
+        let overtaken = caption("two", listening: 0.6)
+        try await Task.sleep(nanoseconds: 100_000_000)
+        overtaken.cancel()
+        let newer = caption("three", listening: 0.2)
+        let newest = await newer.value
+        put("copied after")
+        let old = await overtaken.value
+        expect(newest == "pasted three" && old == "given up" && board.string(forType: .string) == "copied after", "a caption given up on leaves the clipboard alone: \(newest), \(old), \(board.string(forType: .string) ?? "nothing")")
+        board.releaseGlobally()
+
         // Whisper that takes a minute. Until 3.4.2 the server had 40 seconds and the tool after it 40 more, and at 45 the caption
         // was given up on, Apple's words with it.
         let desk = FileManager.default.temporaryDirectory.appendingPathComponent("listening-tests-\(UUID().uuidString)")
