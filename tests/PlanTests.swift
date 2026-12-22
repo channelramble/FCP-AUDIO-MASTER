@@ -58,6 +58,7 @@ import AppKit
         typedLevels()
         distortion()
         musicLeftAlone()
+        await unheard()
         print(failures == 0 ? "All plan checks passed." : "\(failures) plan checks failed.")
         exit(failures == 0 ? 0 : 1)
     }
@@ -272,5 +273,52 @@ import AppKit
         fixed.music = -37
         text = report(MixPlanner.limit(MixPlanner.decideAll([talk, song], levels: both, frameSeconds: frame, targets: fixed), to: .music), fixed, scope: .music)
         expect(text.contains("Music: 1 clip, 1 changed, set to a fixed level.") && !text.contains("under the speech"), "nor with a level set by hand: \(text)")
+    }
+
+    /// A sound file that could be talking and cannot be listened to is left alone by both commands, and named.
+    @MainActor static func unheard() async {
+        // The program's own file stands in for the recordings. It is there, and is never read: no recognizer knows the language.
+        guard let file = Bundle.main.executableURL, let mark = try? file.bookmarkData() else { expect(false, "no file to stand in for a recording"); return }
+        func recording(_ name: String, _ path: String, at start: Int = 0, frames: Int) -> MixClip {
+            var one = clip(name, path, at: start, frames: frames, sound: true)
+            one.media?.bookmark = mark
+            return one
+        }
+        // A voice-over in two pieces, the second with no pause that would give it away, one with Loudness on, and a song.
+        var marked = recording("marked", "marked.wav", at: 2400, frames: 300)
+        marked.loudness = true
+        var timeline = MixTimeline(frame: RationalTime(1, 30))
+        timeline.clips = [clip("talk", "talk.mov", frames: 3000), recording("part one", "vo.wav", frames: 1800), recording("part two", "vo.wav", at: 1800, frames: 300), marked, recording("song", "song.mp3", frames: 3000)]
+        let before = timeline
+        let levels = ["talk": measured(-22, floor: -55, peak: -8), "part one": measured(-20, floor: -60, peak: -6), "part two": measured(-20, floor: -32, peak: -6),
+                      "marked": measured(-20, floor: -60, peak: -6), "song": measured(-14, floor: -20, peak: -1)]
+        var balance = AudioBalance()
+        balance.language = "zz-ZZ"
+        do { try await balance.findNarration(in: &timeline, levels: levels, editor: 0) } catch { expect(false, "a file that cannot be listened to does not stop the run: \(error)") }
+
+        let set = music(timeline.clips, levels), spoken = voices(timeline.clips, levels)
+        expect(set.decisions[1].change == 0 && set.decisions[2].change == 0, "the music command leaves both pieces alone: \(set.decisions.map(\.change))")
+        expect(set.decisions[4].kind == .music && set.decisions[4].change < 0, "music that could not be talking is still set: \(set.decisions[4].change)")
+        expect(spoken[1].loudness == nil && spoken[1].change == 0 && spoken[2].loudness == nil && spoken[2].change == 0, "the voices command leaves them alone too: \(spoken.map(\.change))")
+        expect(spoken[3].loudness != nil && spoken[0].loudness != nil, "a voice by the editor's own hand needs no listening")
+        for text in [report(set.decisions, set.targets, scope: .music), report(spoken, scope: .voices)] {
+            let lines = text.split(separator: "\n").filter { $0.contains("part one") || $0.contains("part two") }
+            expect(lines.count == 2 && lines.allSatisfy { $0.contains("could not be listened to") && $0.contains("does not support zz-ZZ") }, "the report names them with the reason: \(lines)")
+        }
+        // With nothing else to balance the voices report takes another road to its end, and names them there as well.
+        let only = report(voices([timeline.clips[1]], levels), scope: .voices)
+        expect(only.contains("part one: ") && only.contains("could not be listened to"), "also when it is all there is: \(only)")
+
+        // A run that is stopped while it listens stops there, and is not told that the file could not be listened to.
+        let stopped = Task { @MainActor () -> Bool in
+            var copy = before
+            var run = AudioBalance()
+            run.language = "zz-ZZ"
+            run.status = { _ in withUnsafeCurrentTask { $0?.cancel() } }
+            do { try await run.findNarration(in: &copy, levels: levels, editor: 0) } catch { return error is CancellationError }
+            return false
+        }
+        let didStop = await stopped.value
+        expect(didStop, "a stopped run stops")
     }
 }

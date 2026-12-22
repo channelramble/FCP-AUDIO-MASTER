@@ -68,6 +68,8 @@ struct MixClip {
     var partOfMusic = false
     /// A sound file that turned out to be someone talking: a voice-over. It is balanced as speech.
     var narration = false
+    /// Why a sound file that could be someone talking could not be listened to. Such a clip is left alone.
+    var unheard: String?
     /// Identifies the media file, to find other clips cut from it.
     var mediaKey: String? {
         guard let media, media.relativePath != nil || media.fileSize != nil else { return nil }

@@ -126,6 +126,8 @@ enum MixPlanner {
             return decision
         }
         if clip.retimed { decision.note = "has a speed change, left as it is"; return decision }
+        // Neither command may guess here: taken for music a voice-over is turned far down, taken for a voice a song gets Loudness.
+        if let why = clip.unheard { decision.note = "could be someone talking, but could not be listened to, left as it is (\(why))"; return decision }
         if clip.loudness && targets.keepLoudness { decision.note = "has Loudness on, left as it is"; return decision }
 
         let existing = clip.gain ?? 0

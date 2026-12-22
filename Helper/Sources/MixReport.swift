@@ -58,7 +58,7 @@ enum MixReport {
         let tracks = Set(decisions.map(\.clip).filter(isTrack).compactMap(\.mediaKey))
         let found = decisions.compactMap { decision -> (clip: MixClip, why: String)? in
             let clip = decision.clip
-            guard isTrack(clip) || (isMusic(clip) && clip.mediaKey.map(tracks.contains) == true) else { return nil }
+            guard isTrack(clip) || clip.unheard != nil || (isMusic(clip) && clip.mediaKey.map(tracks.contains) == true) else { return nil }
             switch decision.kind {
             case .skipped: return (clip, decision.note)
             case .muted: return (clip, String(format: "turned down to %.0f dB, which counts as muted, left as it is", clip.volume))
@@ -158,6 +158,7 @@ enum MixReport {
                 limits += short.prefix(15).map { "    \(time($0.clip.start))  \($0.clip.name)  about \(String(format: "%.0f", wanted.speech - ($0.loudness?.expectedPeak ?? 0))) dB under" }
             }
             let failed = decisions.filter { $0.note == "Loudness could not be set" }
+            limits += decisions.filter { $0.clip.unheard != nil && $0.kind == .skipped }.sorted { $0.clip.start < $1.clip.start }.map { "\(time($0.clip.start))  \($0.clip.name): \($0.note)" }
             if !failed.isEmpty { limits.append("Loudness could not be set on: " + failed.prefix(10).map { "\($0.clip.name) at \(time($0.clip.start))" }.joined(separator: ", ")) }
             let distorted = dialled.filter { hitFullLevel($0.levels) }
             if !distorted.isEmpty { limits.append("\(count(distorted.count, "clip")) hit full level in the recording itself. Nothing removes that distortion.") }

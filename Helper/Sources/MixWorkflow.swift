@@ -63,7 +63,10 @@ struct AudioBalance {
     }
 
     /// Marks the sound files that are someone talking. Without this a voice-over would be set as low as music.
+    /// One that could be talking and cannot be listened to is marked as that (`MixClip.unheard`) and left alone. Until 3.4.2
+    /// it was taken for music, and turned far down, without a word: on a new Mac with no network, for one.
     func findNarration(in timeline: inout MixTimeline, levels: [String: ClipLevels], editor: pid_t) async throws {
+        var listened = Set<String>()
         for index in timeline.clips.indices {
             let clip = timeline.clips[index]
             let seconds = Double(clip.frames) * timeline.frameSeconds
@@ -75,15 +78,31 @@ struct AudioBalance {
             status("Balancing audio: listening to “\(clip.name)”…")
             // Half a minute is enough to tell talking from music.
             let from = clip.sourceStart, length = min(seconds, 30)
-            guard let heard = try? await Transcriber.words(in: url, from: from, to: from + length, language: language) else { continue }
+            let heard: [SpokenWord]
+            do {
+                heard = try await Transcriber.words(in: url, from: from, to: from + length, language: language)
+            } catch {
+                // A run that was stopped stops here. One file that cannot be listened to does not stop it.
+                try Task.checkCancellation()
+                timeline.clips[index].unheard = error.localizedDescription
+                continue
+            }
             let inside = CaptionBuilder.words(heard, from: from, to: from + length)
             let confidence = inside.isEmpty ? 0 : inside.map(\.confidence).reduce(0, +) / Double(inside.count)
             timeline.clips[index].narration = MixPlanner.isNarration(words: inside.count, confidence: confidence, seconds: length)
+            if let key = clip.mediaKey { listened.insert(key) }
         }
         // One file is one thing: when any piece of it is narration, every piece is, however short.
         let spoken = Set(timeline.clips.filter(\.narration).compactMap(\.mediaKey))
         for index in timeline.clips.indices where timeline.clips[index].audioOnly && timeline.clips[index].role != "music" {
             if let key = timeline.clips[index].mediaKey, spoken.contains(key) { timeline.clips[index].narration = true }
+        }
+        // The same goes for a file no piece of which could be listened to: every piece is left alone. Where one piece was
+        // heard, or carries a voice enhancement, that settles it for the file.
+        var unheard = [String: String]()
+        for clip in timeline.clips { if let key = clip.mediaKey, let why = clip.unheard, !listened.contains(key), !spoken.contains(key) { unheard[key] = why } }
+        for index in timeline.clips.indices where timeline.clips[index].audioOnly && timeline.clips[index].role != "music" {
+            if let key = timeline.clips[index].mediaKey { timeline.clips[index].unheard = unheard[key] }
         }
     }
 
