@@ -43,14 +43,18 @@ enum LevelsDialog {
             let (alert, speech, limit) = screen(levels, message: message)
             NSApp.activate(ignoringOtherApps: true)
             guard alert.runModal() == .alertFirstButtonReturn else { return nil }
-            guard let typedSpeech = BalanceLevels.parse(speech.stringValue), let typedLimit = BalanceLevels.parse(limit.stringValue) else {
-                message = "Type each level as a number, such as -5.5."
-                continue
-            }
-            levels = BalanceLevels(speech: typedSpeech, limit: typedLimit)
-            if let problem = levels.problem { message = problem; continue }
-            return levels
+            (levels, message) = read(speech: speech.stringValue, limit: limit.stringValue, before: levels)
+            if message == nil { return levels }
         }
+    }
+
+    /// The levels two typed fields come to, and what is wrong with them in words, if anything is. A field that cannot be
+    /// read leaves its level as it was, and only its own: until 3.4.2 a slip in one field put the other back too.
+    nonisolated static func read(speech: String, limit: String, before: BalanceLevels) -> (BalanceLevels, String?) {
+        let typedSpeech = BalanceLevels.parse(speech), typedLimit = BalanceLevels.parse(limit)
+        let levels = BalanceLevels(speech: typedSpeech ?? before.speech, limit: typedLimit ?? before.limit)
+        guard typedSpeech != nil, typedLimit != nil else { return (levels, "Type each level as a number, such as -5.5.") }
+        return (levels, levels.problem)
     }
 
     /// The screen itself: an alert with a field for each level.

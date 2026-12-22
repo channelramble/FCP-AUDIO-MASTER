@@ -555,6 +555,15 @@ import AppKit
         expect(BalanceLevels().speech == -5.5 && BalanceLevels().limit == -4, "the screen starts at -5.5 and -4")
         expect(BalanceLevels.parse("-5.5") == -5.5 && BalanceLevels.parse(" −4 dB ") == -4 && BalanceLevels.parse("5,5") == -5.5, "levels are read however they are typed")
         expect(BalanceLevels.parse("loud") == nil && BalanceLevels.parse("") == nil, "words are not a level")
+        // The levels screen comes back when a field cannot be read. The other field keeps what was typed in it.
+        var typed = LevelsDialog.read(speech: "-7", limit: "-4..5", before: BalanceLevels())
+        expect(typed.0 == BalanceLevels(speech: -7, limit: -4) && typed.1 != nil, "a slip in one level leaves the other as typed: \(typed)")
+        typed = LevelsDialog.read(speech: "-7", limit: "-4.5", before: typed.0)
+        expect(typed.0 == BalanceLevels(speech: -7, limit: -4.5) && typed.1 == nil, "and once it is put right both are used: \(typed)")
+        expect(LevelsDialog.read(speech: "-3", limit: "-4", before: BalanceLevels()).1 != nil, "a pair that cannot be used is said to be so")
+        // Final Cut's inspector writes numbers the way the Mac's region does.
+        expect(MixDriver.number(in: "42.0") == 42 && MixDriver.number(in: "42,0") == 42 && MixDriver.number(in: "−3,5 dB") == -3.5 && MixDriver.number(in: "-3.5") == -3.5, "a number with a comma is the same number")
+        expect(MixDriver.number(in: "") == nil && MixDriver.number(in: "–") == nil, "and nothing is no number")
         expect(BalanceLevels(speech: -3, limit: -4).problem != nil && BalanceLevels(speech: -5.5, limit: -4).problem == nil, "speech cannot sit above the limiter")
 
         // Echo: how fast the sound dies away after a phrase. Bursts of noise stand in for phrases, each followed by a
@@ -673,6 +682,9 @@ import AppKit
         expect(CaptionFonts.nearest(to: CaptionFonts.Face(name: "SFProDisplay-Bold", style: "Bold", weight: 9), in: avenir)?.name == "AvenirNext-Bold", "Bold stays Bold in another family")
         expect(CaptionFonts.nearest(to: CaptionFonts.Face(name: "X-Black", style: "Black", weight: 12), in: avenir)?.name == "AvenirNext-Heavy", "with no such style, the nearest weight")
         expect(CaptionFonts.nearest(to: CaptionFonts.Face(name: "X-Book", style: "Book", weight: 5), in: avenir)?.name == "AvenirNext-Regular", "upright before italic")
+        let standard = CaptionFonts.missingNote(CaptionStyle.titleFont, standardInstalled: false)
+        expect(standard.contains("SF Pro is not on this Mac") && !standard.contains("Captions get"), "a missing SF Pro is not promised as its own replacement: \(standard)")
+        expect(CaptionFonts.missingNote("Gone-Bold", standardInstalled: true).contains("Captions get SF Pro Display Bold") && CaptionFonts.missingNote("Gone-Bold", standardInstalled: false).contains("neither is SF Pro"), "nor for another font when it is missing too")
         expect(CaptionFonts.nearest(to: nil, in: avenir)?.name == "AvenirNext-Bold" && CaptionFonts.nearest(to: nil, in: []) == nil, "a new family starts on Bold")
         expect(CaptionFonts.installed("Helvetica-Bold") && !CaptionFonts.installed("NoSuchFont-Nowhere"), "which fonts are on this Mac")
         expect(CaptionFonts.place(of: "Helvetica-Bold")?.family == "Helvetica" && CaptionFonts.place(of: "NoSuchFont-Nowhere") == nil, "a font's family")

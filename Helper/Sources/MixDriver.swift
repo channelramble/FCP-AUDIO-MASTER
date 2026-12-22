@@ -175,9 +175,10 @@ final class MixDriver {
             try checkProject()
             let before = timelineWidth
             try await fcp.choose(["View", "Zoom In"])
-            try await pause(700)
-            guardCount += 1
+            // Counted at once: a run stopped during the pause has to take this step back too.
             zoomSteps += 1
+            guardCount += 1
+            try await pause(700)
             if timelineWidth <= before * 1.05 { break }
         }
     }
@@ -592,8 +593,12 @@ final class MixDriver {
     /// The number a control shows, whether it holds a number or text such as "42.0".
     private func number(_ element: AXUIElement?) -> Double? {
         guard let value = element?.attribute("AXValue") else { return nil }
-        if let number = value as? NSNumber { return number.doubleValue }
-        return Double((value as? String ?? "").replacingOccurrences(of: "−", with: "-").filter { "0123456789.-".contains($0) })
+        return (value as? NSNumber)?.doubleValue ?? Self.number(in: value as? String ?? "")
+    }
+
+    /// The number in a field's text. In many regions it is written with a comma: until 3.4.2 "42,0" was read as 420.
+    nonisolated static func number(in text: String) -> Double? {
+        Double(text.replacingOccurrences(of: "−", with: "-").replacingOccurrences(of: ",", with: ".").filter { "0123456789.-".contains($0) })
     }
 
     /// Homes a slider in on the value the text field beside it shows.
@@ -717,15 +722,13 @@ final class MixDriver {
     func setVolume(_ targets: [(ClipTarget, Double)]) async throws -> Set<String> {
         guard !targets.isEmpty else { return [] }
         var done = Set<String>()
-        func shown() -> Double? {
-            guard let value = control("volume scrubber")?.attribute("AXValue") else { return nil }
-            return (value as? NSNumber)?.doubleValue ?? Double((value as? String ?? "").replacingOccurrences(of: "−", with: "-"))
-        }
+        func shown() -> Double? { number(control("volume scrubber")) }
         for (target, decibels) in targets {
             guard try await select(target) else { continue }
             try await pause(250)
             try await openAudioInspector()
-            guard let slider = control("volume slider") else { continue }
+            // With nothing to go by the slider is not moved: its first step alone would leave the clip at +6 dB.
+            guard let slider = control("volume slider"), shown() != nil else { continue }
             // The slider's travel is not linear in decibels, so home in on the value the inspector reports.
             var low = 0.0, high = 4.0
             for _ in 0..<16 {

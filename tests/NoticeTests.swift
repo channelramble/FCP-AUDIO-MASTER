@@ -25,6 +25,14 @@ import AppKit
         notice.show("Notice test: done", lasting: 0.4)
         await wait(0.8)
         expect(!notice.isShowing, "and the last result goes away")
+        // While one of the helper's windows is up the main thread is inside it, and only the run loop's modal mode turns.
+        func modal(_ seconds: Double) {
+            let end = Date() + seconds
+            while Date() < end { RunLoop.main.run(mode: .modalPanel, before: end) }
+        }
+        notice.show("Notice test: beside a window", lasting: 0.4)
+        modal(0.9)
+        expect(!notice.isShowing, "a result goes away while a window is up too")
         notice.hide()
         print(failures == 0 ? "All notice checks passed." : "\(failures) notice checks failed.")
         exit(failures == 0 ? 0 : 1)

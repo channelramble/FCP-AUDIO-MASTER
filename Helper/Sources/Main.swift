@@ -237,7 +237,7 @@ final class CaptionService: NSObject, NSApplicationDelegate {
     @objc(quoteCaptions:userData:error:)
     func quoteCaptions(_ pasteboard: NSPasteboard, userData: String?, error: AutoreleasingUnsafeMutablePointer<NSString?>) {
         fromService = true
-        guard !asking else { notice.show("Close the FCP Audio Master window first.", lasting: 4); return }
+        guard !asking else { pointToWindow(); return }
         if job != nil {
             // A caption still being made: a second press waits for it, unless it has been at it too long to be healthy.
             guard let captionBegan, Date().timeIntervalSince(captionBegan) > 8 else {
@@ -263,16 +263,28 @@ final class CaptionService: NSObject, NSApplicationDelegate {
         }
     }
 
+    /// A command was chosen while one of the helper's windows waits for an answer. The helper has no icon in the Dock to
+    /// find that window by, and it may be on another desktop, so it is brought here. Until 3.4.2 five of the six commands
+    /// did nothing at all then.
+    private func pointToWindow() {
+        if let window = NSApp.modalWindow {
+            window.collectionBehavior.insert(.moveToActiveSpace)
+            NSApp.activate(ignoringOtherApps: true)
+            window.makeKeyAndOrderFront(nil)
+        }
+        notice.show("Close the FCP Audio Master window first.", lasting: 4)
+    }
+
     /// Customize Captions: the font and size new captions get. Final Cut waits on this call, so the window comes up
     /// after it returns.
     @objc(customizeCaptions:userData:error:)
     func customizeCaptions(_ pasteboard: NSPasteboard, userData: String?, error: AutoreleasingUnsafeMutablePointer<NSString?>) {
         fromService = true
+        guard !asking else { pointToWindow(); return }
         if job != nil {
             notice.show(captionBegan != nil ? "A caption is being made. Choose Customize Captions again in a moment." : "A balance is running. Choose Customize Captions when it has finished.", lasting: 4)
             return
         }
-        guard !asking else { return }
         asking = true
         exit?.invalidate()
         DispatchQueue.main.async { [self] in
@@ -290,12 +302,14 @@ final class CaptionService: NSObject, NSApplicationDelegate {
     func balanceAudio(_ pasteboard: NSPasteboard, userData: String?, error: AutoreleasingUnsafeMutablePointer<NSString?>) {
         // Choosing the same command again while it runs stops it. Choosing another one does not: it only says what is running.
         fromService = true
+        // Before anything else: while the echo window is up its run counts as running, and choosing the command again to
+        // find that window stopped the run instead.
+        guard !asking else { pointToWindow(); return }
         if let job {
             if captionBegan != nil { notice.show("A caption is being made. Choose the command again in a moment.", lasting: 4) }
             else if userData == running { job.cancel() } else { notice.show("Another balance is still running. Choose it again to stop it, or wait.", lasting: 4) }
             return
         }
-        guard !asking else { return }
         running = userData
         // Echo has its own run. It asks for its Amount once it has measured the room.
         if userData == "echo" {
@@ -364,6 +378,11 @@ final class CaptionService: NSObject, NSApplicationDelegate {
                 echo.rehearsal = rehearsal
                 echo.onlyProject = onlyProject
                 echo.amount = echoAmount
+                echo.ask = { [weak self] finding in
+                    self?.asking = true
+                    defer { self?.asking = false }
+                    return EchoDialog.ask(finding)
+                }
                 report("Reducing echo…", final: false)
                 report(try await echo.run(), final: true)
             } catch {

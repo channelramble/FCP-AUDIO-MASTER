@@ -84,8 +84,17 @@ enum Updater {
     static var installed: URL? {
         let running = Bundle.main.bundleURL
         guard running.path.contains("/AppTranslocation/") else { return running }
-        return FileManager.default.urls(for: .applicationDirectory, in: [.localDomainMask, .userDomainMask])
-            .map { $0.appendingPathComponent(appName) }.first(where: isRunningBuild)
+        return choice(among: FileManager.default.urls(for: .applicationDirectory, in: [.localDomainMask, .userDomainMask])
+            .map { $0.appendingPathComponent(appName) }.filter(isRunningBuild))
+    }
+
+    /// Two accounts of one Mac can each have installed the same build. The copy this account may change is its own.
+    /// Until 3.4.2 the first one counted, which was the other account's, and updates were off.
+    static func choice(among copies: [URL]) -> URL? { copies.first(where: canReplace) ?? copies.first }
+
+    /// Whether this account may put another app in an app's place.
+    static func canReplace(_ app: URL) -> Bool {
+        FileManager.default.isWritableFile(atPath: app.deletingLastPathComponent().path) && FileManager.default.isWritableFile(atPath: app.path)
     }
 
     /// Whether an app on disk is the very build that is running: the same hash of its code.
@@ -110,9 +119,7 @@ enum Updater {
         // A test copy carries no Services commands. Putting the release in its place would list every command twice.
         guard Bundle.main.object(forInfoDictionaryKey: "NSServices") != nil else { return "this is a test copy" }
         guard requirement() != nil else { return "this build is not signed by a developer certificate" }
-        guard FileManager.default.isWritableFile(atPath: bundle.deletingLastPathComponent().path), FileManager.default.isWritableFile(atPath: bundle.path) else {
-            return "the app's folder cannot be written to"
-        }
+        guard canReplace(bundle) else { return "the app's folder cannot be written to" }
         return nil
     }
 
@@ -199,6 +206,13 @@ enum Updater {
     private static let lock = NSLock()
     nonisolated(unsafe) private static var looked = false
 
+    /// Whether it is time to look again: a day after the last look. A last look that lies ahead was made while the Mac's
+    /// clock was wrong. Until 3.4.2 no update was looked for until that date had come.
+    static func due(_ last: Date?, now: Date = Date()) -> Bool {
+        guard let last else { return true }
+        return last > now || now.timeIntervalSince(last) >= 86_400
+    }
+
     /// Looks for an update in the background when it is time to: once a day, and once per launch at most.
     static func lookSoon() {
         guard reason == nil else { return }
@@ -207,7 +221,7 @@ enum Updater {
         looked = true
         lock.unlock()
         guard !already else { return }
-        if let last = UserDefaults.standard.object(forKey: "updateChecked") as? Date, Date().timeIntervalSince(last) < 86_400, staged() == nil { return }
+        guard due(UserDefaults.standard.object(forKey: "updateChecked") as? Date) || staged() != nil else { return }
         Task.detached(priority: .utility) {
             let outcome = await stage()
             CaptionLog.note("update: \(outcome)")

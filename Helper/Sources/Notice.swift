@@ -55,9 +55,11 @@ final class Notice {
         panel?.setFrame(NSRect(x: area.midX - width / 2, y: area.minY + 90, width: width, height: 44), display: true)
         panel?.orderFrontRegardless()
         if let seconds {
-            timer = Timer.scheduledTimer(withTimeInterval: seconds, repeats: false) { [weak self] _ in
-                Task { @MainActor in self?.hide() }
-            }
+            // In every mode of the run loop, and done on the spot: while one of the helper's windows is up neither an
+            // ordinary timer nor a task gets a turn, and until 3.4.2 the message stayed until the window was closed.
+            let timer = Timer(timeInterval: seconds, repeats: false) { [weak self] _ in MainActor.assumeIsolated { self?.hide() } }
+            RunLoop.main.add(timer, forMode: .common)
+            self.timer = timer
         }
     }
 

@@ -37,6 +37,18 @@ import Foundation
             expect(Updater.isRunningBuild(own), "a program knows its own build on disk")
         }
         expect(!Updater.isRunningBuild(URL(fileURLWithPath: "/bin/ls")) && !Updater.isRunningBuild(URL(fileURLWithPath: "/nowhere/at/all.app")), "and takes no other for it")
+        // Two accounts of one Mac can each have the same build: the copy this account may change is the one to update.
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("updater-tests-\(getpid())"), files = FileManager.default
+        let theirs = folder.appendingPathComponent("theirs/Helper.app"), mine = folder.appendingPathComponent("mine/Helper.app")
+        for app in [theirs, mine] { try? files.createDirectory(at: app, withIntermediateDirectories: true) }
+        try? files.setAttributes([.posixPermissions: 0o555], ofItemAtPath: theirs.deletingLastPathComponent().path)
+        expect(!Updater.canReplace(theirs) && Updater.canReplace(mine), "an app in a folder that cannot be written to cannot be replaced")
+        expect(Updater.choice(among: [theirs, mine]) == mine && Updater.choice(among: [theirs]) == theirs && Updater.choice(among: []) == nil, "the copy that can be replaced is the one, before one that cannot")
+        try? files.setAttributes([.posixPermissions: 0o755], ofItemAtPath: theirs.deletingLastPathComponent().path)
+        try? files.removeItem(at: folder)
+        let now = Date()
+        expect(Updater.due(nil, now: now) && Updater.due(now - 86_401, now: now) && !Updater.due(now - 3600, now: now), "an update is looked for once a day")
+        expect(Updater.due(now + 45 * 86_400, now: now), "and at once when the last look lies ahead, made while the clock was wrong")
         // This test program is no installed, signed helper, so it must refuse to update itself.
         expect(Updater.reason != nil, "a program that is not the installed app does not update: \(Updater.reason ?? "nil")")
         expect(Updater.apply() == nil, "and puts nothing in place")

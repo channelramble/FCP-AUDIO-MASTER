@@ -24,7 +24,13 @@ if [[ -n "$free" ]] && (( free < 1500000 )); then
 fi
 print 'Fetching the speech model that makes captions more accurate (1.1 GB, once).'
 print 'This is the last step. Control-C stops it: everything else is installed, and running the installer again carries on.'
-if ! /usr/bin/curl --location --fail --silent --show-error --progress-bar --continue-at - --retry 3 --output "$part" "$url"; then
+# --silent would hide the progress bar as well, and a window that shows nothing for minutes looks stuck.
+fetch() { /usr/bin/curl --location --fail --progress-bar --retry 3 "$@" --output "$part" "$url"; }
+fetch --continue-at -
+code=$?
+# 33: something on the way cannot carry on where a download stopped, so this one starts afresh.
+if (( code == 33 )); then /bin/rm -f "$part"; fetch; code=$?; fi
+if (( code )); then
   print 'The model could not be fetched just now. Captions work without it.'
   print "Run this again later to fetch it: ${0:A}"
   exit 0

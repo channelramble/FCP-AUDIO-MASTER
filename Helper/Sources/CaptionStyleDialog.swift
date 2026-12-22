@@ -30,8 +30,18 @@ enum CaptionFonts {
         return (family, style)
     }
 
-    /// The name people know a font by, as "SF Pro Display Bold".
-    static func displayName(_ name: String) -> String { NSFont(name: name, size: 12)?.displayName ?? name }
+    /// The name people know a font by, as "SF Pro Display Bold". One that is not on this Mac has only its PostScript
+    /// name to go by, except for the captions' own.
+    static func displayName(_ name: String) -> String {
+        NSFont(name: name, size: 12)?.displayName ?? (name == CaptionStyle.titleFont ? "SF Pro Display Bold" : name)
+    }
+
+    /// What to say under a font that is chosen and not on this Mac.
+    static func missingNote(_ name: String, standardInstalled: Bool = installed(CaptionStyle.titleFont)) -> String {
+        if name == CaptionStyle.titleFont { return "SF Pro is not on this Mac, so Final Cut shows captions in a font of its own choice. Choose a font here, or install SF Pro from developer.apple.com/fonts." }
+        if standardInstalled { return "This font is not on this Mac. Captions get SF Pro Display Bold until it is installed, or another is chosen." }
+        return "This font is not on this Mac, and neither is SF Pro, which captions get instead. Choose another."
+    }
 
     /// The face of a family to switch to from another: the same style if it has one, else the nearest weight, upright
     /// before italic.
@@ -153,7 +163,7 @@ enum CaptionStyleDialog {
             preview.font = font ?? CaptionStyle.titleFont
             preview.size = percent
             if let missing, font == missing {
-                note.stringValue = "This font is not on this Mac. Captions get SF Pro Display Bold until it is installed, or another is chosen."
+                note.stringValue = CaptionFonts.missingNote(missing)
             } else if let font, !CaptionFonts.installed(font) {
                 note.stringValue = "This font is not on this Mac."
             } else {
