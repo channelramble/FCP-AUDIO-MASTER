@@ -1480,6 +1480,16 @@ import AppKit
             await undo()
             expectBack(start, "a clip with its own volume put in during \(name)")
         }
+        // A copy of a balanced clip, put in just before Voice Isolation is set. It goes back to what its original had.
+        fresh(row())
+        let before = originals(["N": "C"])
+        await balance()
+        StandIn.afterReading = (2, { var copy = StandIn["C"]!; copy.id = "N"; StandIn.clips.insert(copy, at: 1); StandIn.layOut() })
+        await echo(45)
+        StandIn.afterReading = nil
+        expect(StandIn["N"].map { $0.voiceIsolation && $0.loudness } == true, "a copy put in during an echo run got what was meant for another: \(describe(StandIn["N"]))")
+        await undo()
+        expectBack(before, "a copy of a balanced clip put in during an echo run")
         // Stopped with nothing astray. What the editor sets by hand from then on is theirs, also where it looks like a step.
         fresh(row())
         StandIn.stop = (2, false)
