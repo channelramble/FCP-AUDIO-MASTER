@@ -493,7 +493,14 @@ struct AudioBalance {
             if !dial.isEmpty {
                 for decision in dial {
                     remember(decision.clip.id)
-                    if let index = undo.entries.firstIndex(where: { $0.id == decision.clip.id }) { undo.entries[index].dialled = true }
+                    guard let index = undo.entries.firstIndex(where: { $0.id == decision.clip.id }) else { continue }
+                    // A 2.x balance only switched Loudness off, and its entry says no more than that it was on. The Amount
+                    // and Uniformity are still on the clip then, and this is the last moment to note them down.
+                    if undo.entries[index].dialled != true, undo.entries[index].loudness, undo.entries[index].amount == nil {
+                        undo.entries[index].amount = decision.clip.loudnessAmount
+                        undo.entries[index].uniformity = decision.clip.loudnessUniformity
+                    }
+                    undo.entries[index].dialled = true
                 }
                 try save()
                 for round in 0..<3 where !dial.isEmpty {
