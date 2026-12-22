@@ -42,6 +42,13 @@ enum MixReport {
         return lines.joined(separator: "\n") + "\n"
     }
 
+    /// Whether a recording hit full level. A one-channel file is measured as it plays, 6 dB under what is in the file, so
+    /// that is added back. Until 3.4.2 it was not, and no one-channel recording was ever named.
+    static func hitFullLevel(_ levels: ClipLevels?) -> Bool {
+        guard let levels else { return false }
+        return levels.peak + (levels.oneChannel ? 6.02 : 0) >= -0.2
+    }
+
     /// `origin` and `dropFrame` describe the project's timecode, when known, so the times match Final Cut's display.
     static func text(project: String, timeline: MixTimeline, decisions: [MixDecision], gains: [String: Int], offline: [String], notes: [String], targets: MixTargets,
                      origin: Int = 0, dropFrame: Bool = false, scope: BalanceScope = .voices, wanted: BalanceLevels = BalanceLevels()) -> String {
@@ -119,7 +126,7 @@ enum MixReport {
             }
             let failed = decisions.filter { $0.note == "Loudness could not be set" }
             if !failed.isEmpty { limits.append("Loudness could not be set on: " + failed.prefix(10).map { "\($0.clip.name) at \(time($0.clip.start))" }.joined(separator: ", ")) }
-            let distorted = dialled.filter { ($0.levels?.peak ?? -99) >= -0.2 }
+            let distorted = dialled.filter { hitFullLevel($0.levels) }
             if !distorted.isEmpty { limits.append("\(count(distorted.count, "clip")) hit full level in the recording itself. Nothing removes that distortion.") }
             if !offline.isEmpty { limits.append("Media not found for: " + offline.prefix(10).joined(separator: ", ")) }
             if !limits.isEmpty { lines.append("NOT FIXED BY THIS"); lines += limits; lines.append("") }
@@ -166,7 +173,7 @@ enum MixReport {
                 "    \(time($0.clip.start))  \($0.clip.name)  \(String(format: "%.0f", targets.speech - ($0.levelAfter ?? 0))) dB under\($0.note.isEmpty ? "" : " (\($0.note))")"
             }
         }
-        let distorted = decisions.filter { ($0.kind == .speech || $0.kind == .ambience) && ($0.levels?.peak ?? -99) >= -0.2 }
+        let distorted = decisions.filter { ($0.kind == .speech || $0.kind == .ambience) && hitFullLevel($0.levels) }
         if !distorted.isEmpty {
             let total = distorted.reduce(0.0) { $0 + seconds($1.clip.frames) }
             limits.append("\(count(distorted.count, "clip")) (\(Int(total / 60)) min \(Int(total) % 60) s) hit full level in the recording itself. Lowering \(distorted.count == 1 ? "it" : "them") does not remove that distortion.")

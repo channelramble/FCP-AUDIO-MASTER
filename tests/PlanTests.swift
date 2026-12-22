@@ -56,6 +56,7 @@ import AppKit
         muted()
         musicWithLoudness()
         typedLevels()
+        distortion()
         print(failures == 0 ? "All plan checks passed." : "\(failures) plan checks failed.")
         exit(failures == 0 ? 0 : 1)
     }
@@ -209,5 +210,20 @@ import AppKit
             expect(BalanceLevels(speech: speech, limit: limit).problem?.contains("8 dB") == true, "speech \(speech) under a limiter of \(limit) is refused: \(BalanceLevels(speech: speech, limit: limit).problem ?? "taken")")
         }
         expect(BalanceLevels(speech: -3, limit: -4).problem?.contains("above the limiter") == true && BalanceLevels(speech: -50, limit: -4).problem?.contains("-40") == true, "the other refusals say what they did")
+    }
+
+    /// A recording that hit full level is named, on one channel as on two.
+    static func distortion() {
+        for (peak, isFull) in [(0.0, true), (-1.0, false)] {
+            let file = measured(-10, floor: -40, peak: peak)
+            for levels in [file, file.playedFromOneChannel] {
+                let take = clip("take", "take.mov")
+                let modern = report(voices([take], ["take": levels]), scope: .voices)
+                expect(modern.contains("1 clip hit full level in the recording itself") == isFull, "\(levels.oneChannel ? "one channel" : "two channels") with a peak of \(peak) in the file")
+                // The report of the method before 3.0.
+                let older = report(MixPlanner.decideAll([take], levels: ["take": levels], frameSeconds: frame, targets: targets), scope: .voices)
+                expect(older.contains("hit full level in the recording itself") == isFull, "the older report, \(levels.oneChannel ? "one channel" : "two channels") with a peak of \(peak)")
+            }
+        }
     }
 }
