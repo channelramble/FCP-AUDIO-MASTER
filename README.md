@@ -189,7 +189,7 @@ defaults write com.channelramble.sf-outline-captions.quotes captionSpellings -di
 
 No recognizer gets everything. On a hard project (a quiet voice off camera, in a noisy shop) about four captions in ten needed no edit at all. A clear voice near the microphone does much better.
 
-If a caption ever fails to appear, press ⇧⌘J again. A caption that has not finished after 45 seconds is given up on by itself, and a long clip gets 15 % of its length on top of that. `~/Library/Logs/FCP Audio Master.log` records how long each step of every caption took.
+If a caption ever fails to appear, press ⇧⌘J again. A caption that has not finished after 45 seconds is given up on by itself. A long clip gets 15 % of its length on top of that, and the time macOS takes to fetch its speech model for a new language does not count. `~/Library/Logs/FCP Audio Master.log` records how long each step of every caption took.
 
 A clip that already has its SF Outline captions is left alone, so a second keypress cannot stack duplicates. Delete its captions first to caption it again. The helper goes by the words and where they stand, so a voice-over connected to a captioned clip, or a clip under a captioned voice-over, still gets captions of its own.
 

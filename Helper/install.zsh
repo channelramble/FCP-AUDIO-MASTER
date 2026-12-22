@@ -76,6 +76,15 @@ target="$folder/$name"
 if [[ -e "$target" ]]; then
   verify_bundle "$target" || { print -u2 "A different or modified app is at $target. Move it aside before installing."; exit 1; }
 fi
+# A copy in the home folder may have updated itself and be newer than both. Then it is the one to install: the second
+# copy is removed below, and until 3.4.2 the newest app went with it.
+spare="$HOME/Applications/$name"
+if [[ "$folder" == "$common" && -w "$folder" && ! "$spare" -ef "$target" ]] && verify_bundle "$spare" 2>/dev/null &&
+   newer "$(version_of "$spare")" "$release" && newer "$(version_of "$spare")" "$(version_of "$target")"; then
+  print "Using ${name:r} $(version_of "$spare") from $HOME/Applications, which is newer than this release ($release)."
+  candidate="$spare"
+  release=$(version_of "$spare")
+fi
 installed=$(version_of "$target")
 if newer "$installed" "$release"; then
   # The helper updates itself, so it can be newer than the download it once came from, and people run that installer

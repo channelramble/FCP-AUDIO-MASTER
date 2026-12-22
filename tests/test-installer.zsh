@@ -73,9 +73,10 @@ settings() {
   /usr/bin/plutil -insert FFSomething -string x "$folder/$id.plist"
   if [[ -n "${2:-}" ]]; then /usr/bin/plutil -insert FFDefaultSubtitleEffect -string "$2" "$folder/$id.plist"; fi
 }
-# there <name> [version]: a helper is in this Mac's Applications folder already, of another version when one is named.
+# there <name> [version] [folder]: a helper is in this Mac's Applications folder already, or in another folder of the
+# case, of another version when one is named.
 there() {
-  local place="$root/$1/Applications/$app"
+  local place="$root/$1/${3:-Applications}/$app"
   /usr/bin/ditto "$built" "$place"
   if [[ -n "${2:-}" ]]; then
     /usr/bin/plutil -replace CFBundleShortVersionString -string "$2" "$place/Contents/Info.plist"
@@ -123,6 +124,8 @@ prepare missing;  settings missing
 prepare old;      settings old
 prepare newer;    settings newer;   there newer 99.0
 prepare older;    settings older;   there older 3.3.0
+prepare moved;    settings moved;   there moved 3.3.0;  there moved 99.0 home/Applications
+prepare twice;    settings twice;   there twice 99.0;   there twice 3.3.0 home/Applications
 prepare beside;   settings beside;  there beside;       /bin/chmod 555 "$root/beside/Applications"
 prepare behind;   settings behind;  there behind 3.3.0; /bin/chmod 555 "$root/behind/Applications"
 prepare closed;   settings closed
@@ -147,6 +150,8 @@ WITHOUT_FINAL_CUT="$root/nowhere.app" run missing &
 run old &
 run newer &
 run older &
+run moved &
+run twice &
 run beside &
 run behind &
 run closed "(deny file-read-data (subpath \"$root/closed/release\"))(allow file-read-data (literal \"$root/closed/release/Install.command\"))" &
@@ -188,6 +193,10 @@ status_is old 1; says old 'needs macOS 26 or later, and this Mac has 15.7'; [[ -
 release=$(/usr/bin/plutil -extract CFBundleShortVersionString raw "$built/Contents/Info.plist")
 status_is newer 0; version_in newer Applications 99.0; says newer 'Kept FCP Audio Master 99.0, which is newer'; says newer 'Done.'
 status_is older 0; version_in older Applications "$release"; helper_in older Applications; silent older 'Kept FCP'
+
+# A copy in both Applications folders: the newest of them stays, in the common one, and the other goes.
+for case in moved twice; do status_is $case 0; helper_in $case Applications; version_in $case Applications 99.0; nothing_in $case home/Applications; says $case 'Removed the second copy'; done
+says moved 'which is newer than this release'; says twice 'Kept FCP Audio Master 99.0, which is newer'
 
 # An account that may not change Applications, on a Mac where another account installed the helper. The same version is
 # used as it is, with no second copy. An older one stays whole, and what is started and named is this account's own.
