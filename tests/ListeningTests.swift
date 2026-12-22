@@ -35,6 +35,21 @@ import AppKit
         let mumbled = SecondOpinion.timed(["I", "was", "going", "to", "say", "that", "today."], beside: said([(0, 0.3, "I"), (3.0, 3.1, " uh"), (6.0, 6.5, " today.")]), from: 0, to: 7)
         expect(mumbled.count == 7 && mumbled[1].start <= 3.0 && mumbled[5].end - mumbled[1].start >= 1.0 && mumbled[1].start > 0.3 && mumbled[5].end <= 6.0, "words are not pressed into less time than they take: \(mumbled.map { String(format: "%@ %.2f-%.2f", $0.text, $0.start, $0.end) })")
 
+        // A clip too long for one of Whisper's windows is heard in pieces, each cut in a pause. Until 3.4.2 it was heard whole,
+        // and what was said across the border of two windows was lost.
+        func pieces(_ heard: [SpokenWord], _ start: Double, _ end: Double) -> [(start: Double, end: Double)] { SecondOpinion.pieces(heard, from: start, to: end) }
+        func row(_ count: Int, _ start: (Int) -> Double) -> [SpokenWord] { (0..<count).map { SpokenWord(text: "word\($0)", start: start($0), end: start($0) + 0.28, confidence: 0.9) } }
+        expect(pieces([], 5, 33).count == 1, "a clip that fits in one window stays whole")
+        let breaths = row(330) { Double($0) * 0.3 + Double($0 / 20) * 0.7 }     // twenty words, then a breath of 0.7 s
+        for (what, words, end) in [("breaths", breaths, 111.0), ("no pause at all", row(400) { Double($0) * 0.3 }, 120.0), ("nothing heard", [], 100.0), ("half a second too long", breaths, 28.5),
+                                   ("a long silence", row(66) { Double($0) * 0.3 } + said([(75, 76, "Bye")]), 90.0)] {
+            let cut = pieces(words, 0, end)
+            expect(cut.first?.start == 0 && cut.last?.end == end && zip(cut, cut.dropFirst()).allSatisfy { $0.end == $1.start }, "\(what): the pieces cover the clip")
+            expect(cut.allSatisfy { $0.end - $0.start <= 28.001 && $0.end - $0.start >= 6.9 }, "\(what): none is too long, and none is a scrap: \(cut)")
+            expect(cut.dropLast().allSatisfy { piece in !words.contains { $0.start < piece.end && $0.end > piece.end } }, "\(what): no word is cut in two: \(cut)")
+        }
+        expect(pieces(breaths, 0, 111).dropLast().allSatisfy { piece in !breaths.contains { $0.end > piece.end - 0.3 && $0.start < piece.end + 0.3 } }, "a breath is preferred to the gap between two words")
+
         // The limit on a caption: 45 seconds, and 15 % of the clip's length once that is known. Whisper's share ends before it,
         // early enough to paste what Apple heard.
         var limit = CaptionLimit(), began = limit.began
@@ -174,6 +189,20 @@ import AppKit
         let quick = await whisper(within: 20)
         expect(quick.words == "Hello from Whisper." && !asked(), "Whisper's words when it answers in time: \(quick)")
         WhisperServer.shared.stop()
+        // A long clip: every piece is asked for by itself. One that Whisper has no time left for keeps Apple's words.
+        let lengthy = try Transcriber.write((0..<(16_000 * 50)).map { Int16(8000 * sin(Double($0) / 12)) }.withUnsafeBytes { Data($0) })
+        let greetings = said([(1, 1.5, "Good"), (1.5, 2, " morning."), (24, 25, " Hi."), (44, 44.5, " Good"), (44.5, 45, " night.")])
+        func both(within seconds: Double) async -> String? {
+            await SecondOpinion.words(beside: greetings, media: lengthy, from: 0, to: 50, language: "en-US", until: Date().addingTimeInterval(seconds))?.map { $0.text.trimmingCharacters(in: .whitespaces) }.joined(separator: " ")
+        }
+        let whole = await both(within: 20)
+        expect(whole == "Hello from Whisper. Hello from Whisper.", "both pieces are heard: \(whole ?? "nothing")")
+        try slow(3)
+        WhisperServer.shared.stop()
+        let half = await both(within: 6)
+        expect(half == "Hello from Whisper. Good night.", "the piece there was no time for keeps Apple's words: \(half ?? "nothing")")
+        WhisperServer.shared.stop()
+        try FileManager.default.removeItem(at: lengthy)
         try slow(60)
         let late = await whisper(within: 5)
         expect(late.words == nil && (4.5...6.5).contains(late.seconds) && !asked(), "a server that does not answer is left at the deadline, and the tool is not begun then: \(late)")

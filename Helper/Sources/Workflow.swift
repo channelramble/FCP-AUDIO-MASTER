@@ -26,8 +26,12 @@ struct CaptionWorkflow {
                                                  : "Select one speaking clip, then press ⇧⌘J.")
         }
         let item = TimelineItem(element)
-        guard !item.isTitle, element.role == "AXLayoutItem", !item.start.isEmpty, !item.end.isEmpty else {
+        guard !item.isTitle, element.role == "AXLayoutItem" else {
             throw CaptionError("That is a title. Click the speaking clip under it, then press ⇧⌘J.")
+        }
+        // Final Cut gives no timecode for a clip that is only a few points wide. Until 3.4.2 such a clip was called a title.
+        guard !item.start.isEmpty, !item.end.isEmpty else {
+            throw CaptionError("“\(item.name)” is too narrow to work with at this zoom. Zoom in on it (⌘+), then press ⇧⌘J again.")
         }
         let existing = fcp.captions()
         status("Captioning “\(item.name)”…")
