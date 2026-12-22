@@ -187,7 +187,7 @@ final class MixDriver {
         return StandIn.read()
     }
     func snapshot() async throws -> Data { try await Self.copyTimeline(try FinalCut()) }
-    func checkProject() throws { if project != StandIn.project { throw CaptionError("The open project changed, so the run stopped. Changes made so far are kept.") } }
+    func checkProject() throws { try Task.checkCancellation(); if project != StandIn.project { throw CaptionError("The open project changed, so the run stopped. Changes made so far are kept.") } }
     func zoom(toPointsPerFrame points: Double) async throws {}
     func calibrate(with targets: [ClipTarget]) async throws {}
     func peekOrigin(with targets: [ClipTarget]) {}

@@ -2,6 +2,42 @@ import Foundation
 
 /// Writes the plain-text report of an audio balance, including a review of the timeline for likely mistakes.
 enum MixReport {
+    /// What the screen says in place of where the report is, when it could not be written.
+    static let unsaved = "The report could not be saved in Movies."
+
+    /// Writes a report into Movies › Audio Balance Reports. `kind` tells the commands' reports apart. Nil when it could not
+    /// be written, and then the message at the end sends nobody looking for it, as it did until 3.4.2.
+    static func save(_ text: String, project: String, kind: String = "", date: Date = Date(),
+                     movies: URL = FileManager.default.urls(for: .moviesDirectory, in: .userDomainMask)[0]) -> URL? {
+        let folder = movies.appendingPathComponent("Audio Balance Reports", isDirectory: true)
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let stamp = DateFormatter()
+        stamp.locale = Locale(identifier: "en_US_POSIX")
+        stamp.dateFormat = "yyyy-MM-dd HHmm"
+        // A file name holds 255 bytes, and one that begins with a dot is hidden.
+        var name = project.replacingOccurrences(of: "/", with: "-")
+        if name.hasPrefix(".") { name = "-" + name.dropFirst() }
+        while name.utf8.count > 200 { name.removeLast() }
+        let file = folder.appendingPathComponent("\(name) \(stamp.string(from: date))\(kind.isEmpty ? "" : " " + kind).txt")
+        return (try? text.write(to: file, atomically: true, encoding: .utf8)) == nil ? nil : file
+    }
+
+    /// The lines about clips nothing is known about, because their sound could not be heard. `done` is what the command
+    /// does with a clip, as in "balanced".
+    static func unheard(nested: [MixClip], unreadable: [String], done: String, does: String, time: (Int) -> String) -> [String] {
+        var lines = [String]()
+        if !nested.isEmpty {
+            lines.append("\(count(nested.count, "clip")) \(nested.count == 1 ? "holds" : "hold") other clips (compound, multicam or synchronized), which are not \(done) from here. Open \(nested.count == 1 ? "it" : "each") in Final Cut and \(does) the clips inside:")
+            lines += nested.prefix(15).map { "    \(time($0.start))  \($0.name)" }
+            if nested.count > 15 { lines.append("    and \(nested.count - 15) more") }
+        }
+        if !unreadable.isEmpty {
+            lines.append("Could not read the sound of: " + unreadable.prefix(10).joined(separator: ", ") + (unreadable.count > 10 ? " and \(unreadable.count - 10) more" : "")
+                         + ". The files are there. Either FCP Audio Master may not open their folder (System Settings › Privacy & Security › Files & Folders), or macOS cannot play them.")
+        }
+        return lines
+    }
+
     /// Timeline timecode for a frame counted from the start of the project, as Final Cut shows it.
     /// `origin` is the frame count of the timecode the project starts at. Drop-frame timecode is written with a semicolon.
     static func timecode(frame: Int, rate: Int, origin: Int = 0, dropFrame: Bool = false) -> String {
@@ -82,17 +118,7 @@ enum MixReport {
         if !notes.isEmpty { lines.append("") }
 
         // Clips nothing is known about, because their sound could not be heard.
-        var unheard = [String]()
-        let nested = timeline.clips.filter(\.nested)
-        if !nested.isEmpty {
-            unheard.append("\(count(nested.count, "clip")) \(nested.count == 1 ? "holds" : "hold") other clips (compound, multicam or synchronized), which are not balanced from here. Open \(nested.count == 1 ? "it" : "each") in Final Cut and balance the clips inside:")
-            unheard += nested.prefix(15).map { "    \(time($0.start))  \($0.name)" }
-            if nested.count > 15 { unheard.append("    and \(nested.count - 15) more") }
-        }
-        if !unreadable.isEmpty {
-            unheard.append("Could not read the sound of: " + unreadable.prefix(10).joined(separator: ", ") + (unreadable.count > 10 ? " and \(unreadable.count - 10) more" : "")
-                           + ". The files are there. Either FCP Audio Master may not open their folder (System Settings › Privacy & Security › Files & Folders), or macOS cannot play them.")
-        }
+        let unheard = Self.unheard(nested: timeline.clips.filter(\.nested), unreadable: unreadable, done: "balanced", does: "balance", time: time)
 
         // What changed.
         let speech = decisions.filter { $0.kind == .speech }

@@ -622,9 +622,17 @@ import AppKit
         // A piece cut from a clip the echo command set is known by its recording, its place in it and the Amount it carries.
         var echoEntry = MixUndoEntry(id: "a", name: "A", volume: 0, gain: nil, loudness: false)
         echoEntry.isolated = true; echoEntry.isolation = false; echoEntry.isolationSet = 45; echoEntry.isolationMedia = "m"; echoEntry.isolationStart = 10; echoEntry.isolationSeconds = 8; echoEntry.echoOnly = true
-        let echoRecord = MixUndoRecord(project: "p", date: Date(), entries: [echoEntry])
-        expect(echoRecord.isolationParent(media: "m", sourceStart: 12, seconds: 3, amount: 45)?.id == "a", "a piece inside the stretch, with the Amount, is the command's")
-        expect(echoRecord.isolationParent(media: "m", sourceStart: 12, seconds: 3, amount: 30) == nil && echoRecord.isolationParent(media: "m", sourceStart: 17, seconds: 3, amount: 45) == nil && echoRecord.isolationParent(media: "x", sourceStart: 12, seconds: 3, amount: 45) == nil, "another Amount, another stretch or another recording is not")
+        func adopted(_ media: String, from start: Double, seconds: Double, amount: Double?) -> MixUndoEntry? {
+            var record = MixUndoRecord(project: "p", date: Date(), entries: [echoEntry]), clip = MixClip(id: "b", name: "B", row: .main, start: 90, frames: Int(seconds * 30))
+            clip.media = MediaReference(relativePath: media, fileSize: 1)
+            (clip.sourceStart, clip.voiceIsolation, clip.isolationAmount) = (start, amount != nil, amount)
+            record.adopt([clip], frameSeconds: 1.0 / 30)
+            return record.entries.first { $0.id == "b" }
+        }
+        echoEntry.isolationMedia = "m|1"
+        let taken = adopted("m", from: 12, seconds: 3, amount: 45)
+        expect(taken?.isolated == true && taken?.isolation == false && taken?.isolationSet == 45 && taken?.echoOnly == true, "a piece inside the stretch, with the Amount, is the command's")
+        expect(adopted("m", from: 12, seconds: 3, amount: 30) == nil && adopted("m", from: 12, seconds: 3, amount: nil) == nil && adopted("m", from: 17, seconds: 3, amount: 45) == nil && adopted("x", from: 12, seconds: 3, amount: 45) == nil, "another Amount, none, another stretch and another recording are not")
         // Voice Isolation as Final Cut stores it.
         let isolation = "<parameter name=\"AUSoundIsolation\" id=\"1\"><flags>4263984</flags><parameter name=\"Parameters\" id=\"2\"><parameter name=\"Wet/Dry Mix\" id=\"0\"><flags>16</flags><curve type=\"1\" default=\"100\" value=\"75\" round=\"0\"><min>-100</min></curve></parameter></parameter></parameter>"
         expect(MixTimeline.isolationAmount(Data(isolation.utf8)) == 50 && MixTimeline.isolationAmount(Data("<parameter name=\"Compressor\"/>".utf8)) == nil, "the Voice Isolation Amount is read from its settings")

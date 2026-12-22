@@ -206,22 +206,42 @@ struct AudioBalance {
 
     /// What the screen says at the end of a run: how many clips were balanced, how many could not be, and how many this
     /// command left alone, with the reasons. Until 3.4.2 a run in which every change failed said "already balanced".
-    nonisolated static func closing(_ scope: BalanceScope, changed: Int, missed: Int, alone: [String]) -> String {
+    /// `reported` is whether the report could be written.
+    nonisolated static func closing(_ scope: BalanceScope, changed: Int, missed: Int, alone: [String], reported: Bool = true) -> String {
         let clip = scope == .music ? "music clip" : "clip"
         if missed == 0, alone.isEmpty {
-            return changed == 0 ? "\(scope == .music ? "Music" : "Audio") already balanced. Nothing changed." : "Balanced \(MixReport.count(changed, clip)). Report is in Movies › Audio Balance Reports"
+            return changed == 0 ? "\(scope == .music ? "Music" : "Audio") already balanced. Nothing changed."
+                : "Balanced \(MixReport.count(changed, clip)). " + (reported ? "Report is in Movies › Audio Balance Reports" : MixReport.unsaved)
         }
         // Without one clip done, the ones that failed come first. Some of them can have got part of their change.
         var rest = missed == 0 ? [] : [changed == 0 ? "\(MixReport.count(missed, clip)) could not be balanced" : "\(missed) could not be reached"]
         if !alone.isEmpty { rest.append("\(alone.count) left alone (\(Set(alone).sorted().joined(separator: ", ")))") }
         let first = changed > 0 ? "Balanced \(MixReport.count(changed, clip)). " : missed > 0 ? "" : scope == .music ? "No music was changed. " : "No clip was changed. "
-        return first + rest.joined(separator: ", ") + ", see the report."
+        return first + rest.joined(separator: ", ") + (reported ? ", see the report." : ". " + MixReport.unsaved)
+    }
+
+    /// What the screen says when a run or an Undo was stopped. `begun` is whether it had started to change the project:
+    /// reading and listening come first and take most of the time, and until 3.4.2 a run stopped then said that the
+    /// changes made so far are kept.
+    nonisolated static func stopped(undoing: Bool, begun: Bool) -> String {
+        guard begun else { return "Stopped. Nothing was changed." }
+        return undoing ? "Undo stopped partway. Choose Services › Undo Audio Balance again to finish it."
+                       : "Stopped. Changes made so far are kept. Services › Undo Audio Balance puts them back."
+    }
+
+    /// Opens a report beside Final Cut, which keeps the focus, unless the `openReport` setting is switched off.
+    static func open(_ report: URL?) {
+        guard let report, UserDefaults.standard.object(forKey: "openReport") == nil || UserDefaults.standard.bool(forKey: "openReport") else { return }
+        let open = NSWorkspace.OpenConfiguration()
+        open.activates = false
+        NSWorkspace.shared.open(report, configuration: open, completionHandler: nil)
     }
 
     /// Why a clip that this command is for was left alone, in a word or two for the screen. Nil for every other clip.
     /// `songs` are the recordings that play as music somewhere in the timeline: a short piece of one is music too.
-    nonisolated static func leftAlone(_ decision: MixDecision, scope: BalanceScope, seconds: Double, songs: Set<String>, offline: [String]) -> String? {
+    nonisolated static func leftAlone(_ decision: MixDecision, scope: BalanceScope, seconds: Double, songs: Set<String>, offline: [String], unreadable: [String] = []) -> String? {
         let clip = decision.clip
+        if clip.nested { return "clips inside a clip" }
         guard clip.hasAudio, clip.volume > -90 else { return nil }
         if scope == .music {
             guard clip.role == "music" || (clip.audioOnly && !clip.narration && (seconds >= MixPlanner.shortestMusic || clip.mediaKey.map(songs.contains) == true)) else { return nil }
@@ -229,7 +249,7 @@ struct AudioBalance {
             // Without its recording a sound file could be anything. A clip with a picture is taken for someone talking.
             guard decision.levels.map({ LoudnessPlanner.isDialogue(clip, levels: $0, seconds: seconds) }) ?? (!clip.audioOnly && clip.role != "music") else { return nil }
         }
-        if decision.levels == nil { return offline.contains(clip.name) ? "missing file" : nil }
+        if decision.levels == nil { return offline.contains(clip.name) ? "missing file" : unreadable.contains(clip.name) ? "unreadable file" : decision.note == MixPlanner.unfollowed ? "speed change" : nil }
         guard decision.kind == .skipped else { return nil }
         return clip.keyframed ? "keyframes" : clip.retimed ? "speed change" : clip.loudness ? "Loudness on" : "could not be listened to"
     }
@@ -319,18 +339,15 @@ struct AudioBalance {
             // records them afresh, as they are now, and keeps what the entry says about Voice Isolation.
             var echo: MixUndoEntry?
             if let index = undo.entries.firstIndex(where: { $0.id == id }) {
+                // The editor's own keyframes are gone since the first run. No balance has set a volume here yet, so the one
+                // there is now is the editor's, and is what Undo has to give back.
+                if undo.entries[index].keyed == true, !clip.keyframed { (undo.entries[index].volume, undo.entries[index].keyed) = (clip.volume, nil) }
                 guard undo.entries[index].echoOnly == true else { return }
                 echo = undo.entries.remove(at: index)
             }
             defer {
                 if let echo, let index = undo.entries.firstIndex(where: { $0.id == id }) {
-                    undo.entries[index].isolation = echo.isolation
-                    undo.entries[index].isolationAmount = echo.isolationAmount
-                    undo.entries[index].isolated = echo.isolated
-                    undo.entries[index].isolationSet = echo.isolationSet
-                    undo.entries[index].isolationMedia = echo.isolationMedia
-                    undo.entries[index].isolationStart = echo.isolationStart
-                    undo.entries[index].isolationSeconds = echo.isolationSeconds
+                    undo.entries[index].takeIsolation(from: echo)
                 }
             }
             // A piece cut from a clip the balancer evened out carries that clip's keyframes. What Undo must give it
@@ -338,8 +355,10 @@ struct AudioBalance {
             if clip.keyframed, let parent = undo.ride(for: id, media: clip.mediaKey, sourceStart: clip.sourceStart, seconds: Double(clip.frames) * frameSeconds, curve: clip.curve) {
                 undo.entries.append(MixUndoEntry(id: id, name: clip.name, volume: parent.volume, gain: parent.gain, loudness: parent.loudness))
             } else {
-                undo.entries.append(MixUndoEntry(id: id, name: clip.name, volume: clip.volume, gain: clip.gain, loudness: clip.loudness,
-                                                 amount: clip.loudnessAmount, uniformity: clip.loudnessUniformity))
+                var entry = MixUndoEntry(id: id, name: clip.name, volume: clip.volume, gain: clip.gain, loudness: clip.loudness,
+                                         amount: clip.loudnessAmount, uniformity: clip.loudnessUniformity)
+                if clip.keyframed { entry.keyed = true }
+                undo.entries.append(entry)
             }
         }
         /// Notes that the balancer is about to give a clip volume keyframes, so Undo knows to take them off again.
@@ -400,7 +419,7 @@ struct AudioBalance {
                 (decisions[index].clip.start, decisions[index].clip.startPad, decisions[index].clip.volume) = (clip.start, clip.startPad, clip.volume)
             }
             original = standing
-            undo.see(timeline.clips)
+            undo.see(timeline.clips, frameSeconds: frameSeconds)
             try driver.checkProject()
             ready = true
             began()
@@ -713,23 +732,13 @@ struct AudioBalance {
             let changed = decisions.filter { $0.change != 0 || $0.gain != 0 || $0.loudnessOff || $0.rideIsNew || $0.loudnessNew }.count
             let text = MixReport.text(project: fcp.projectName, timeline: MixTimeline.keepingOrder(timeline), decisions: decisions, gains: gains, offline: measured.offline, unreadable: measured.unreadable, notes: notes, targets: targets,
                                       origin: driver.origin ?? 0, dropFrame: driver.dropFrame, scope: scope, wanted: levels)
-            let folder = FileManager.default.urls(for: .moviesDirectory, in: .userDomainMask)[0].appendingPathComponent("Audio Balance Reports", isDirectory: true)
-            try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            let stamp = DateFormatter()
-            stamp.dateFormat = "yyyy-MM-dd HHmm"
-            let report = folder.appendingPathComponent("\(fcp.projectName.replacingOccurrences(of: "/", with: "-")) \(stamp.string(from: Date()))\(scope == .music ? " music" : "").txt")
-            try? text.write(to: report, atomically: true, encoding: .utf8)
-            // The report opens when the run ends, unless the `openReport` setting is switched off.
-            if UserDefaults.standard.object(forKey: "openReport") == nil || UserDefaults.standard.bool(forKey: "openReport") {
-                let open = NSWorkspace.OpenConfiguration()
-                open.activates = false
-                NSWorkspace.shared.open(report, configuration: open, completionHandler: nil)
-            }
+            let report = MixReport.save(text, project: fcp.projectName, kind: scope == .music ? "music" : "")
+            Self.open(report)
             let songs = Set(decisions.filter { $0.kind == .music }.compactMap(\.clip.mediaKey))
-            let alone = decisions.compactMap { Self.leftAlone($0, scope: scope, seconds: Double($0.clip.frames) * frameSeconds, songs: songs, offline: measured.offline) }
+            let alone = decisions.compactMap { Self.leftAlone($0, scope: scope, seconds: Double($0.clip.frames) * frameSeconds, songs: songs, offline: measured.offline, unreadable: measured.unreadable) }
             // A clip that got only part of its change is counted with the ones that could not be reached.
             let partly = decisions.filter { unset.contains($0.clip.id) && ($0.change != 0 || $0.gain != 0 || $0.loudnessOff || $0.rideIsNew || $0.loudnessNew) }.count
-            result = Self.closing(scope, changed: changed - partly, missed: decisions.filter { unset.contains($0.clip.id) }.count, alone: alone)
+            result = Self.closing(scope, changed: changed - partly, missed: decisions.filter { unset.contains($0.clip.id) }.count, alone: alone, reported: report != nil)
         } catch {
             _ = undo.save()
             await driver.restoreView(selecting: selection)
@@ -760,6 +769,8 @@ struct AudioBalance {
         // A clip may have been cut since it was changed. The pieces go on record too, and each goes back to what the clip
         // had. That is written down before anything is changed: put back in part, a piece could not be told any more.
         record.adopt(timeline.clips, frameSeconds: timeline.frameSeconds)
+        // Any other clip that is here now is none, whatever it looks like while the clips around it are being put back.
+        record.see(timeline.clips, frameSeconds: timeline.frameSeconds)
         var before = Dictionary(record.entries.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         /// Takes in a new reading. The editor may work on while Undo is under way: see `look` in `run`.
         func look(_ data: Data) throws {
@@ -801,7 +812,7 @@ struct AudioBalance {
             func off(_ clip: MixClip) -> Bool {
                 if isolationOff(clip) || loudnessOff(clip) || flatVolume(clip) != nil { return true }
                 guard let entry = before[clip.id], entry.echoOnly != true else { return false }
-                return (!clip.keyframed && abs(clip.volume - entry.volume) > 0.15) || abs((clip.gain ?? 0) - (entry.gain ?? 0)) > 0.6 || (entry.loudness && !clip.loudness)
+                return (!clip.keyframed && entry.keyed != true && abs(clip.volume - entry.volume) > 0.15) || abs((clip.gain ?? 0) - (entry.gain ?? 0)) > 0.6 || (entry.loudness && !clip.loudness)
             }
             /// Voice Isolation that Reduce Project Echo set and that is not as it was before.
             func isolationOff(_ clip: MixClip) -> Bool {
@@ -827,10 +838,12 @@ struct AudioBalance {
             _ = record.save()
 
             let steps = affected.compactMap { clip -> ClipTarget? in
-                guard !clip.keyframed, let entry = before[clip.id], entry.echoOnly != true else { return nil }
+                guard !clip.keyframed, let entry = before[clip.id], entry.echoOnly != true, entry.keyed != true else { return nil }
                 let change = Int((entry.volume - clip.volume).rounded())
                 return change == 0 ? nil : target(clip, change)
             }
+            // Lining the view up took a while. Make sure this is still the project, and that nobody has stopped the Undo.
+            try driver.checkProject()
             if !steps.isEmpty { begin() }
             _ = try await driver.sweepVolume(steps)
             status("Undoing audio balance: checking…")
@@ -844,7 +857,7 @@ struct AudioBalance {
                 }
                 // Whole steps cannot restore a value like -23.2, or one that was stopped at +12. Set those exactly.
                 let exact = timeline.clips.compactMap { clip -> (ClipTarget, Double)? in
-                    guard let entry = before[clip.id], entry.echoOnly != true, !clip.keyframed, abs(entry.volume - clip.volume) > 0.05 else { return nil }
+                    guard let entry = before[clip.id], entry.echoOnly != true, entry.keyed != true, !clip.keyframed, abs(entry.volume - clip.volume) > 0.05 else { return nil }
                     return (target(clip, 0), entry.volume)
                 }
                 let gains = timeline.clips.compactMap { clip -> ClipTarget? in

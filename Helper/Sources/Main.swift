@@ -353,8 +353,10 @@ final class CaptionService: NSObject, NSApplicationDelegate {
         exit?.invalidate()
         job = Task { @MainActor [weak self] in
             guard let self else { return }
+            var begun = false
             do {
                 var balance = AudioBalance()
+                balance.began = { begun = true }
                 // The run's messages all begin "Balancing audio". A music run says so.
                 balance.status = { [weak self] in self?.report(scope == .music ? $0.replacingOccurrences(of: "Balancing audio", with: "Balancing music") : $0, final: false) }
                 balance.rehearsal = rehearsal
@@ -364,9 +366,7 @@ final class CaptionService: NSObject, NSApplicationDelegate {
                 report(undo ? "Undoing audio balance…" : scope == .music ? "Balancing music…" : "Balancing audio…", final: false)
                 report(try await (undo ? balance.undo() : balance.run()), final: true)
             } catch {
-                let stopped = undo ? "Undo stopped partway. Choose Services › Undo Audio Balance again to finish it."
-                                   : "Stopped. Changes made so far are kept. Services › Undo Audio Balance puts them back."
-                report(error is CancellationError ? stopped : error.localizedDescription, final: true)
+                report(error is CancellationError ? AudioBalance.stopped(undoing: undo, begun: begun) : error.localizedDescription, final: true)
             }
             // No sound at the end: the message on screen says it. The user asked for the sound to go (2026-12-04).
             job = nil
@@ -380,8 +380,10 @@ final class CaptionService: NSObject, NSApplicationDelegate {
         exit?.invalidate()
         job = Task { @MainActor [weak self] in
             guard let self else { return }
+            var begun = false
             do {
                 var echo = EchoReduction()
+                echo.began = { begun = true }
                 echo.status = { [weak self] in self?.report($0, final: false) }
                 echo.rehearsal = rehearsal
                 echo.onlyProject = onlyProject
@@ -394,7 +396,7 @@ final class CaptionService: NSObject, NSApplicationDelegate {
                 report("Reducing echo…", final: false)
                 report(try await echo.run(), final: true)
             } catch {
-                report(error is CancellationError ? "Stopped. Changes made so far are kept. Services › Undo Audio Balance puts them back." : error.localizedDescription, final: true)
+                report(error is CancellationError ? AudioBalance.stopped(undoing: false, begun: begun) : error.localizedDescription, final: true)
             }
             job = nil
             running = nil

@@ -20,7 +20,7 @@ struct MixState: Codable {
 
     /// What a clip carried before its first run.
     init(_ entry: MixUndoEntry) {
-        volume = entry.volume
+        volume = entry.keyed == true ? nil : entry.volume
         gain = entry.gain ?? 0
         loudness = entry.loudness
         amount = entry.amount
@@ -35,6 +35,60 @@ struct MixState: Codable {
         if decision.loudnessOff { loudness = false }
         if decision.loudnessNew, let setting = decision.loudness { (loudness, amount, uniformity) = (true, Double(setting.amount), Double(setting.uniformity)) }
         gain = total ?? (decision.gainOff ? 0 : gain)
+    }
+
+    /// Which of the values in a list of states a clip carries.
+    struct Likeness {
+        var volume = false, gain = false, loudness = false
+        var whole: Bool { volume && gain && loudness }
+    }
+
+    /// The states count value by value: a run that was stopped has set some of them. `between` accepts any volume between
+    /// those of the first `noted` states, because volume goes a decibel at a time, and an Amount from one state with a
+    /// Uniformity from another. That is for a clip known to be cut from the one with these states: of any other clip a
+    /// volume between them says nothing.
+    static func likeness(of clip: MixClip, to states: [MixState], noted: Int, between: Bool) -> Likeness {
+        func near(_ a: Double?, _ b: Double?, _ most: Double) -> Bool { a.map { abs($0 - (b ?? -9)) <= most } ?? (b == nil) }
+        let run = states.prefix(noted), volumes = run.compactMap(\.volume)
+        var like = Likeness()
+        like.volume = clip.keyframed ? states.contains { $0.volume == nil }
+            : states.contains { $0.volume.map { abs($0 - clip.volume) <= 0.15 } ?? false }
+                || (between && !volumes.isEmpty && clip.volume >= volumes.min()! - 0.15 && clip.volume <= volumes.max()! + 0.15)
+        like.gain = states.contains { near($0.gain, clip.gain ?? 0, 0.6) }
+        like.loudness = states.contains { $0.loudness == clip.loudness && (!clip.loudness || (near($0.amount, clip.loudnessAmount, 1) && near($0.uniformity, clip.loudnessUniformity, 1.5))) }
+            || (between && clip.loudness && run.contains { $0.loudness } && run.contains { near($0.amount, clip.loudnessAmount, 1) } && run.contains { near($0.uniformity, clip.loudnessUniformity, 1.5) })
+        return like
+    }
+}
+
+/// A clip as the last run or Undo saw it: which stretch of which recording it covered, where it stood and what it carried.
+struct MixStanding: Codable {
+    var id: String
+    var media: String
+    /// Where the clip began in its recording and how long it ran, in seconds.
+    var from: Double
+    var seconds: Double
+    /// Where it stood in the timeline, in seconds. Nil for a clip known only from an entry.
+    var start: Double?
+    /// The same stretch of a recording can stand in the timeline twice, one above the other: a picture and its sound.
+    var connected: Bool?
+    var audioOnly: Bool?
+    var state: MixState?
+    /// The Amount of its Voice Isolation, when that was on.
+    var isolation: Double?
+
+    init?(_ clip: MixClip, frameSeconds: Double) {
+        guard let media = clip.mediaKey else { return nil }
+        (id, self.media, from, seconds) = (clip.id, media, clip.sourceStart, Double(clip.frames) * frameSeconds)
+        (start, connected, audioOnly) = (Double(clip.start) * frameSeconds, clip.row != .main, clip.audioOnly)
+        (state, isolation) = (MixState(clip), clip.voiceIsolation ? clip.isolationAmount : nil)
+    }
+
+    init?(_ entry: MixUndoEntry) {
+        if let media = entry.balancedMedia, let from = entry.balancedStart, let seconds = entry.balancedSeconds { (self.media, self.from, self.seconds) = (media, from, seconds) }
+        else if let media = entry.isolationMedia, let from = entry.isolationStart, let seconds = entry.isolationSeconds { (self.media, self.from, self.seconds) = (media, from, seconds) }
+        else { return nil }
+        id = entry.id
     }
 }
 
@@ -67,6 +121,9 @@ struct MixUndoEntry: Codable {
     /// The entry was made by Reduce Project Echo alone. Its volume, Gain and Loudness are only what the clip happened
     /// to have then: Undo leaves them be, and a balance that comes later records them afresh.
     var echoOnly: Bool?
+    /// The clip had volume keyframes of the editor's own. `volume` is then only the level of the first of them, and Undo
+    /// leaves the volume be: no balance touches it on such a clip.
+    var keyed: Bool?
     /// The balancer gave this clip volume keyframes. It had one flat volume before, and Undo puts that back.
     var rides: Bool?
     /// The clip's media file, for a clip given keyframes. A piece cut from the clip later is found by it.
@@ -95,33 +152,32 @@ struct MixUndoEntry: Codable {
         balancedSeconds = Double(clip.frames) * frameSeconds
     }
 
-    /// Which of the values a balance left here a clip still carries.
-    private func carried(by clip: MixClip) -> (volume: Bool, gain: Bool, loudness: Bool) {
-        let states = balanced ?? []
-        func near(_ a: Double?, _ b: Double?, _ most: Double) -> Bool { a.map { abs($0 - (b ?? -9)) <= most } ?? (b == nil) }
-        // Volume goes a decibel at a time, so a run that was stopped can have left it anywhere on the way.
-        let volumes = states.compactMap(\.volume)
-        let volume = !clip.keyframed && !volumes.isEmpty && clip.volume >= volumes.min()! - 0.15 && clip.volume <= volumes.max()! + 0.15
-        let loudness = states.contains { $0.loudness == clip.loudness }
-            && (!clip.loudness || (states.contains { near($0.amount, clip.loudnessAmount, 1) } && states.contains { near($0.uniformity, clip.loudnessUniformity, 1.5) }))
-        return (volume, states.contains { near($0.gain, clip.gain ?? 0, 0.6) }, loudness)
+    /// Takes over what another entry says about Voice Isolation.
+    mutating func takeIsolation(from other: MixUndoEntry) {
+        (isolation, isolationAmount, isolated) = (other.isolation, other.isolationAmount, other.isolated)
+        (isolationSet, isolationEarlier) = (other.isolationSet, other.isolationEarlier)
+        (isolationMedia, isolationStart, isolationSeconds) = (other.isolationMedia, other.isolationStart, other.isolationSeconds)
     }
 
-    /// The entry for a clip that was cut from this one: what this clip had before is what the piece goes back to.
-    /// Nil when the clip does not carry what was set here, or when there is nothing on it to put back.
-    func passed(to clip: MixClip) -> MixUndoEntry? {
-        let still = carried(by: clip)
-        guard echoOnly != true, still.loudness else { return nil }
+    /// The entry for a clip that was cut from this one, or copied: what this clip had before is what the piece goes back to.
+    /// Nil when it does not carry what was set here, or when there is nothing on it to put back. `now` is this clip as it
+    /// stands in the timeline, if it does. `sure` says that the clip was cut from this one, whatever it carries, and
+    /// `between` that it can have been cut while a run was at work on this one (`MixState.likeness`).
+    func passed(to clip: MixClip, beside now: MixClip? = nil, sure: Bool = false, between: Bool = false) -> MixUndoEntry? {
+        guard echoOnly != true else { return nil }
+        let noted = balanced ?? []
+        let still = MixState.likeness(of: clip, to: noted + (now.map { [MixState($0)] } ?? []), noted: noted.count, between: sure || between)
         let back = clip.loudness == loudness && (!loudness || amount == nil || (abs((clip.loudnessAmount ?? -9) - amount!) <= 1 && abs((clip.loudnessUniformity ?? -9) - (uniformity ?? -9)) <= 1.5))
         // Loudness that a balance set is mark enough: the Amount is worked out for each clip. Without it the volume and
         // the Gain must be what was set.
-        guard (clip.loudness && dialled == true && !back) || (still.volume && still.gain) else { return nil }
-        guard !back || (still.volume && abs(clip.volume - volume) > 0.15) || (still.gain && abs((clip.gain ?? 0) - (gain ?? 0)) > 0.6) else { return nil }
+        guard sure || (still.loudness && ((clip.loudness && dialled == true && !back) || (still.volume && still.gain))) else { return nil }
+        guard (still.loudness && !back) || (still.volume && !clip.keyframed && keyed != true && abs(clip.volume - volume) > 0.15) || (still.gain && abs((clip.gain ?? 0) - (gain ?? 0)) > 0.6) else { return nil }
         var piece = MixUndoEntry(id: clip.id, name: clip.name, volume: volume, gain: gain, loudness: loudness, amount: amount, uniformity: uniformity)
-        // A volume or Gain the editor has set on the piece since is theirs, and is what the piece goes back to.
-        if !clip.keyframed, !still.volume { piece.volume = clip.volume }
+        (piece.dialled, piece.keyed) = (dialled, keyed)
+        // What the editor has set on the piece since is theirs, and is what the piece goes back to.
+        if !clip.keyframed, !still.volume { (piece.volume, piece.keyed) = (clip.volume, nil) }
         if !still.gain { piece.gain = clip.gain }
-        piece.dialled = dialled
+        if !still.loudness { (piece.loudness, piece.amount, piece.uniformity, piece.dialled) = (clip.loudness, clip.loudnessAmount, clip.loudnessUniformity, nil) }
         return piece
     }
 
@@ -143,9 +199,67 @@ struct MixUndoRecord: Codable {
     var entries: [MixUndoEntry]
     /// Written by version 2.5.0 only, and no longer used: each entry now says which stretch of which file it covered.
     var riddenMedia: [String]?
-    /// Every clip that was in the timeline during a run (since 3.4.2). One of them that has no entry was left alone on
-    /// purpose, and must never be taken for a piece of a clip that was changed.
-    var seen: [String]?
+    /// Every clip that was in the timeline during a run (since 3.4.2), as the last run or Undo saw it. One of them that has
+    /// no entry was left alone on purpose. It must never be taken for a piece of a clip that was changed, and neither must
+    /// a piece that is cut from it.
+    var seen: [MixStanding]?
+
+    /// A clip that a new one may come from, and what speaks for it.
+    private struct Origin {
+        enum Step: Int {
+            /// The new clip stands where that part of the other one would stand, and the other one no longer has that part.
+            case cut
+            /// The other one no longer has that part, or is gone, and the new clip stands somewhere else: a piece that was moved.
+            case moved
+            /// The other one still has that part. Nothing was cut from it there, so the new clip is a copy at most.
+            case copied
+        }
+        var place: MixStanding
+        var entry: MixUndoEntry?
+        var now: MixClip?
+        var step: Step
+        /// One of the two is connected or without a picture, and the other is not.
+        var unlike: Bool
+        /// How much of what the new clip plays the other one never had, in seconds.
+        var foreign: Double
+        /// Which of the values the other one has, had or was to get the new clip carries.
+        var like = MixState.Likeness()
+        /// How many of its two ends are ends of the other one too: both for a copy, one for a piece.
+        var ends: Int
+        /// How far the new clip is from where that part of the other one stood or would stand, in seconds.
+        var away: Double
+        /// A part the other one no longer has, with its beginning or its end: that much makes it a piece of it, wherever it
+        /// stands. So it can have been cut while a run was at work on the other one.
+        var piece: Bool { step == .cut || (step == .moved && foreign == 0 && ends > 0) }
+
+        /// With nothing between two of them, a clip that was left alone comes first: then Undo changes nothing.
+        func likelier(than other: Origin) -> Bool {
+            let one = [unlike ? 1 : 0, foreign, like.whole ? 0 : 1, Double(-ends), Double(step.rawValue), away]
+            let two = [other.unlike ? 1 : 0, other.foreign, other.like.whole ? 0 : 1, Double(-other.ends), Double(other.step.rawValue), other.away]
+            for (a, b) in zip(one, two) where abs(a - b) > 0.01 { return a < b }
+            return entry == nil && other.entry != nil
+        }
+    }
+
+    /// Looks for what a new clip comes from among the clips of the same recording that were there before: the part of the
+    /// recording it plays must be one that clip had. A piece can have been made longer since, and so can the clip before
+    /// it was cut, so one that stands in its place needs to share only some of it.
+    private func origin(of clip: MixClip, seconds: Double, in place: MixStanding, entry: MixUndoEntry?, now: MixClip?, frameSeconds: Double) -> Origin? {
+        let end = clip.sourceStart + seconds, near = 1.5 * frameSeconds
+        func shared(_ from: Double, _ length: Double) -> Double { max(0, min(end, from + length) - max(clip.sourceStart, from)) }
+        let common = shared(place.from, place.seconds)
+        guard common > min(near, 0.6 * seconds) else { return nil }
+        let whole = now.map { shared($0.sourceStart, Double($0.frames) * frameSeconds) > seconds / 2 } ?? false
+        let stood = now.map { Double($0.start) * frameSeconds + clip.sourceStart - $0.sourceStart } ?? place.start.map { $0 + clip.sourceStart - place.from }
+        let away = stood.map { abs(Double(clip.start) * frameSeconds - $0) } ?? 1e9
+        let step = whole ? Origin.Step.copied : away <= near ? .cut : .moved
+        guard step == .cut || common >= 0.6 * seconds else { return nil }
+        let unlike = (now.map { $0.row != .main } ?? place.connected).map { $0 != (clip.row != .main) } == true || (now?.audioOnly ?? place.audioOnly).map { $0 != clip.audioOnly } == true
+        func ends(_ from: Double, _ length: Double) -> Int { (abs(clip.sourceStart - from) < near / 2 ? 1 : 0) + (abs(end - from - length) < near / 2 ? 1 : 0) }
+        // Sound files are not cut on frame boundaries, so a little more or less says nothing.
+        return Origin(place: place, entry: entry, now: now, step: step, unlike: unlike, foreign: seconds - common > 0.1 ? seconds - common : 0,
+                      ends: max(ends(place.from, place.seconds), now.map { ends($0.sourceStart, Double($0.frames) * frameSeconds) } ?? 0), away: away)
+    }
 
     /// Gives every piece that was cut since from a clip on record an entry of its own.
     ///
@@ -153,53 +267,73 @@ struct MixUndoRecord: Codable {
     /// entry: until 3.4.2 Undo left it as the balance had set it, said that everything was put back and deleted the
     /// record. And a balance or an echo run after the cut noted down what the earlier run had set as how the piece was
     /// before. Every run and Undo call this first, so from there on a piece is a clip like any other.
+    ///
+    /// The same footage can be in the timeline more than once, set by hand or balanced to the same values. So a new clip is
+    /// first held against the clips it could have been cut from by its place (`Origin.Step.cut`), whatever it carries. Only
+    /// a clip that fits none of them is known by what it carries. Clips that were left alone are held against it like the
+    /// others, and a piece of one of those gets no entry.
     mutating func adopt(_ clips: [MixClip], frameSeconds: Double) {
-        let known = Set(entries.map(\.id)).union(seen ?? [])
+        let own = Dictionary(entries.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        var places = seen ?? []
+        let known = Set(own.keys).union(places.map(\.id))
+        guard !known.isEmpty else { return }
+        let listed = Set(places.map(\.id))
+        places += entries.filter { !listed.contains($0.id) }.compactMap(MixStanding.init)
+        let recordings = Dictionary(grouping: places, by: \.media)
         let standing = Dictionary(clips.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         var pieces = [MixUndoEntry]()
         for clip in clips where !known.contains(clip.id) {
+            guard let media = clip.mediaKey else { continue }
             let seconds = Double(clip.frames) * frameSeconds
-            // Where the piece came from: the clip evened out inside whose volume line it has, or one that was balanced.
-            let ridden = clip.keyframed ? covering(media: clip.mediaKey, sourceStart: clip.sourceStart, seconds: seconds, curve: clip.curve, besides: clip.id) : nil
-            let whole = ridden ?? balancedParent(of: clip, seconds: seconds, standing: standing, frameSeconds: frameSeconds)
-            let echo = clip.voiceIsolation ? isolationParent(media: clip.mediaKey, sourceStart: clip.sourceStart, seconds: seconds, amount: clip.isolationAmount) : nil
-            guard whole != nil || echo != nil else { continue }
+            let origins = (recordings[media] ?? []).compactMap { place -> Origin? in
+                guard var origin = origin(of: clip, seconds: seconds, in: place, entry: own[place.id], now: standing[place.id], frameSeconds: frameSeconds) else { return nil }
+                // What a run may have left on a clip it changed, or how a clip that was left alone was when it was last seen.
+                let noted = origin.entry.flatMap { $0.echoOnly == true ? nil : $0.balanced ?? [] } ?? (place.state.map { [$0] } ?? [])
+                origin.like = MixState.likeness(of: clip, to: noted + (origin.now.map { [MixState($0)] } ?? []), noted: noted.count, between: origin.piece)
+                return origin
+            }
+            func best(_ from: [Origin]) -> Origin? { from.min { $0.likelier(than: $1) } }
+
+            // What a balance set. A clip evened out inside is known by its volume line alone.
+            func passed(_ origin: Origin) -> MixUndoEntry? { origin.entry?.passed(to: clip, beside: origin.now, sure: origin.step == .cut, between: origin.piece) }
+            // Loudness that is on says a good deal by itself, because a balance works its Amount out for each clip. Without
+            // it the volume and the Gain must be the same too. A clip that fits and has nothing to put back counts as well:
+            // left out of this, it gave its place to the next best, and a copy of it was put back to what that one had.
+            func carries(_ origin: Origin) -> Bool { origin.like.loudness && (clip.loudness || origin.like.whole) }
+            // What the echo command set.
+            func isolated(_ origin: Origin) -> Bool {
+                guard clip.voiceIsolation, let amount = clip.isolationAmount else { return false }
+                let set = origin.entry?.isolated == true ? [origin.entry?.isolationSet, origin.entry?.isolationEarlier] : [origin.place.isolation]
+                return set.contains { $0.map { abs($0 - amount) <= 1 } ?? false }
+            }
+
+            let ridden = clip.keyframed ? covering(media: media, sourceStart: clip.sourceStart, seconds: seconds, curve: clip.curve, besides: clip.id) : nil
+            // Clips one above the other are cut together. Then the one that the piece still takes after comes first.
+            let cut = origins.filter { $0.step == .cut }
+            let sure = best(cut.filter { !$0.unlike && (carries($0) || isolated($0)) }) ?? best(cut)
+            let from = sure ?? best(origins.filter(carries)), echoed = sure ?? from.flatMap { isolated($0) ? $0 : nil } ?? best(origins.filter(isolated))
+            let whole = ridden == nil ? from.flatMap(passed) : nil
+            let echo = echoed.flatMap { $0.entry?.isolated == true && isolated($0) ? $0.entry : nil }
+            guard ridden != nil || whole != nil || echo != nil else { continue }
             var piece: MixUndoEntry
             if let ridden {
                 piece = MixUndoEntry(id: clip.id, name: clip.name, volume: ridden.volume, gain: ridden.gain, loudness: ridden.loudness, amount: ridden.amount, uniformity: ridden.uniformity)
                 (piece.dialled, piece.rides, piece.line) = (ridden.dialled, true, ridden.line)
-                (piece.media, piece.sourceStart, piece.sourceSeconds) = (clip.mediaKey, clip.sourceStart, seconds)
-            } else if let passed = whole?.passed(to: clip) {
-                piece = passed
+                (piece.media, piece.sourceStart, piece.sourceSeconds) = (media, clip.sourceStart, seconds)
+            } else if let whole {
+                piece = whole
             } else {
                 piece = MixUndoEntry(id: clip.id, name: clip.name, volume: clip.volume, gain: clip.gain, loudness: clip.loudness, amount: clip.loudnessAmount, uniformity: clip.loudnessUniformity)
                 piece.echoOnly = true
             }
-            if piece.echoOnly != true { piece.mark(clip, frameSeconds: frameSeconds, whole?.balanced ?? [MixState(clip)]) }
+            if piece.echoOnly != true { piece.mark(clip, frameSeconds: frameSeconds, [MixState(clip)]) }
             if let echo {
-                (piece.isolation, piece.isolationAmount, piece.isolated) = (echo.isolation, echo.isolationAmount, true)
-                (piece.isolationSet, piece.isolationEarlier) = (echo.isolationSet, echo.isolationEarlier)
-                (piece.isolationMedia, piece.isolationStart, piece.isolationSeconds) = (clip.mediaKey, clip.sourceStart, seconds)
+                piece.takeIsolation(from: echo)
+                (piece.isolationMedia, piece.isolationStart, piece.isolationSeconds) = (media, clip.sourceStart, seconds)
             }
             pieces.append(piece)
         }
         entries += pieces
-    }
-
-    /// The entry of the balanced clip that a clip without one is a piece of: the same recording, inside the stretch that
-    /// clip covered, and still carrying what was set. Where the same footage is in the timeline twice, the clip that
-    /// covers the piece no longer is the one it was cut from.
-    private func balancedParent(of clip: MixClip, seconds: Double, standing: [String: MixClip], frameSeconds: Double) -> MixUndoEntry? {
-        guard let media = clip.mediaKey else { return nil }
-        let end = clip.sourceStart + seconds
-        var best: (entry: MixUndoEntry, misfit: Double)?
-        for entry in entries where entry.id != clip.id && entry.balancedMedia == media {
-            guard let from = entry.balancedStart, let length = entry.balancedSeconds, clip.sourceStart >= from - 0.1, end <= from + length + 0.1, entry.passed(to: clip) != nil else { continue }
-            var misfit = max(0, from - clip.sourceStart) + max(0, end - from - length)
-            if let now = standing[entry.id] { misfit += max(0, min(end, now.sourceStart + Double(now.frames) * frameSeconds) - max(clip.sourceStart, now.sourceStart)) }
-            if best == nil || misfit < best!.misfit - 0.001 { best = (entry, misfit) }
-        }
-        return best?.entry
     }
 
     /// Notes, when a run has ended, what each balanced clip really carries and where it lies, and which clips there are.
@@ -209,21 +343,14 @@ struct MixUndoRecord: Codable {
         for index in entries.indices where entries[index].echoOnly != true {
             if let clip = standing[entries[index].id] { entries[index].mark(clip, frameSeconds: frameSeconds, [MixState(clip)]) }
         }
-        see(clips)
+        see(clips, frameSeconds: frameSeconds)
     }
 
-    /// Notes that these clips were in the timeline during a run.
-    mutating func see(_ clips: [MixClip]) { seen = Set(seen ?? []).union(clips.map(\.id)).sorted() }
-
-    /// The entry of a clip that Reduce Project Echo set, for a clip with no entry of its own that still carries the
-    /// Amount it set: a piece cut from that clip since.
-    func isolationParent(media: String?, sourceStart: Double, seconds: Double, amount: Double?) -> MixUndoEntry? {
-        guard let media, let amount else { return nil }
-        return entries.first { entry in
-            guard entry.isolated == true, entry.isolationMedia == media, [entry.isolationSet, entry.isolationEarlier].contains(where: { $0.map { abs($0 - amount) <= 1 } ?? false }),
-                  let from = entry.isolationStart, let length = entry.isolationSeconds else { return false }
-            return sourceStart >= from - 0.05 && sourceStart + seconds <= from + length + 0.05
-        }
+    /// Notes these clips as they stand in the timeline during a run. One that has gone since stays as it was last seen.
+    mutating func see(_ clips: [MixClip], frameSeconds: Double) {
+        var found = Dictionary((seen ?? []).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        for clip in clips { found[clip.id] = MixStanding(clip, frameSeconds: frameSeconds) ?? found[clip.id] }
+        seen = found.values.sorted { $0.id < $1.id }
     }
 
     /// The entry of the evened-out clip that a keyframed clip is, or is a piece of. Nil when the keyframes are not
