@@ -55,6 +55,7 @@ import AppKit
         speedChanges()
         muted()
         musicWithLoudness()
+        typedLevels()
         print(failures == 0 ? "All plan checks passed." : "\(failures) plan checks failed.")
         exit(failures == 0 ? 0 : 1)
     }
@@ -197,5 +198,16 @@ import AppKit
         end.loudness = true; end.loudnessAmount = 40; end.loudnessUniformity = 100
         pieces = music([talk, song, end], levels).decisions
         expect(pieces[1].volumeAfter == pieces[2].volumeAfter, "two pieces with the same Loudness share a volume: \(pieces[1].volumeAfter), \(pieces[2].volumeAfter)")
+    }
+
+    /// The pairs of levels the screen takes: only those a balance can reach.
+    static func typedLevels() {
+        for (speech, limit) in [(-5.5, -4.0), (-4, -4), (-6, -4), (-8, -6), (-12, -4), (-10, -6), (-7.5, -6), (-9, -1), (-8, 0), (-32, -24), (-12.1, -4.1), (-9.3, -1.3)] {
+            expect(BalanceLevels(speech: speech, limit: limit).problem == nil, "speech \(speech) under a limiter of \(limit) is taken: \(BalanceLevels(speech: speech, limit: limit).problem ?? "")")
+        }
+        for (speech, limit) in [(-12.0, -1.0), (-20, -4), (-40, 0), (-12.5, -4), (-9.2, -1)] {
+            expect(BalanceLevels(speech: speech, limit: limit).problem?.contains("8 dB") == true, "speech \(speech) under a limiter of \(limit) is refused: \(BalanceLevels(speech: speech, limit: limit).problem ?? "taken")")
+        }
+        expect(BalanceLevels(speech: -3, limit: -4).problem?.contains("above the limiter") == true && BalanceLevels(speech: -50, limit: -4).problem?.contains("-40") == true, "the other refusals say what they did")
     }
 }
