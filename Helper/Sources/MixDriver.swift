@@ -22,7 +22,7 @@ final class MixDriver {
     let fcp: FinalCut
     let project: String
     let rate: Int
-    let totalFrames: Int
+    var totalFrames: Int
     private let scrollArea: AXUIElement
     /// The timeline's horizontal scroll bar. There is none while the whole timeline fits in the view, as after Zoom to Fit.
     private var bar: AXUIElement? { scrollArea.element("AXHorizontalScrollBar") }

@@ -175,11 +175,12 @@ final class MixDriver {
 
     var progress: (String) -> Void = { _ in }
     var known = [ClipTarget]()
+    var totalFrames: Int
     let origin: Int? = 0
     let dropFrame = false
     private let project: String
 
-    init(fcp: FinalCut, rate: Int, totalFrames: Int) throws { project = fcp.projectName }
+    init(fcp: FinalCut, rate: Int, totalFrames: Int) throws { (project, self.totalFrames) = (fcp.projectName, totalFrames) }
 
     static func copyTimeline(_ fcp: FinalCut) async throws -> Data {
         guard fcp.projectName == StandIn.project else { throw CaptionError("The open project changed, so the run stopped. Changes made so far are kept.") }

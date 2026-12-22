@@ -36,6 +36,8 @@ struct EchoFinding {
 @MainActor
 struct EchoReduction {
     var status: (String) -> Void = { _ in }
+    /// Called once, just before the first change to the project. A run stopped before that has changed nothing.
+    var began: () -> Void = {}
     /// When set, only measures and plans, writes its report here and changes nothing.
     var rehearsal: URL?
     var onlyProject: String?
@@ -189,7 +191,10 @@ struct EchoReduction {
             status("Reducing echo: choose the Amount…")
             guard let answer = await ask(finding) else { return "Cancelled. Nothing was changed." }
             chosen = answer
-            // The screen may have been up for a while. The plan stands only if the clips it names are as they were.
+        }
+        if rehearsal == nil {
+            // Listening took a while, and the screen may have been up for longer. The plan stands only if the clips it
+            // names are as they were.
             status("Reducing echo: reading “\(fcp.projectName)” again…")
             let fresh = try MixTimeline(clipboard: try await MixDriver.copyTimeline(fcp))
             let now = Dictionary(fresh.clips.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
@@ -197,7 +202,7 @@ struct EchoReduction {
                 guard let clip = now[line.clip.id] else { return false }
                 return clip.start == line.clip.start && clip.frames == line.clip.frames && clip.voiceIsolation == line.clip.voiceIsolation
             }
-            guard same else { throw CaptionError("The timeline was edited while the screen was up, so nothing was changed. Choose Reduce Project Echo again.") }
+            guard same else { throw CaptionError("The timeline was edited while \(amount == nil ? "the screen was up" : "the recordings were listened to"), so nothing was changed. Choose Reduce Project Echo again.") }
             timeline = fresh
         }
         let wanted = max(0, min(100, chosen))
@@ -237,12 +242,14 @@ struct EchoReduction {
         let driver = try MixDriver(fcp: fcp, rate: timeline.rate, totalFrames: timeline.totalFrames)
         driver.progress = status
         driver.known = timeline.clips.map { balance.target($0, 0) }
+        driver.totalFrames = max(timeline.totalFrames, 1)
         var undo = MixUndoRecord(project: fcp.projectName, date: Date(), entries: earlier?.entries ?? [])
         undo.seen = earlier?.seen
         var left = changes.map(\.clip)
         do {
             // Listening took a while. Make sure the editor is still on this project before anything is changed.
             try driver.checkProject()
+            began()
             if UserDefaults.standard.object(forKey: "balanceSnapshot") == nil || UserDefaults.standard.bool(forKey: "balanceSnapshot") {
                 await driver.closeInspector()
                 _ = fcp.area.set("AXFocused", kCFBooleanTrue)
@@ -284,8 +291,12 @@ struct EchoReduction {
                 status("Reducing echo: checking…")
                 timeline = try MixTimeline(clipboard: try await driver.snapshot())
                 let now = Dictionary(timeline.clips.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-                left = left.filter { clip in
-                    guard let after = now[clip.id] else { return true }
+                // The editor may work on while the run is under way. Each clip is looked for where it stands now, and one
+                // that was deleted is no longer part of the plan, nor something that failed.
+                driver.known = timeline.clips.map { balance.target($0, 0) }
+                driver.totalFrames = max(timeline.totalFrames, 1)
+                lines.removeAll { now[$0.clip.id] == nil }
+                left = left.compactMap { now[$0.id] }.filter { after in
                     if wanted == 0 { return after.voiceIsolation }
                     return !after.voiceIsolation || abs((after.isolationAmount ?? -9) - Double(wanted)) > 1
                 }
@@ -335,7 +346,7 @@ struct EchoReduction {
             NSWorkspace.shared.open(file, configuration: open, completionHandler: nil)
         }
         await driver.restoreView(selecting: selection)
-        let done = changes.count - left.count
+        let done = lines.filter(\.change).count - left.count
         if wanted == 0 { return "Took Voice Isolation off \(MixReport.count(done, "clip"))." }
         return "Reduced echo on \(MixReport.count(done, "clip")) with Voice Isolation \(wanted). Report is in Movies › Audio Balance Reports"
     }
