@@ -305,6 +305,18 @@ import AppKit
             let lines = text.split(separator: "\n").filter { $0.contains("part one") || $0.contains("part two") }
             expect(lines.count == 2 && lines.allSatisfy { $0.contains("could not be listened to") && $0.contains("does not support zz-ZZ") }, "the report names them with the reason: \(lines)")
         }
+        // The same with volume keyframes, the editor's own or ones an earlier version of the balance made.
+        for byBalance in [false, true] {
+            var keyed = timeline.clips[1]
+            keyed.keyframed = true
+            keyed.ridden = byBalance
+            let set = music([timeline.clips[0], keyed], levels), spoken = voices([timeline.clips[0], keyed], levels)
+            expect([set.decisions[1], spoken[1]].allSatisfy { $0.change == 0 && $0.loudness == nil && $0.rides.isEmpty }, "volume keyframes, \(byBalance ? "the balance's" : "the editor's"): left alone")
+            for text in [report(set.decisions, set.targets, scope: .music), report(spoken, scope: .voices)] {
+                let lines = text.split(separator: "\n").filter { $0.contains("part one") }
+                expect(lines.count == 1 && lines[0].contains("could not be listened to"), "volume keyframes, \(byBalance ? "the balance's" : "the editor's"): named with the reason: \(lines)")
+            }
+        }
         // With nothing else to balance the voices report takes another road to its end, and names them there as well.
         let only = report(voices([timeline.clips[1]], levels), scope: .voices)
         expect(only.contains("part one: ") && only.contains("could not be listened to"), "also when it is all there is: \(only)")
