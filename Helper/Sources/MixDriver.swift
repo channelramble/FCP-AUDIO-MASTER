@@ -727,15 +727,19 @@ final class MixDriver {
             guard try await select(target) else { continue }
             try await pause(250)
             try await openAudioInspector()
-            // With nothing to go by the slider is not moved: its first step alone would leave the clip at +6 dB.
-            guard let slider = control("volume slider"), shown() != nil else { continue }
+            guard let slider = control("volume slider") else { continue }
             // The slider's travel is not linear in decibels, so home in on the value the inspector reports.
+            let was = slider.attribute("AXValue")
             var low = 0.0, high = 4.0
-            for _ in 0..<16 {
+            for round in 0..<16 {
                 let middle = (low + high) / 2
                 guard slider.set("AXValue", middle as CFNumber) else { break }
                 try await pause(220)
-                guard let now = shown() else { break }
+                guard let now = shown() else {
+                    // Nothing to go by: the first step alone would leave the clip at +6 dB, so it is taken back.
+                    if round == 0, let was { _ = slider.set("AXValue", was) }
+                    break
+                }
                 if abs(now - decibels) < 0.06 { done.insert(target.id); break }
                 if now < decibels { low = middle } else { high = middle }
             }

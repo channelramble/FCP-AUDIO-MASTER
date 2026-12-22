@@ -200,7 +200,7 @@ enum CaptionStyleDialog {
         }
         let (alert, choice) = screen(current)
         NSApp.activate(ignoringOtherApps: true)
-        switch alert.runModal() {
+        switch alert.answer() {
         case .alertFirstButtonReturn: return CaptionStyle(font: choice.font, size: choice.percent)
         case .alertThirdButtonReturn: return CaptionStyle()
         default: return nil

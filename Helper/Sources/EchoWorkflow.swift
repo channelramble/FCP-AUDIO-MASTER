@@ -422,7 +422,7 @@ enum EchoDialog {
         while true {
             let (alert, choice) = screen(finding, preset: preset, typed: typed, message: message)
             NSApp.activate(ignoringOtherApps: true)
-            guard alert.runModal() == .alertFirstButtonReturn else { return nil }
+            guard alert.answer() == .alertFirstButtonReturn else { return nil }
             if let chosen = choice.preset { return presets[chosen].amount }
             preset = nil
             typed = choice.field.stringValue

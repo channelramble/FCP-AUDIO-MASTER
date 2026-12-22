@@ -25,6 +25,25 @@ struct BalanceLevels: Equatable {
     }
 }
 
+extension NSAlert {
+    /// Shows the window and waits for its answer. The helper stays within Final Cut's reach meanwhile.
+    ///
+    /// macOS hands a Services command over only while the run loop is in its default mode, and a window that waits for
+    /// an answer keeps it in another. Until 3.4.2 a command chosen while a window was up hung, Final Cut with it, and was
+    /// carried out the moment the window closed: it stopped the balance that had just been started, or opened the
+    /// window a second time. So the default mode gets its turn a few times a second.
+    @MainActor func answer() -> NSApplication.ModalResponse {
+        func letCommandsIn() {
+            for _ in 0..<50 { guard CFRunLoopRunInMode(.defaultMode, 0, true) == .handledSource else { return } }
+        }
+        let turn = Timer(timeInterval: 0.2, repeats: true) { _ in MainActor.assumeIsolated { letCommandsIn() } }
+        RunLoop.main.add(turn, forMode: .modalPanel)
+        // Once more at the end, while the helper still counts as asking (`CaptionService.asking`).
+        defer { turn.invalidate(); letCommandsIn() }
+        return runModal()
+    }
+}
+
 /// The screen at the start of a voices balance. The user asked for it on 2026-12-04, to set the two levels per job.
 @MainActor
 enum LevelsDialog {
@@ -42,7 +61,7 @@ enum LevelsDialog {
         while true {
             let (alert, speech, limit) = screen(levels, message: message)
             NSApp.activate(ignoringOtherApps: true)
-            guard alert.runModal() == .alertFirstButtonReturn else { return nil }
+            guard alert.answer() == .alertFirstButtonReturn else { return nil }
             (levels, message) = read(speech: speech.stringValue, limit: limit.stringValue, before: levels)
             if message == nil { return levels }
         }

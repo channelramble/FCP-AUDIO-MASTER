@@ -17,18 +17,20 @@ This project was called SF Outline Captions before version 2.2. See [Updating fr
 
 ## Install
 
-1. Download the ZIP from [GitHub Releases](https://github.com/channelramble/FCP-AUDIO-MASTER/releases/latest), extract it, and double-click **Install.command**. The release is signed but not notarized by Apple, so the first time macOS says it was not opened. Click **Done**, open **System Settings → Privacy & Security**, scroll down to **Security**, click **Open Anyway** beside Install.command, and double-click it again.
-2. A Terminal window shows what the installer does:
+1. Open [the latest release](https://github.com/channelramble/FCP-AUDIO-MASTER/releases/latest) and download the file named **FCP-Audio-Master-….zip** under Assets. (The two files called “Source code”, and the green Code button, hold no app.) Extract it and double-click **Install.command**. The release is signed but not notarized by Apple, so the first time macOS says it was not opened. Click **Done**, open **System Settings → Privacy & Security**, scroll down to **Security**, click **Open Anyway** beside Install.command, and double-click it again.
+2. A Terminal window shows what the installer does. If macOS asks whether Terminal may access files in your Downloads folder, click **Allow**: the installer reads the app from there.
    - installs the SF Outline caption title;
    - installs the helper app **FCP Audio Master** in Applications;
    - makes SF Outline the default subtitle and sets the ⇧⌘J shortcut. macOS may ask whether Terminal may access data from other apps: that is about these two of Final Cut's settings, and either answer is fine;
-   - as its last step, fetches the speech model for captions (1.1 GB, once). You can stop that with Control-C: everything else is already installed, captions work without the model, and running the installer again carries on where it stopped.
+   - as its last step, fetches the speech model for captions (1.1 GB, once), with a bar that shows how far it is. You can stop that with Control-C: everything else is already installed, captions work without the model, and running the installer again carries on where it stopped.
 3. Before the download starts, the window lists **what is left to do on your Mac**. For a new installation that is:
    - approve the helper app, with **Open Anyway** in the same place as in step 1;
    - turn on **FCP Audio Master** in **System Settings → Privacy & Security → Accessibility**. The helper needs this to read the timeline, adjust clips and paste titles;
    - quit and reopen Final Cut Pro if it was open, so that it loads the commands and the shortcut.
 
 That is all. Nothing else has to be installed: the release carries everything it needs, including [Whisper](https://github.com/ggml-org/whisper.cpp) for captions.
+
+Running the installer again never does harm. It repairs what is missing, and an app that is newer than the one it carries, because it updated itself, is kept.
 
 ### Updates
 
@@ -40,7 +42,6 @@ From version 3.3 the helper keeps itself up to date. Once a day, after one of it
 - `defaults write com.channelramble.sf-outline-captions.quotes autoUpdate -bool false` switches it off. Then update by downloading the new ZIP and running its **Install.command**. Versions before 3.4.1 need that too when they were installed from a download: macOS runs a downloaded app from a hidden copy of it, and they could not find the way back to the installed one.
 - An update replaces the helper app. Should a release ever change the caption title or the shortcut as well, its notes will say to run **Install.command** once.
 - A helper you built yourself without a signing certificate does not update itself.
-
 
 macOS starts the helper when you choose one of its commands. It stays running for fifteen minutes after the last command, so that the next caption starts at once, and quits by itself after that, or as soon as you quit Final Cut.
 
@@ -209,12 +210,15 @@ Start with this, which says what the helper finds on your Mac:
 It prints the version, whether the Accessibility permission is on, the font captions get, whether Whisper and its model are ready, and whether updates are on.
 
 - **The installer stops at “Could not write domain … com.apple.FinalCutApp; exiting”.** Versions before 3.4.1 did, on Macs that do not let Terminal into other apps' data. They stopped before the helper app was installed. Download the latest release and run its **Install.command**: it goes on without that setting. Nothing has to be removed first.
+- **The installer says “This is the source code, which holds no app”.** The green Code button and the files called “Source code” give the project without the app in it. Download the file named FCP-Audio-Master-….zip from [the latest release](https://github.com/channelramble/FCP-AUDIO-MASTER/releases/latest).
+- **The installer says macOS does not let Terminal read the folder.** That is what **Don't Allow** leads to when macOS asks about your Downloads folder, and macOS does not ask twice. Turn the folder on for Terminal in System Settings → Privacy & Security → Files & Folders, or move the extracted folder into your home folder, and run Install.command again.
 - **macOS says Install.command or FCP Audio Master was not opened, or that it cannot check it.** The release is signed but not notarized. Click Done, open System Settings → Privacy & Security, scroll down to Security and click Open Anyway beside its name. The button is there for about an hour after macOS has refused to open something: if it is gone, open the app or the installer once more.
 - **“macOS did not let Terminal replace” the app.** Move FCP Audio Master from Applications to the Trash and run the installer again, or allow Terminal in System Settings → Privacy & Security → App Management. Your settings and permissions stay.
 - **A command does nothing, or the message says to turn on Accessibility.** Turn **FCP Audio Master** on in System Settings → Privacy & Security → Accessibility. If it is on already, switch it off and on again.
 - **The commands are not in Final Cut Pro → Services, or ⇧⌘J does nothing.** Quit and reopen Final Cut once. If they are still missing, run the installer again, and look under System Settings → Keyboard → Keyboard Shortcuts, in Services and in App Shortcuts.
 - **“Click a speaking clip in the timeline.”** The clip must be selected in the timeline, with its yellow border, not in the browser.
 - **“The Mac's screen is locked.”** Final Cut cannot be reached while the screen is locked. Unlock it and choose the command again.
+- **“Close the FCP Audio Master window first.”** A window of the helper, such as Customize Captions or the levels for a balance, is still waiting for an answer. Choosing any of the commands brings it to the front.
 - **“Final Cut has its … window open.”** A window such as Media Import is in the way. Close it and choose the command again.
 - **Captions never say “(Whisper)”.** `--check` says why: the model is not there yet (run `Helper/get-model.zsh` or the installer again), or the second listener is switched off. On clips where the Mac's recognizer is fairly sure of itself its own words are kept on purpose.
 - **A caption is slow.** The first one after a break loads the model. `~/Library/Logs/FCP Audio Master.log` has a line for each step of every caption with the time it took.

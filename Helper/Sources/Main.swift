@@ -263,15 +263,14 @@ final class CaptionService: NSObject, NSApplicationDelegate {
         }
     }
 
-    /// A command was chosen while one of the helper's windows waits for an answer. The helper has no icon in the Dock to
-    /// find that window by, and it may be on another desktop, so it is brought here. Until 3.4.2 five of the six commands
-    /// did nothing at all then.
+    /// A command was chosen while one of the helper's windows waits for an answer (`NSAlert.answer` lets it through). The
+    /// helper has no icon in the Dock to find that window by, and it may be on another desktop, so it is brought here.
     private func pointToWindow() {
-        if let window = NSApp.modalWindow {
-            window.collectionBehavior.insert(.moveToActiveSpace)
-            NSApp.activate(ignoringOtherApps: true)
-            window.makeKeyAndOrderFront(nil)
-        }
+        // Not up yet, or just closed: nothing to point to.
+        guard let window = NSApp.modalWindow else { return }
+        window.collectionBehavior.insert(.moveToActiveSpace)
+        NSApp.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(nil)
         notice.show("Close the FCP Audio Master window first.", lasting: 4)
     }
 
