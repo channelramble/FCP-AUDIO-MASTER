@@ -198,6 +198,285 @@ import AppKit
         expect(record == nil, "nothing is left on record")
     }
 
+    /// The clips as they stand now, by identifier, with the pieces that will be cut from them under their own names.
+    static func originals(_ pieces: [String: String] = [:]) -> [String: MixClip] {
+        var found = Dictionary(uniqueKeysWithValues: StandIn.clips.map { ($0.id, $0) })
+        for (piece, whole) in pieces { found[piece] = found[whole] }
+        return found
+    }
+
+    /// Undo puts back a piece cut from a clip after the run that changed it.
+    @MainActor static func cutPieces() async {
+        for keepSecond in [false, true] {
+            let which = keepSecond ? "the second piece keeps the identifier" : "the first piece keeps the identifier"
+            fresh(talk())
+            var start = originals(["A2": "A"])
+            await balance()
+            StandIn.cut("A", at: 150, new: "A2", keepSecond: keepSecond)
+            var said = await undo()
+            expect(said == "Put back 4 clips", "voices, cut, Undo, \(which): \(said)")
+            expectBack(start, "voices, cut, Undo, \(which)")
+            expect(record == nil, "nothing is left on record, \(which)")
+
+            fresh(talk())
+            await balance()
+            StandIn.cut("A", at: 150, new: "A2", keepSecond: keepSecond)
+            said = await balance()
+            expect(said == "Audio already balanced. Nothing changed.", "a cut gives a second balance nothing to do: \(said)")
+            await undo()
+            expectBack(start, "voices, cut, voices, Undo, \(which)")
+
+            // Cut more than once, with the clip the pieces came from deleted.
+            fresh(talk())
+            start = originals(["A2": "A", "A3": "A", "A4": "A"])
+            await balance()
+            StandIn.cut("A", at: 200, new: "A2", keepSecond: keepSecond)
+            StandIn.cut("A2", at: 80, new: "A3", keepSecond: keepSecond)
+            await balance()
+            StandIn.cut("A3", at: 40, new: "A4", keepSecond: keepSecond)
+            StandIn.delete("A")
+            StandIn.delete("A3")
+            await undo()
+            expectBack(start, "cut again and again, the first clip deleted, \(which)")
+
+            fresh(talk() + [music("M", at: 60, 330) { $0.volume = -3 }])
+            start = originals(["M2": "M"])
+            await balance(.music)
+            StandIn.cut("M", at: 200, new: "M2", keepSecond: keepSecond)
+            said = await undo()
+            expect(said == "Put back 2 clips", "music, cut, Undo, \(which): \(said)")
+            expectBack(start, "music, cut, Undo, \(which)")
+        }
+
+        // Balanced again at other levels, the piece still goes back to how the project started.
+        fresh(talk())
+        var start = originals(["A2": "A"])
+        await balance()
+        StandIn.cut("A", at: 150, new: "A2")
+        var other = AudioBalance()
+        other.levels = BalanceLevels(speech: -9, limit: -8)
+        _ = await said { try await other.run() }
+        await undo()
+        expectBack(start, "voices, cut, voices at other levels, Undo")
+
+        // A piece that cannot be reached is named, stays on record, and the next Undo puts it back.
+        fresh(talk())
+        await balance()
+        StandIn.cut("A", at: 150, new: "A2")
+        StandIn.unreachable = ["A2"]
+        var said = await undo()
+        expect(said.hasPrefix("Put back 3 clips. 1 could not be reached: IMG_1."), "a piece out of reach: \(said)")
+        StandIn.unreachable = []
+        said = await undo()
+        expect(said == "Put back 1 clip", "the second Undo: \(said)")
+        expectBack(start, "a piece out of reach, then Undo again")
+
+        // A run stopped halfway: the piece has its new volume and not yet its Loudness.
+        for late in [false, true] {
+            fresh(talk())
+            StandIn.stop = (3, late)
+            said = await balance()
+            StandIn.stop = nil
+            expect(said == "Stopped.", "the run is stopped: \(said)")
+            StandIn.cut("A", at: 150, new: "A2")
+            StandIn.cut("B", at: 100, new: "B2")
+            start["B2"] = start["B"]
+            await undo()
+            expectBack(start, "stopped, cut, Undo")
+        }
+
+        // The piece turned down by hand keeps that volume, and still loses the Loudness it was given.
+        fresh(talk())
+        await balance()
+        StandIn.cut("A", at: 150, new: "A2")
+        StandIn.edit("A2") { $0.volume = -15 }
+        await undo()
+        expect(StandIn["A2"].map { !$0.loudness && $0.volume == -15 } == true, "a piece turned down by hand: \(describe(StandIn["A2"]))")
+    }
+
+    /// A clip that was in the timeline during a run and was left alone is never touched by Undo, whatever it looks like.
+    @MainActor static func leftAlone() async {
+        fresh(talk())
+        await balance()
+        let set = StandIn["A"]!
+        // The same recording, inside the stretch of A, and by the editor's hand exactly what the balance gives A.
+        let twin = clip("X", "near.wav", 1, 240) { $0.volume = set.volume; $0.loudness = true; $0.loudnessAmount = set.loudnessAmount; $0.loudnessUniformity = 100 }
+        fresh(talk() + [twin])
+        let start = originals()
+        await balance()
+        expect(record?.entries.contains { $0.id == "X" } == false, "a clip that needs nothing is not on record")
+        await undo()
+        expectBack(start, "a clip that was left alone")
+
+        // The same for Voice Isolation of the editor's own, at the Amount the command uses.
+        fresh(talk() + [clip("X", "near.wav", 1, 240) { $0.voiceIsolation = true; $0.isolationAmount = 45 }])
+        let before = originals()
+        await echo(45)
+        await undo()
+        expectBack(before, "Voice Isolation of the editor's own")
+    }
+
+    /// A 2.x balance switched Loudness off and noted no Amount. A 3.x balance on top of it must not lose that Amount.
+    @MainActor static func olderRecord() async {
+        fresh(talk().map { clip in
+            var clip = clip
+            (clip.volume, clip.loudnessAmount, clip.loudnessUniformity) = (9, 0, 100)
+            return clip
+        })
+        var start = originals()
+        for id in start.keys { start[id]!.volume = 12; start[id]!.loudness = true }
+        MixUndoRecord(project: StandIn.project, date: Date(), entries: StandIn.clips.map { MixUndoEntry(id: $0.id, name: $0.name, volume: 12, gain: nil, loudness: true) }).save()
+        await balance()
+        await undo()
+        expectBack(start, "2.x, 3.x, Undo")
+    }
+
+    /// A clip as 2.5 or 2.6 left it: evened out inside, with the line it was given on record.
+    @MainActor static func evened(_ ids: [String]) {
+        var entries = [MixUndoEntry]()
+        for id in ids {
+            StandIn.edit(id) { keyed(&$0, 12, 3) }
+            let clip = StandIn[id]!
+            var entry = MixUndoEntry(id: id, name: clip.name, volume: 0, gain: nil, loudness: false)
+            (entry.rides, entry.media, entry.sourceStart, entry.sourceSeconds) = (true, clip.mediaKey, clip.sourceStart, Double(clip.frames) / 30)
+            entry.line = clip.curve!.points.flatMap { [$0.time, $0.level] }
+            entries.append(entry)
+        }
+        MixUndoRecord(project: StandIn.project, date: Date(), entries: entries).save()
+    }
+
+    /// Volume lines of 2.5 and 2.6 stay the balancer's own until they are really off the clip.
+    @MainActor static func evenedLines() async {
+        fresh(talk())
+        let start = originals(["A2": "A", "C2": "C"])
+        evened(["A", "C"])
+        await balance()
+        expect(StandIn["A"]?.keyframed == false && StandIn["C"]?.keyframed == false, "the lines are taken off")
+        await undo()
+        expectBack(start, "evened out, voices, Undo")
+
+        // What is changed first is the volume of B, then come the lines.
+        for late in [false, true] {
+            for again in [false, true] {
+                fresh(talk())
+                evened(["A", "C"])
+                StandIn.stop = (2, late)
+                await balance()
+                StandIn.stop = nil
+                if again {
+                    await balance()
+                    expect(!StandIn.clips.contains(where: \.keyframed), "stopped, then balanced to the end: \(StandIn.clips.map(describe))")
+                }
+                await undo()
+                expectBack(start, "evened out, voices stopped\(again ? ", voices" : ""), Undo")
+            }
+        }
+        fresh(talk())
+        evened(["A", "C"])
+        StandIn.unreachable = ["C"]
+        await balance()
+        StandIn.unreachable = []
+        await undo()
+        expectBack(start, "evened out, one clip out of reach, Undo")
+
+        // Pieces: one with speech, one with the pause between two phrases and nothing else.
+        fresh(talk())
+        evened(["A", "C"])
+        StandIn.cut("A", at: 150, new: "A2")
+        StandIn.cut("C", at: 222, new: "C2")
+        await balance()
+        await undo()
+        expectBack(start, "evened out, cut, voices, Undo")
+    }
+
+    /// The editor's own volume keyframes stay theirs, and what a balance set on such a clip is still undone.
+    @MainActor static func keyframedByHand() async {
+        fresh(talk())
+        StandIn.edit("A") { keyed(&$0); $0.gain = 4 }
+        var start = originals()
+        await balance()
+        expect(StandIn["A"]?.loudness == true && StandIn["A"]?.keyframed == true && StandIn["A"]?.gain == 0, "Loudness is set, the keyframes stay: \(describe(StandIn["A"]))")
+        StandIn.unreachable = ["A"]
+        var said = await undo()
+        expect(said.hasPrefix("Put back 2 clips. 1 could not be reached: IMG_1."), "a clip with keyframes that cannot be reached is named: \(said)")
+        StandIn.unreachable = []
+        said = await undo()
+        expect(said == "Put back 1 clip", "and is put back by the next Undo: \(said)")
+        expectBack(start, "keyframes of the editor's, out of reach, Undo twice")
+
+        fresh(talk())
+        for id in ["A", "B", "C"] { StandIn.edit(id) { keyed(&$0) } }
+        start = originals()
+        await balance()
+        said = await undo()
+        expect(said == "Put back 3 clips", "with keyframes on every clip: \(said)")
+        expectBack(start, "keyframes on every clip")
+    }
+
+    /// Voice Isolation the echo command set goes off every piece again, whatever ran in between.
+    @MainActor static func echoPieces() async {
+        for last in ["undo", "0", "70"] {
+            fresh(talk())
+            let start = originals(["A2": "A"])
+            await echo(45)
+            StandIn.cut("A", at: 150, new: "A2")
+            await balance()
+            if last == "undo" { await undo(); expectBack(start, "echo, cut, voices, Undo") }
+            else {
+                await echo(Int(last)!)
+                expect(StandIn["A2"].map { last == "0" ? !$0.voiceIsolation : $0.isolationAmount == 70 } == true, "echo, cut, voices, echo \(last): \(describe(StandIn["A2"]))")
+            }
+        }
+        // The other way round: the pieces of a balanced clip, put on record by an echo run.
+        fresh(talk())
+        var start = originals(["A2": "A"])
+        await balance()
+        StandIn.cut("A", at: 150, new: "A2")
+        await echo(45)
+        await undo()
+        expectBack(start, "voices, cut, echo, Undo")
+
+        // A second run at another Amount leaves a piece alone that was turned down as background.
+        fresh(talk())
+        start = originals(["A2": "A"])
+        start["A2"]!.volume = -15
+        await echo(45)
+        StandIn.cut("A", at: 150, new: "A2")
+        StandIn.edit("A2") { $0.volume = -15 }
+        await echo(70)
+        expect(StandIn["A"]?.isolationAmount == 70 && StandIn["A2"]?.isolationAmount == 45, "the piece turned down is left alone")
+        let said = await undo()
+        expect(said == "Put back 4 clips", "echo at two Amounts, Undo: \(said)")
+        expectBack(start, "echo at two Amounts, Undo")
+    }
+
+    /// A stopped echo run has no claim on the clips it never got to.
+    @MainActor static func stoppedEcho() async {
+        for late in [false, true] {
+            fresh(talk())
+            var start = originals(["A2": "A"])
+            StandIn.stop = (1, late)
+            var said = await echo(45)
+            StandIn.stop = nil
+            expect(said == "Stopped." && StandIn["A"]?.voiceIsolation == true && StandIn["C"]?.voiceIsolation == false, "stopped after the first clip: \(said)")
+            StandIn.edit("C") { $0.voiceIsolation = true; $0.isolationAmount = 60 }
+            (start["C"]!.voiceIsolation, start["C"]!.isolationAmount) = (true, 60)
+            await undo()
+            expectBack(start, "echo stopped, the editor's own Voice Isolation, Undo")
+
+            // Stopped on the way from one Amount to another, then cut: the pieces have the old one or the new one.
+            fresh(talk())
+            start = originals(["A2": "A", "B2": "B", "C2": "C"])
+            await echo(45)
+            StandIn.stop = (1, late)
+            said = await echo(70)
+            StandIn.stop = nil
+            for id in ["A", "B", "C"] { StandIn.cut(id, at: 100, new: id + "2") }
+            await undo()
+            expectBack(start, "echo at 45, stopped on the way to 70, cut, Undo")
+        }
+    }
+
     @MainActor static func main() async {
         let home = moveIn()
         for folder in [FileManager.SearchPathDirectory.moviesDirectory, .applicationSupportDirectory] {
@@ -211,6 +490,9 @@ import AppKit
         let began = Date()
         reads()
         await plain()
+        await cutPieces()
+        await leftAlone()
+        await echoPieces()
         print(failures == 0 ? "All run checks passed in \(String(format: "%.1f", Date().timeIntervalSince(began))) s." : "\(failures) run checks failed.")
         if failures > 0 { try? FileManager.default.removeItem(at: home); exit(1) }
     }

@@ -153,13 +153,12 @@ struct EchoReduction {
         }
 
         // Voice Isolation the editor set by hand is theirs. What this command set earlier is its own to change, and
-        // so is a piece cut since from a clip it set, which still carries the Amount it was given.
-        let earlier = MixUndoRecord.load(project: fcp.projectName)
-        func ours(_ clip: MixClip) -> MixUndoEntry? {
-            if let entry = earlier?.entries.first(where: { $0.id == clip.id }) { return entry.isolated == true ? entry : nil }
-            guard clip.voiceIsolation else { return nil }
-            return earlier?.isolationParent(media: clip.mediaKey, sourceStart: clip.sourceStart, seconds: Double(clip.frames) * frameSeconds, amount: clip.isolationAmount)
-        }
+        // so is a piece cut since from a clip it set, which still carries the Amount it was given. Such a piece goes on
+        // record here, also when this run leaves it alone: the clip it came from may get another Amount now, and
+        // the piece could then not be told any more.
+        var earlier = MixUndoRecord.load(project: fcp.projectName)
+        earlier?.adopt(timeline.clips, frameSeconds: frameSeconds)
+        func ours(_ clip: MixClip) -> MixUndoEntry? { earlier?.entries.first { $0.id == clip.id && $0.isolated == true } }
         for index in lines.indices where lines[index].note.isEmpty {
             let clip = lines[index].clip
             if clip.voiceIsolation, ours(clip) == nil { lines[index].note = String(format: "Voice Isolation already on at %.0f, left as set", clip.isolationAmount ?? 0) }
@@ -227,6 +226,7 @@ struct EchoReduction {
         driver.progress = status
         driver.known = timeline.clips.map { balance.target($0, 0) }
         var undo = MixUndoRecord(project: fcp.projectName, date: Date(), entries: earlier?.entries ?? [])
+        undo.seen = earlier?.seen
         var left = changes.map(\.clip)
         do {
             // Listening took a while. Make sure the editor is still on this project before anything is changed.
@@ -245,12 +245,6 @@ struct EchoReduction {
                     var entry = MixUndoEntry(id: clip.id, name: clip.name, volume: clip.volume, gain: clip.gain, loudness: clip.loudness,
                                              amount: clip.loudnessAmount, uniformity: clip.loudnessUniformity)
                     entry.echoOnly = true
-                    // A piece cut from a clip this command set: what it goes back to is what that clip had.
-                    if let parent = ours(clip) {
-                        entry.isolation = parent.isolation
-                        entry.isolationAmount = parent.isolationAmount
-                        entry.isolated = true
-                    }
                     undo.entries.append(entry)
                 }
                 guard let index = undo.entries.firstIndex(where: { $0.id == clip.id }) else { continue }
@@ -259,11 +253,13 @@ struct EchoReduction {
                     undo.entries[index].isolationAmount = clip.isolationAmount
                     undo.entries[index].isolated = true
                 }
+                undo.entries[index].isolationEarlier = clip.voiceIsolation ? clip.isolationAmount : nil
                 undo.entries[index].isolationSet = wanted > 0 ? Double(wanted) : nil
                 undo.entries[index].isolationMedia = clip.mediaKey
                 undo.entries[index].isolationStart = clip.sourceStart
                 undo.entries[index].isolationSeconds = Double(clip.frames) * frameSeconds
             }
+            undo.see(timeline.clips)
             guard undo.save() else { throw CaptionError("Could not save the undo record, so nothing was changed.") }
 
             for round in 0..<3 where !left.isEmpty {
@@ -285,16 +281,20 @@ struct EchoReduction {
             // A clip whose Voice Isolation is as it was before this command ever touched it is no longer this command's:
             // taken off again with Amount 0, or never reached. What the editor does with it from here on is theirs.
             let final = Dictionary(timeline.clips.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            undo.adopt(timeline.clips, frameSeconds: frameSeconds)
+            undo.see(timeline.clips)
             undo.entries = undo.entries.compactMap { entry in
                 guard entry.isolated == true, let clip = final[entry.id] else { return entry }
                 let was = entry.isolation ?? false
                 let back = clip.voiceIsolation == was && (!was || abs((clip.isolationAmount ?? -9) - (entry.isolationAmount ?? -9)) <= 1)
-                guard back else { return entry }
-                if entry.echoOnly == true { return nil }
-                var plain = entry
-                plain.isolation = nil; plain.isolationAmount = nil; plain.isolated = nil
-                plain.isolationSet = nil; plain.isolationMedia = nil; plain.isolationStart = nil; plain.isolationSeconds = nil
-                return plain
+                if back, entry.echoOnly == true { return nil }
+                var entry = entry
+                if back { (entry.isolation, entry.isolationAmount, entry.isolated) = (nil, nil, nil) }
+                // The Amount the clip really has, which is not the one asked for when it could not be reached. A piece cut
+                // from the clip later is known by it.
+                (entry.isolationSet, entry.isolationEarlier) = (back ? nil : clip.isolationAmount, nil)
+                (entry.isolationMedia, entry.isolationStart, entry.isolationSeconds) = back ? (nil, nil, nil) : (clip.mediaKey, clip.sourceStart, Double(clip.frames) * frameSeconds)
+                return entry
             }
             if undo.entries.isEmpty { MixUndoRecord.remove(project: undo.project) } else { _ = undo.save() }
             if !left.isEmpty {
