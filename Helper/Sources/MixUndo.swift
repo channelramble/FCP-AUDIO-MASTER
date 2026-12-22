@@ -253,17 +253,20 @@ struct MixErrand: Codable {
             func got(_ errand: MixErrand, on base: MixStanding) -> Bool { errand.sign(on: clip, since: base) == .all || half(errand, on: clip, since: base) }
             // Cut out and pasted, copied or cut from a clip that was there, it had what that one had, at the last reading or since.
             let near = 1.5 * frameSeconds * max(1, was.pace)
-            // One that has gone may have had what was meant for it. Then that did not go to this one as well.
+            // One that has gone may have had what was meant for it. Then that did not go to this one as well. By two clocks
+            // nothing can be said about what they share, and one that is just like it is enough to leave it alone.
             var bases = [(rank: Int, place: MixStanding, had: String?)]()
-            for place in seen where place.media == was.media && place.hidden == was.hidden && place.from < was.from + near && place.from + place.seconds > was.from + was.seconds - near {
-                let gone = now[place.id] == nil, rank = (abs(place.from - was.from) < near && abs(place.seconds - was.seconds) < near ? 0 : 2) + (gone ? 0 : 1)
+            for place in seen where place.media == was.media {
+                let apart = place.hidden != was.hidden
+                guard apart || (place.from < was.from + near && place.from + place.seconds > was.from + was.seconds - near) else { continue }
+                let gone = now[place.id] == nil, rank = apart ? 9 : (abs(place.from - was.from) < near && abs(place.seconds - was.seconds) < near ? 0 : 2) + (gone ? 0 : 1)
                 bases.append((rank, place, nil))
                 var since = place
                 if let other = now[place.id] { MixStanding(other, frameSeconds: frameSeconds).map { since = $0 } } else { for errand in errands where errand.id == place.id { errand.apply(to: &since) } }
                 bases.append((rank, since, gone ? place.id : nil))
             }
             if bases.contains(where: { changed(clip, since: $0.place).isEmpty }) { return nil }
-            let fitting = bases.filter { base in changed(clip, since: base.place).allSatisfy { setting in likely.contains { $0.errand.id != base.had && $0.errand.setting == setting && got($0.errand, on: base.place) } } }
+            let fitting = bases.filter { base in base.rank < 9 && changed(clip, since: base.place).allSatisfy { setting in likely.contains { $0.errand.id != base.had && $0.errand.setting == setting && got($0.errand, on: base.place) } } }
             if let base = fitting.min(by: { $0.rank < $1.rank }) {
                 (was.state, was.isolation) = (base.place.state, base.place.isolation)
                 return (clip, was)

@@ -1653,6 +1653,20 @@ import AppKit
                 }
             }
         }
+        // A copy with a speed change that hides what it plays, laid where the clip in hand stood. Its volume is that of its
+        // original, and not a part of what was meant for the other one.
+        for late in [false, true] {
+            fresh(row { if $0.id == "A" { $0.volume = 12 } else if $0.id == "D" { ($0.volume, $0.loudness, $0.loudnessAmount, $0.loudnessUniformity) = (-6, true, 36, 100) } })
+            let start = originals(["D2": "D"])
+            StandIn.stop = (0, late)
+            await balance()
+            StandIn.stop = nil
+            copy("D", "D2")
+            StandIn.speed("D2", clock: 0.5, hidden: true)
+            await echo(70)
+            await undo()
+            expectBack(start, "a sped-up copy in the place of the clip in hand\(late ? ", stopped late" : "")")
+        }
         // The clip in hand is cut to the clipboard, and pasted only after another command.
         for earlier in [nil, 30] as [Double?] {
             fresh(row { if $0.id == "C" { $0.isolationAmount = earlier } })
