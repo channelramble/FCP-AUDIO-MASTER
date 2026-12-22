@@ -223,7 +223,7 @@ final class CaptionService: NSObject, NSApplicationDelegate {
         case "--check":
             // Says which version this is and whether macOS lets it drive Final Cut. It never asks for the permission.
             let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"
-            let message = "FCP Audio Master \(version). Accessibility is \(AXIsProcessTrusted() ? "on" : "off"). Captions: \(CaptionFonts.describe(CaptionStyle.saved)). \(SecondOpinion.state) \(Updater.state)"
+            let message = "FCP Audio Master \(version). Accessibility is \(AXIsProcessTrusted() ? "on" : "off"). Captions: \(CaptionFonts.inUse(CaptionStyle.saved)). \(SecondOpinion.state) \(Updater.state)"
             if let statusFile { try? message.write(to: statusFile, atomically: true, encoding: .utf8) } else { print(message) }
             quit(after: 0.1)
         case "--save-clipboard" where arguments.count > 1:

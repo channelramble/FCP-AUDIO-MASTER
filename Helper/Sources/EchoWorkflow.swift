@@ -59,12 +59,26 @@ struct EchoReduction {
     /// words: until 3.4.2 it said that every clip had the Amount already, also when none had.
     nonisolated static func unchanged(_ lines: [Line], amount: Int) -> String {
         if amount == 0 { return "No clip has Voice Isolation from this command. Nothing changed." }
-        // The reason without what is particular to one clip, or said already.
-        let reasons = lines.filter { !$0.note.isEmpty }.map { $0.note.replacingOccurrences(of: " (to|at) -?[0-9]+( dB)?|, left .*$", with: "", options: .regularExpression) }
-        guard let most = Dictionary(grouping: reasons, by: { $0 }).values.max(by: { ($0.count, $1[0]) < ($1.count, $0[0]) }) else { return "Every dialogue clip already has Voice Isolation \(amount). Nothing changed." }
-        let there = lines.count - reasons.count
-        return "Nothing changed. " + (there > 0 ? "\(MixReport.count(there, "clip")) already at \(amount), " : "")
-            + "\(MixReport.count(reasons.count, "clip")) left alone\(most.count < reasons.count ? ", most of them" : ""): \(most[0])."
+        let left = lines.filter { !$0.note.isEmpty }, there = lines.count - left.count
+        if left.isEmpty { return "Every dialogue clip already has Voice Isolation \(amount). Nothing changed." }
+        return "Nothing changed. " + (there > 0 ? "\(MixReport.count(there, "clip")) already at \(amount), " : "") + alone(left) + "."
+    }
+
+    /// How many clips were left alone, and why: the reason most of them have, without what is particular to one clip.
+    private nonisolated static func alone(_ lines: [Line]) -> String {
+        let reasons = lines.map { $0.note.replacingOccurrences(of: " (to|at) -?[0-9]+( dB)?|, left .*$", with: "", options: .regularExpression) }
+        let most = Dictionary(grouping: reasons, by: { $0 }).values.max { ($0.count, $1[0]) < ($1.count, $0[0]) } ?? [""]
+        return "\(MixReport.count(reasons.count, "clip")) left alone\(most.count < reasons.count ? ", most of them" : ""): \(most[0])"
+    }
+
+    /// The clips that can be someone talking and that nothing could be heard of, with the reason in the words the balance
+    /// uses. They are in no plan. Until 3.4.2 the screen said "every dialogue clip" and "no dialogue" without a word on them.
+    nonisolated static func unread(_ clips: [MixClip], levels: [String: ClipLevels], offline: [String], unreadable: [String], frameSeconds: Double) -> [Line] {
+        clips.filter { levels[$0.id] == nil && $0.unheard == nil }.compactMap { clip in
+            var decision = MixDecision(clip: clip, kind: .skipped)
+            if clip.stretch(frameSeconds) == nil { decision.note = MixPlanner.unfollowed }
+            return AudioBalance.leftAlone(decision, scope: .voices, seconds: Double(clip.frames) * frameSeconds, songs: [], offline: offline, unreadable: unreadable).map { Line(clip: clip, note: $0) }
+        }
     }
 
     func run() async throws -> String {
@@ -90,8 +104,10 @@ struct EchoReduction {
         let dialogue = timeline.clips.filter { LoudnessPlanner.isDialogue($0, levels: measured.levels[$0.id], seconds: Double($0.frames) * frameSeconds) }
         // Sound files that could be a voice-over, had they been listened to (`AudioBalance.findNarration`).
         let unheard = timeline.clips.filter { $0.unheard != nil && !$0.muted }
+        let unread = Self.unread(timeline.clips, levels: measured.levels, offline: measured.offline, unreadable: measured.unreadable, frameSeconds: frameSeconds)
         guard !dialogue.isEmpty else {
-            throw CaptionError("This timeline has no dialogue to work on." + (unheard.isEmpty ? "" : " \(MixReport.count(unheard.count, "sound clip")) could not be listened to: \(unheard[0].unheard ?? "")"))
+            throw CaptionError("This timeline has no dialogue to work on." + (unheard.isEmpty ? "" : " \(MixReport.count(unheard.count, "sound clip")) could not be listened to: \(unheard[0].unheard ?? "")")
+                + (unread.isEmpty ? "" : " " + Self.alone(unread) + "."))
         }
 
         // Each recording is listened to once, whole: the pauses that show the room are mostly cut out of the timeline.
@@ -246,7 +262,7 @@ struct EchoReduction {
             try copied.write(to: rehearsal.appendingPathComponent("timeline.archive"))
             return "Rehearsed: \(changes.count) of \(MixReport.count(lines.count, "dialogue clip")) would get Voice Isolation \(wanted)"
         }
-        guard !changes.isEmpty else { return Self.unchanged(lines, amount: wanted) }
+        guard !changes.isEmpty else { return Self.unchanged(lines + unread, amount: wanted) }
 
         var notes = [String]()
         let driver = try MixDriver(fcp: fcp, rate: timeline.rate, totalFrames: timeline.totalFrames)
@@ -259,7 +275,6 @@ struct EchoReduction {
         do {
             // Listening took a while. Make sure the editor is still on this project before anything is changed.
             try driver.checkProject()
-            began()
             if UserDefaults.standard.object(forKey: "balanceSnapshot") == nil || UserDefaults.standard.bool(forKey: "balanceSnapshot") {
                 await driver.closeInspector()
                 _ = fcp.area.set("AXFocused", kCFBooleanTrue)
@@ -293,7 +308,10 @@ struct EchoReduction {
 
             for round in 0..<3 where !left.isEmpty {
                 try await driver.zoom(toPointsPerFrame: round == 0 ? 0.5 : round == 1 ? 2 : 4)
-                if round == 0 { try await driver.calibrate(with: left.map { balance.target($0, 0) }) }
+                if round == 0 {
+                    try await driver.calibrate(with: left.map { balance.target($0, 0) })
+                    began()
+                }
                 let current = Dictionary(timeline.clips.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
                 _ = try await driver.setIsolation(left.sorted { $0.start < $1.start }.map { clip in
                     MixDriver.IsolationTarget(clip: balance.target(clip, 0), on: wanted > 0, amount: wanted > 0 ? Double(wanted) : nil, shows: current[clip.id]?.isolationAmount)

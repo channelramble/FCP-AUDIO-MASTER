@@ -26,9 +26,10 @@ This project was called SF Outline Captions before version 2.2. See [Updating fr
 3. Before the download starts, the window lists **what is left to do on your Mac**. For a new installation that is:
    - approve the helper app, with **Open Anyway** in the same place as in step 1;
    - turn on **FCP Audio Master** in **System Settings → Privacy & Security → Accessibility**. The helper needs this to read the timeline, adjust clips and paste titles;
-   - quit and reopen Final Cut Pro if it was open, so that it loads the commands and the shortcut.
+   - quit and reopen Final Cut Pro if it was open, so that it loads the commands and the shortcut;
+   - if the window says that SF Pro is not on this Mac, install it from [Apple's font page](https://developer.apple.com/fonts/), or choose another font with **Customize Captions…**.
 
-That is all. Nothing else has to be installed: the release carries everything it needs, including [Whisper](https://github.com/ggml-org/whisper.cpp) for captions.
+Nothing else has to be installed: the release carries everything it needs, including [Whisper](https://github.com/ggml-org/whisper.cpp) for captions.
 
 Running the installer again never does harm. It repairs what is missing, and an app that is newer than the one it carries, because it updated itself, is kept.
 
@@ -122,7 +123,7 @@ Before changing anything, each command takes a **snapshot of the project** in th
 
 Times in the report are the timecodes Final Cut shows, so you can type one into the timecode display to jump to the clip.
 
-**Final Cut Pro → Services → Undo Audio Balance** puts back the volume, the Loudness setting with its Amount and Uniformity, and the Gain amount of every clip either command changed in the open project, voices and music alike. If you balanced the project more than once, it returns each clip to how it was before the first run. Each project keeps its own undo, so balancing a second project does not cost you the first one's. You can go on editing in between: when you have cut a balanced clip in two, both pieces go back to what the clip had, and so does a copy of it. What you have set by hand since stays yours. Undo re-reads the timeline when it is done. If a clip could not be put back, it says which, and choosing the command again tries those clips once more.
+**Final Cut Pro → Services → Undo Audio Balance** puts back the volume, the Loudness setting with its Amount and Uniformity, and the Gain amount of every clip either command changed in the open project, voices and music alike. If you balanced the project more than once, it returns each clip to how it was before the first run. Each project keeps its own undo, so balancing a second project does not cost you the first one's. You can go on editing in between: when you have cut a balanced clip, every piece goes back to what the clip had, and so does a copy of it. Undo goes back to before the first run, so a volume or Loudness you have set by hand on a balanced clip since then is put back too. Undo re-reads the timeline when it is done. If a clip could not be put back, it says which, and choosing the command again tries those clips once more.
 
 ### Settings
 
@@ -157,7 +158,7 @@ The titles are bold white SF Pro Display with a black outline, and the words sit
 
 **Save** keeps it for every caption made from then on. **Use Default** goes back to SF Pro Display Bold at the standard size. The choice is written into each new caption the way Final Cut writes a font you change by hand in the Text inspector, so you can still change any single caption there afterwards. Captions already in your projects, and the SF Outline title itself, are left as they are.
 
-If the chosen font is later removed from the Mac, new captions get SF Pro Display Bold and the message says so. `--check` shows the font in use. The setting is `captionFont` (a PostScript name, such as `AvenirNext-Heavy`) and `captionSize` (a percentage) in `com.channelramble.sf-outline-captions.quotes`.
+If the chosen font is later removed from the Mac, new captions get SF Pro Display Bold and the message says so. `--check` shows the font in use, and names one that is missing. The setting is `captionFont` (a PostScript name, such as `AvenirNext-Heavy`) and `captionSize` (a percentage) in `com.channelramble.sf-outline-captions.quotes`.
 
 ### A second listener: Whisper
 
@@ -197,7 +198,7 @@ The same command is in the menu at **Final Cut Pro → Services → Generate Quo
 
 ## Requirements and limits
 
-- A Mac with Apple silicon and macOS 26 or later, and about 1.3 GB of free disk space for the speech model. Tested with Final Cut Pro 13.0 on macOS 27.2. Speech is recognized with macOS's own model, on your Mac. The first caption in a language fetches that model once, which can take a few minutes, and the message on screen says so.
+- A Mac with Apple silicon and macOS 26 or later, and about 1.6 GB of free disk space for the speech model. Tested with Final Cut Pro 13.0 on macOS 27.2. Speech is recognized with macOS's own model, on your Mac. The first caption in a language fetches that model once, which can take a few minutes, and the message on screen says so.
 - English is the default language. To change it, run `defaults write com.channelramble.sf-outline-captions.quotes language fr-FR` with a locale macOS can transcribe. The audio balance uses the same setting to tell a voice-over from music and to find quiet speech. Set it before balancing footage in another language: with the wrong one, a voice-over is taken for music and turned down, and quiet speech gets no Gain.
 - The helper reads the English names of Final Cut's menu commands.
 - Final Cut's window must be on the desktop you are looking at while a command runs.

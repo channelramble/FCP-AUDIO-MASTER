@@ -704,6 +704,11 @@ import AppKit
         expect(CaptionFonts.missingNote("Gone-Bold", standardInstalled: true).contains("Captions get SF Pro Display Bold") && CaptionFonts.missingNote("Gone-Bold", standardInstalled: false).contains("neither is SF Pro"), "nor for another font when it is missing too")
         expect(CaptionFonts.nearest(to: nil, in: avenir)?.name == "AvenirNext-Bold" && CaptionFonts.nearest(to: nil, in: []) == nil, "a new family starts on Bold")
         expect(CaptionFonts.installed("Helvetica-Bold") && !CaptionFonts.installed("NoSuchFont-Nowhere"), "which fonts are on this Mac")
+        for (font, here, wanted) in [(nil, [CaptionStyle.titleFont], "SF Pro Display Bold, 90 %"), (nil, [], "SF Pro Display Bold, 90 % (not on this Mac: SF Pro Display Bold)"), ("Gone-Heavy", [CaptionStyle.titleFont], "SF Pro Display Bold, 90 % (not on this Mac: Gone-Heavy)"),
+                                     ("Gone-Heavy", [], "SF Pro Display Bold, 90 % (not on this Mac: Gone-Heavy, SF Pro Display Bold)"), ("Helvetica-Bold", ["Helvetica-Bold"], "Helvetica Bold, 90 %")] as [(String?, [String], String)] {
+            let said = CaptionFonts.inUse(CaptionStyle(font: font, size: 90), installed: here.contains)
+            expect(said == wanted, "the font in use: \(said), not \(wanted)")
+        }
         expect(CaptionFonts.place(of: "Helvetica-Bold")?.family == "Helvetica" && CaptionFonts.place(of: "NoSuchFont-Nowhere") == nil, "a font's family")
 
         // The window's own logic, without showing it: what it opens on, and what changing the family does.

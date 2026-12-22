@@ -4,7 +4,7 @@ import AppKit
 @MainActor
 struct AudioBalance {
     var status: (String) -> Void = { _ in }
-    /// Called once, just before the first change to the project. A run stopped before that has changed nothing.
+    /// Called once, just before the first change to a clip. A run stopped before that has changed nothing.
     var began: () -> Void = {}
     /// When set, the balancer only measures and plans. It writes its report here and changes nothing.
     var rehearsal: URL?
@@ -202,6 +202,16 @@ struct AudioBalance {
             && near(clip.gain, planned.gain) && clip.loudness == planned.loudness && near(clip.loudnessAmount, planned.loudnessAmount) && near(clip.loudnessUniformity, planned.loudnessUniformity)
     }
 
+    /// Whether a clip that was not to be changed can have its new volume from the run all the same. The driver tells clips
+    /// apart by name and place and goes by whole decibels. So a clip it took for another has that one's name, and moved by
+    /// whole decibels or to one of Final Cut's limits. A clip of any other name can have got a single step at most, when
+    /// the editor selected it at that very moment.
+    nonisolated static func hit(_ clip: MixClip, was: Double, by targets: [ClipTarget]) -> Bool {
+        let moved = abs(clip.volume - was)
+        guard abs(moved - moved.rounded()) < 0.1 || clip.volume > 11.9 || clip.volume < -95.9 else { return false }
+        return moved < 1.1 || targets.contains { $0.name == clip.name }
+    }
+
     // MARK: Running
 
     /// What the screen says at the end of a run: how many clips were balanced, how many could not be, and how many this
@@ -220,11 +230,11 @@ struct AudioBalance {
         return first + rest.joined(separator: ", ") + (reported ? ", see the report." : ". " + MixReport.unsaved)
     }
 
-    /// What the screen says when a run or an Undo was stopped. `begun` is whether it had started to change the project:
-    /// reading and listening come first and take most of the time, and until 3.4.2 a run stopped then said that the
-    /// changes made so far are kept.
+    /// What the screen says when a run or an Undo was stopped. `begun` is whether it had started to change clips: reading
+    /// and listening come first and take most of the time, and until 3.4.2 a run stopped then said that the changes made
+    /// so far are kept.
     nonisolated static func stopped(undoing: Bool, begun: Bool) -> String {
-        guard begun else { return "Stopped. Nothing was changed." }
+        guard begun else { return "Stopped. No clip was changed." }
         return undoing ? "Undo stopped partway. Choose Services › Undo Audio Balance again to finish it."
                        : "Stopped. Changes made so far are kept. Services › Undo Audio Balance puts them back."
     }
@@ -242,7 +252,9 @@ struct AudioBalance {
     nonisolated static func leftAlone(_ decision: MixDecision, scope: BalanceScope, seconds: Double, songs: Set<String>, offline: [String], unreadable: [String] = []) -> String? {
         let clip = decision.clip
         if clip.nested { return "clips inside a clip" }
-        guard clip.hasAudio, clip.volume > -90 else { return nil }
+        guard clip.hasAudio, !clip.muted else { return nil }
+        // It could be someone talking, so it is as much the voices' concern as the music's.
+        if clip.unheard != nil { return "could not be listened to" }
         if scope == .music {
             guard clip.role == "music" || (clip.audioOnly && !clip.narration && (seconds >= MixPlanner.shortestMusic || clip.mediaKey.map(songs.contains) == true)) else { return nil }
         } else {
@@ -422,8 +434,11 @@ struct AudioBalance {
             undo.see(timeline.clips, frameSeconds: frameSeconds)
             try driver.checkProject()
             ready = true
-            began()
         }
+        /// Goes before every step that changes clips. The copy of the project and lining the view up come before it, and a
+        /// run stopped there has changed nothing.
+        var touched = false
+        func touch() { if !touched { touched = true; began() } }
 
         var result = ""
         var unreached = [ClipTarget]()
@@ -448,6 +463,7 @@ struct AudioBalance {
                 if !loud.isEmpty {
                     for decision in loud { remember(decision.clip.id) }
                     try save()
+                    touch()
                     // `testLoudnessFails` stands in for a Loudness check box that cannot be reached, to test what follows.
                     let off = UserDefaults.standard.bool(forKey: "testLoudnessFails") ? [] : try await driver.switchLoudness(loud.compactMap { aim($0.clip.id) }, on: false)
                     if off.count < loud.count {
@@ -473,8 +489,10 @@ struct AudioBalance {
                 var remaining = decisions.compactMap { $0.change != 0 ? aim($0.clip.id, $0.change) : nil }
                 for target in remaining { remember(target.id) }
                 try save()
-                let goal = Dictionary(decisions.map { ($0.clip.id, $0.volumeAfter) }, uniquingKeysWith: { first, _ in first })
+                let planned = Set(remaining.map(\.id))
                 for round in 0..<3 where !remaining.isEmpty {
+                    let tried = remaining, before = standing
+                    touch()
                     if round == 0 {
                         _ = try await driver.sweepVolume(remaining)
                     } else {
@@ -487,10 +505,17 @@ struct AudioBalance {
                     }
                     status("Balancing audio: checking…")
                     try look(try await driver.snapshot())
-                    remaining = timeline.clips.compactMap { clip in
-                        guard let goal = goal[clip.id], !clip.keyframed else { return nil }
-                        let left = Int((goal - clip.volume).rounded())
-                        return left == 0 ? nil : target(clip, left)
+                    remaining = []
+                    for index in decisions.indices {
+                        guard let clip = standing[decisions[index].clip.id], !clip.keyframed else { continue }
+                        // A clip that is not in the plan and has another volume now has it from the editor, unless it can have
+                        // been hit by mistake. Until 3.4.2 it was put back either way: music that was turned down by hand
+                        // during a voices balance came up again.
+                        if !planned.contains(clip.id), let was = before[clip.id]?.volume, abs(clip.volume - was) > 0.05, !Self.hit(clip, was: was, by: tried) {
+                            decisions[index].clip.volume = clip.volume
+                        }
+                        let left = Int((decisions[index].volumeAfter - clip.volume).rounded())
+                        if left != 0 { remaining.append(target(clip, left)) }
                     }
                 }
                 unreached = remaining
@@ -581,6 +606,7 @@ struct AudioBalance {
                     if undo.entries[index].line != nil || fresh.contains(clip.id) { undo.entries[index].line = (undo.entries[index].line ?? []) + points(line) }
                 }
                 try save()
+                touch()
                 var applied = try await driver.applyVolumes(lines)
                 // Closer in for any clip that could not be picked out.
                 let missed = lines.filter { !applied.contains($0.0.id) }
@@ -656,6 +682,7 @@ struct AudioBalance {
                 for round in 0..<3 where !dial.isEmpty {
                     try await driver.zoom(toPointsPerFrame: round == 0 ? 0.5 : round == 1 ? 2 : 4)
                     if round == 0 { try await driver.calibrate(with: dial.compactMap { aim($0.clip.id) }) }
+                    touch()
                     _ = try await driver.setLoudness(dial.compactMap { decision in
                         aim(decision.clip.id).map { MixDriver.LoudnessTarget(clip: $0, on: true, amount: Double(decision.loudness!.amount), uniformity: Double(decision.loudness!.uniformity),
                                                                              shows: standing[decision.clip.id]?.loudnessAmount) }
@@ -687,6 +714,7 @@ struct AudioBalance {
                 try save()
                 try await driver.zoom(toPointsPerFrame: 0.5)
                 try await driver.calibrate(with: list)
+                touch()
                 if let applied = try await driver.applyGain(list, existing: alreadyThere) {
                     for id in gains.keys where !applied.contains(id) { gains[id] = nil; unset.insert(id) }
                     if applied.count < list.count { notes.append("Gain could not be added to \(list.count - applied.count) clips.") }

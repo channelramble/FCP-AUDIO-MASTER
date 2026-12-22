@@ -71,6 +71,23 @@ import Foundation
         let reported = CaptionBuilder.titles(words: words([(0, 0.3, "And"), (0.3, 0.5, "he"), (0.5, 0.7, "was"), (0.7, 0.9, "like,"), (0.9, 1.1, "\"I"), (1.1, 1.3, "don't"), (1.3, 1.6, "know."), (1.6, 1.9, "Maybe"), (1.9, 2.4, "tomorrow.\"")]), clipStart: 0, clipFrames: 180, frame: frame)
         expect(reported.map(\.text) == ["\"And he was like, I don't know.\"", "\"Maybe tomorrow.\""], "a quotation over two captions leaves no stray mark: \(reported.map(\.text))")
 
+        // A quotation from the caption before can end in a number. Its closing mark is not an inch mark, and an inch mark in a
+        // later caption is not a closing one.
+        func divided(_ said: String) -> [String] {
+            let list = said.split(separator: " ").enumerated().map { SpokenWord(text: String($0.element), start: Double($0.offset) * 0.3, end: Double($0.offset) * 0.3 + 0.3) }
+            return CaptionBuilder.titles(words: list, clipStart: 0, clipFrames: Int(Double(list.count) * 0.3 / frame) + 1, frame: frame).map(\.text)
+        }
+        for (said, wanted) in [
+            ("He told me \"nobody was filming like this back when we started out in 2005\" and I believed him.", ["\"He told me nobody was filming like\"", "\"this back when we started out in 2005\"", "\"and I believed him.\""]),
+            ("I asked her \"are you really going to wait for the iPhone 18\" and she just laughed at me.", ["\"I asked her are you really\"", "\"going to wait for the iPhone 18\"", "\"and she just laughed at me.\""]),
+            ("He said \"hi\" and then he told everybody in the room that he had bought a new 27\" monitor.", ["\"He said 'hi' and then he\"", "\"told everybody in the room\"", "\"that he had bought a new 27\" monitor.\""]),
+            ("The first one is 6\" wide. The second one is 8\".", ["\"The first one is 6\" wide.\"", "\"The second one is 8\".\""]),
+        ] {
+            let captions = divided(said), marks = captions.joined().filter { $0 == "\"" }.count, expected = wanted.joined().filter { $0 == "\"" }.count
+            expect(captions.map { $0.dropFirst().dropLast() }.joined(separator: " ") == wanted.map { $0.dropFirst().dropLast() }.joined(separator: " ") && marks - 2 * captions.count == expected - 2 * wanted.count,
+                   "marks of a divided clip: \(captions), not \(wanted)")
+        }
+
         // Japanese and Chinese are written without spaces, and end a sentence with a full stop of their own. Until 3.4.2 there
         // was a space between every two words, and the sentences ran together. Korean has spaces.
         func spaced(_ list: [String]) -> [String] { CaptionBuilder.titles(words: list.enumerated().map { SpokenWord(text: $0.element, start: Double($0.offset) * 0.4, end: Double($0.offset) * 0.4 + 0.4) }, clipStart: 0, clipFrames: list.count * 12, frame: 1.0 / 30).map(\.text) }

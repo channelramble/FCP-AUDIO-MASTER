@@ -20,15 +20,48 @@ enum CaptionBuilder {
     /// left inside are someone quoting someone else: a pair becomes single quotes, and a mark without a partner is dropped,
     /// being half of a quotation that was divided over two captions. Until 3.4.2 every mark at either end came off, so
     /// one of a pair was lost: He was like, "What?
-    /// An inch mark (a 27" monitor) is no quotation mark and stays.
-    static func quoted(_ text: String) -> String {
-        let marks: Set<Character> = ["\"", "“", "”", "„"]
+    /// An inch mark (a 27" monitor) is no quotation mark and stays. When the text is one caption of several, `inched` must
+    /// have marked them before it was divided: a quotation from an earlier caption can end in a number here.
+    static func quoted(_ text: String, inched: Bool = false) -> String {
         let body = Array(text.trimmingCharacters(in: .whitespacesAndNewlines))
+        let (partner, inches) = marked(body, inches: !inched)
+        var inside = body.indices
+        while let first = inside.first, let last = inside.last {
+            if body[first].isWhitespace { inside.removeFirst() } else if body[last].isWhitespace { inside.removeLast() }
+            else if first < last, partner[first] == last { inside = inside.dropFirst().dropLast() } else { break }
+        }
+        let words = String(inside.compactMap { body[$0] == inch ? "\"" : !marks.contains(body[$0]) || inches.contains($0) ? body[$0] : partner[$0] == nil ? nil : "'" })
+        return "\"" + words.trimmingCharacters(in: .whitespacesAndNewlines) + "\""
+    }
+
+    private static let marks: Set<Character> = ["\"", "“", "”", "„"]
+    /// Stands for an inch mark while a clip's words are divided into captions.
+    private static let inch: Character = "″"
+
+    /// A clip's words with every inch mark told apart from the quotation marks, by what is said in the whole clip.
+    static func inched(_ words: [SpokenWord]) -> [SpokenWord] {
+        var body = [Character](), starts = [Int]()
+        for (index, word) in words.enumerated() {
+            if index > 0 { body += Array(gap(words[index - 1].text, word.text)) }
+            starts.append(body.count)
+            body += Array(word.text)
+        }
+        let inches = marked(body, inches: true).inches
+        guard !inches.isEmpty else { return words }
+        return zip(words, starts).map { word, start in
+            var word = word
+            word.text = String(word.text.enumerated().map { inches.contains(start + $0.offset) ? inch : $0.element })
+            return word
+        }
+    }
+
+    /// Which quotation marks of a text belong together, and which marks are inches, when those are looked for.
+    private static func marked(_ body: [Character], inches wanted: Bool) -> (partner: [Int: Int], inches: Set<Int>) {
         var partner = [Int: Int](), open = [Int](), inches = Set<Int>()
         func leads(_ index: Int) -> Bool { body[..<index].last { !marks.contains($0) }.map { $0.isWhitespace || "([{—–-/".contains($0) } ?? true }
         for index in body.indices where marks.contains(body[index]) {
             // Right after a digit it is an inch mark, unless a quotation is open that nothing else closes.
-            if index > 0, body[index - 1].isNumber, "\"”".contains(body[index]) {
+            if wanted, index > 0, body[index - 1].isNumber, "\"”".contains(body[index]) {
                 let next = body[(index + 1)...].firstIndex { marks.contains($0) }
                 if open.isEmpty || next.map({ !leads($0) }) == true { inches.insert(index); continue }
             }
@@ -37,13 +70,7 @@ enum CaptionBuilder {
             let opens = leads != ends ? leads : body[index] == "”" ? false : body[index] == "\"" ? open.isEmpty : true
             if opens { open.append(index) } else if let start = open.popLast() { partner[start] = index; partner[index] = start }
         }
-        var inside = body.indices
-        while let first = inside.first, let last = inside.last {
-            if body[first].isWhitespace { inside.removeFirst() } else if body[last].isWhitespace { inside.removeLast() }
-            else if first < last, partner[first] == last { inside = inside.dropFirst().dropLast() } else { break }
-        }
-        let words = String(inside.compactMap { !marks.contains(body[$0]) || inches.contains($0) ? body[$0] : partner[$0] == nil ? nil : "'" })
-        return "\"" + words.trimmingCharacters(in: .whitespacesAndNewlines) + "\""
+        return (partner, inches)
     }
 
     /// Below this confidence the recognizer's timing for a word is loose, as with a quiet or distant voice.
@@ -210,7 +237,7 @@ enum CaptionBuilder {
     /// Places each caption on the clip's frames. Captions never overlap or leave the clip.
     static func titles(words: [SpokenWord], clipStart: Double, clipFrames: Int, frame: Double) -> [CaptionTitle] {
         let clipEnd = clipStart + Double(clipFrames) * frame
-        let groups = phrases(self.words(words, from: clipStart, to: clipEnd))
+        let groups = phrases(inched(self.words(words, from: clipStart, to: clipEnd)))
         guard !groups.isEmpty, clipFrames > 0, frame > 0 else { return [] }
         func frames(_ seconds: Double) -> Int { Int((seconds / frame).rounded()) }
 
@@ -244,7 +271,7 @@ enum CaptionBuilder {
             if index == 0, let first = words.first, first.isLowercase {
                 words = first.uppercased() + words.dropFirst()
             }
-            result.append(CaptionTitle(text: quoted(words), startFrame: spans[index].start, frames: spans[index].end - spans[index].start))
+            result.append(CaptionTitle(text: quoted(words, inched: true), startFrame: spans[index].start, frames: spans[index].end - spans[index].start))
         }
         return result
     }

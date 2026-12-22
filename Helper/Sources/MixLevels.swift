@@ -362,7 +362,10 @@ enum LevelMeter {
                     try Task.checkCancellation()
                     let asset = AVURLAsset(url: file.url)
                     guard let tracks = try? await asset.loadTracks(withMediaType: .audio), tracks.count > 1 else { return (file.url, .all) }
-                    return (file.url, await sounding(tracks, of: asset, in: file.ranges))
+                    let used = await sounding(tracks, of: asset, in: file.ranges)
+                    // Stopped on the way, it has not looked at everything.
+                    try Task.checkCancellation()
+                    return (file.url, used)
                 }
             }
             for _ in 0..<8 { add() }
@@ -385,9 +388,14 @@ enum LevelMeter {
         var only: AVAssetTrack?
         for track in tracks {
             nonisolated(unsafe) let asset = asset, track = track
-            // Off Swift's own threads, as for every read (see `read`).
-            let sounds = await withCheckedContinuation { continuation in
-                DispatchQueue.global(qos: .userInitiated).async { continuation.resume(returning: ranges.contains { holdsSound(track, of: asset, in: $0) }) }
+            // Off Swift's own threads, as for every read (see `read`), and one stretch at a time: half an hour of recording
+            // with empty inputs takes seconds, and a run that is stopped must not wait for that.
+            var sounds = false
+            for range in ranges where !sounds {
+                if Task.isCancelled { return .all }
+                sounds = await withCheckedContinuation { continuation in
+                    DispatchQueue.global(qos: .userInitiated).async { continuation.resume(returning: holdsSound(track, of: asset, in: range)) }
+                }
             }
             guard sounds else { continue }
             if only != nil { return .all }

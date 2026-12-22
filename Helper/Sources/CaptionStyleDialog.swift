@@ -59,6 +59,16 @@ enum CaptionFonts {
     static func describe(_ style: CaptionStyle) -> String {
         "\(displayName(style.font ?? CaptionStyle.titleFont)), \(style.size) %"
     }
+
+    /// The style new captions really get, for `--check`: a chosen font that has gone from this Mac gives way to the
+    /// title's own. Names every font that is missing.
+    static func inUse(_ style: CaptionStyle, installed: (String) -> Bool = CaptionFonts.installed) -> String {
+        var used = style, missing = [String]()
+        if let font = style.font, !installed(font) { missing.append(font); used.font = nil }
+        let font = used.font ?? CaptionStyle.titleFont
+        if !installed(font) { missing.append(displayName(font)) }
+        return describe(used) + (missing.isEmpty ? "" : " (not on this Mac: \(missing.joined(separator: ", ")))")
+    }
 }
 
 /// A caption as it will look: white words with a black outline, in straight quotes, on a dark frame.

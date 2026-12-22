@@ -19,6 +19,8 @@ enum StandIn {
     /// the first reading that follows the given number of changes.
     nonisolated(unsafe) static var afterReading: (count: Int, edit: () -> Void)?
     nonisolated(unsafe) static var afterChanges: (count: Int, edit: () -> Void)?
+    /// Something that happens as soon as a menu command has been chosen.
+    nonisolated(unsafe) static var afterMenu: (() -> Void)?
     nonisolated(unsafe) static var readings = 0
     nonisolated(unsafe) static var log = [String]()
 
@@ -38,8 +40,25 @@ enum StandIn {
 
     static func edit(_ id: String, _ change: (inout MixClip) -> Void) {
         guard let index = index(id) else { return }
-        change(&clips[index])
+        keepingPace(&clips[index], change)
         layOut()
+    }
+
+    /// Changes a clip. When it plays at another speed it goes on at that: its own clock is the recording's, stretched.
+    static func keepingPace(_ clip: inout MixClip, _ change: (inout MixClip) -> Void) {
+        let before = clip.played, pace = before.map { ($0.upperBound - $0.lowerBound) * Double(rate) / Double(clip.frames) }
+        change(&clip)
+        if let pace, clip.played == before { clip.played = clip.sourceStart * pace ... (clip.sourceStart + Double(clip.frames) / Double(rate)) * pace }
+    }
+
+    /// Gives a clip another speed: at a `clock` of 2 it takes twice as long. `hidden` leaves out the map that says what it
+    /// plays then.
+    static func speed(_ id: String, clock: Double, hidden: Bool = false) {
+        edit(id) { clip in
+            let from = clip.sourceStart
+            (clip.retimed, clip.sourceStart, clip.curveOrigin, clip.frames) = (true, from * clock, clip.curveOrigin * clock, Int(Double(clip.frames) * clock))
+            clip.played = hidden ? nil : from ... from + Double(clip.frames) / Double(rate) / clock
+        }
     }
 
     /// Blades a clip. Both pieces keep everything the clip had, every volume keyframe included. One keeps the clip's
@@ -48,11 +67,8 @@ enum StandIn {
         guard let index = index(id), frames > 0, frames < clips[index].frames else { return }
         var first = clips[index], second = clips[index]
         let seconds = Double(frames) / Double(rate)
-        first.frames = frames
-        second.start += frames
-        second.frames -= frames
-        second.sourceStart += seconds
-        second.curveOrigin += seconds
+        keepingPace(&first) { $0.frames = frames }
+        keepingPace(&second) { $0.start += frames; $0.frames -= frames; $0.sourceStart += seconds; $0.curveOrigin += seconds }
         if keepSecond { first.id = new } else { second.id = new }
         clips[index] = first
         clips.insert(second, at: index + 1)
@@ -97,7 +113,12 @@ enum StandIn {
             if clip.voiceIsolation || clip.isolationAmount != nil {
                 enhancements.append(effect("AUSoundIsolation", clip.voiceIsolation, [("Wet/Dry Mix", MixTimeline.isolationMix(amount: clip.isolationAmount ?? 0))]))
             }
-            if clip.retimed { enhancements.append(effect("Retiming", true, [])) }
+            if clip.retimed {
+                // The map says which moment of the recording goes by at which time of the clip's own clock.
+                let points = clip.played.map { [(clip.sourceStart, $0.lowerBound), (clip.sourceStart + Double(clip.frames) / Double(rate), $0.upperBound)] } ?? []
+                let map = points.map { "<keypoint interpolation=\"18\" flags=\"128\"><time>\(Int64(($0.0 * 6000).rounded())) 6000 1 0</time><value>\($0.1)</value></keypoint>" }.joined()
+                enhancements.append(copy.object("FFEffect", ["displayName": .string("Retiming"), "channelData": data("<parameter name=\"Retiming\" id=\"1\"><flags>0</flags><parameter name=\"Time Map\" id=\"2\"><curve type=\"1\" default=\"0\" value=\"0\">\(map)</curve></parameter></parameter>")]))
+            }
             if !enhancements.isEmpty { extra["effectStack"] = copy.object("FFEffectStack", ["intrinsicEffects": copy.list(enhancements)]) }
             if let anchor, let parent {
                 func time(_ seconds: Double) -> String { "(\(Int64((seconds * 6000).rounded()))/6000)" }
@@ -139,7 +160,10 @@ struct FinalCut {
     let projectName = StandIn.project
     var selected: [AXUIElement] { [] }
     init() throws {}
-    func choose(_ path: [String]) async throws { StandIn.log.append("menu " + path.joined(separator: " > ")) }
+    func choose(_ path: [String]) async throws {
+        StandIn.log.append("menu " + path.joined(separator: " > "))
+        if let planned = StandIn.afterMenu { StandIn.afterMenu = nil; planned() }
+    }
 }
 
 @MainActor
