@@ -13,6 +13,7 @@ import AVFoundation
     static func main() async throws {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         try await channels()
+        try await unreadable()
         try pictures()
         try? FileManager.default.removeItem(at: folder)
         print(failures == 0 ? "All reading checks passed." : "\(failures) reading checks failed.")
@@ -104,6 +105,57 @@ import AVFoundation
         let mono = await LevelMeter.levels(of: alone, from: 1, duration: 6)
         expect(mono?.oneChannel == true && near(mono?.loud, (oneSide?.loud ?? 0) - 3.01) && near(mono?.peak, (oneSide?.peak ?? 0) - 6.02), "one channel counts as Final Cut plays it: \(text(mono?.loud)), \(text(mono?.peak))")
         expect(oneSide?.side == .left && oneSide?.oneChannel == false, "a two-channel file with one silent side says so")
+    }
+
+    // MARK: Files that cannot be read
+
+    @MainActor static func unreadable() async throws {
+        let good = try wav("good.wav", [talk()]), closed = try wav("closed.wav", [talk()]), odd = folder.appendingPathComponent("camera.mxf")
+        try Data(repeating: 0x5A, count: 300_000).write(to: odd)
+        func clip(_ name: String, _ url: URL?, from start: Double = 1) throws -> MixClip {
+            var clip = MixClip(id: name, name: name, row: .main, start: 0, frames: 150)
+            clip.media = MediaReference(relativePath: name, fileSize: 1, bookmark: try url?.bookmarkData())
+            clip.sourceStart = start
+            return clip
+        }
+        let readable = try clip("Good", good), shut = try clip("Shut", closed), strange = try clip("Strange", odd), gone = try clip("Gone", nil)
+        let past = try clip("Past the end", good, from: 60), silent = try clip("Silent", try wav("silent.wav", [[Double](repeating: 0, count: rate * 8)]))
+        // The bookmark is made first: a file that may not be read cannot be given one.
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: closed.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: closed.path) }
+        func timeline(_ clips: [MixClip]) -> MixTimeline { var timeline = MixTimeline(frame: RationalTime(1, 25)); timeline.clips = clips; return timeline }
+        let balance = AudioBalance()
+
+        // None of the clips could be read: the run stops and says what to look at. It used to end with "Audio already
+        // balanced. Nothing changed."
+        for clips in [[shut, strange], [gone], [shut, gone]] {
+            do {
+                _ = try await balance.measure(timeline(clips), editor: 0)
+                expect(false, "a project none of whose sound can be read is taken for silent: \(clips.map(\.name))")
+            } catch {
+                let message = error.localizedDescription
+                expect(message.contains("drive") && message.contains("Files & Folders"), "the message says what to check: \(message)")
+            }
+        }
+        // A file that is there and holds no sound, or none at that place, is no error.
+        for clips in [[silent], [past], [silent, past, shut]] {
+            do { _ = try await balance.measure(timeline(clips), editor: 0) } catch { expect(false, "\(clips.map(\.name)) should not stop the run: \(error.localizedDescription)") }
+        }
+
+        // With some clips readable the run goes on. The others are named in the report, each for what is wrong with it, and
+        // are not counted as clips without speech.
+        let project = timeline([readable, shut, strange, gone, past, silent])
+        let measured = try await balance.measure(project, editor: 0)
+        expect(Set(measured.levels.keys) == ["Good", "Silent"], "what could be read is measured: \(measured.levels.keys.sorted())")
+        expect(measured.offline == ["Gone"] && measured.unreadable == ["Shut", "Strange"], "the others are told apart: not found \(measured.offline), not readable \(measured.unreadable)")
+        for scope in [BalanceScope.voices, .music] {
+            let report = MixReport.text(project: "Test", timeline: project, decisions: plan(project, measured.levels), gains: [:], offline: measured.offline, unreadable: measured.unreadable, notes: [], targets: MixTargets(), scope: scope)
+            expect(report.contains("Could not read the sound of: Shut, Strange."), "the \(scope.rawValue) report names the clips that could not be read")
+            if scope == .voices { expect(report.contains("Left alone: 2 clips with no speech"), "and counts only the silent ones as silent") }
+        }
+        let nothing = MixReport.text(project: "Test", timeline: project, decisions: plan(project, [:]), gains: [:], offline: [], unreadable: ["Shut"], notes: [], targets: MixTargets())
+        expect(nothing.contains("Could not read the sound of: Shut."), "a report without any dialogue names them too")
+        expect(!MixReport.text(project: "Test", timeline: project, decisions: plan(project, measured.levels), gains: [:], offline: [], notes: [], targets: MixTargets()).contains("Could not read"), "and nothing is said when everything could be read")
     }
 
     // MARK: Timelines

@@ -237,16 +237,34 @@ struct LevelAccumulator {
 }
 
 enum LevelMeter {
-    /// Measures a stretch of a file's audio. Nil when the file has no sound there.
+    /// What came of measuring a stretch of a file.
+    enum Reading {
+        case measured(ClipLevels)
+        /// The file could be read. It has no sound there.
+        case nothing
+        /// The file is there and could not be read: macOS keeps the helper out of its folder, it is damaged, or it is in a
+        /// format macOS has no decoder for.
+        case unreadable
+    }
+
+    /// Measures a stretch of a file's audio. Nil when the file has no sound there, or could not be read.
+    static func levels(of url: URL, from start: Double, duration: Double) async -> ClipLevels? {
+        if case .measured(let levels) = await read(url, from: start, duration: duration) { return levels }
+        return nil
+    }
+
+    /// Measures a stretch of a file's audio, and tells a file with no sound there from one that could not be read. Until
+    /// 3.4.2 the two were the same to the balance, which reported a whole folder it had no access to as silence.
     ///
     /// The audio is read at the file's own sample rate. Asking the system to change the rate gives slightly
     /// different samples on every read, and a different peak with them.
     /// One track keeps its channels apart, however many it has. Several tracks are mixed to one channel.
     /// A file with a single channel is reported the way Final Cut plays it (`ClipLevels.playedFromOneChannel`).
-    static func levels(of url: URL, from start: Double, duration: Double) async -> ClipLevels? {
+    static func read(_ url: URL, from start: Double, duration: Double) async -> Reading {
         let asset = AVURLAsset(url: url)
-        guard let tracks = try? await asset.loadTracks(withMediaType: .audio), !tracks.isEmpty,
-              let reader = try? AVAssetReader(asset: asset) else { return nil }
+        guard let tracks = try? await asset.loadTracks(withMediaType: .audio) else { return .unreadable }
+        guard !tracks.isEmpty else { return .nothing }
+        guard let reader = try? AVAssetReader(asset: asset) else { return .unreadable }
         // Mixing two channels into one adds them. Two matching channels then read 3 dB high and clip, one-sided sound
         // reads 3 dB low, and channels that are out of phase read as silence. So a stereo file is measured per channel.
         // One channel in one track: Final Cut plays it on both sides at half strength.
@@ -286,7 +304,7 @@ enum LevelMeter {
             }
             output = mixed
         }
-        guard reader.canAdd(output) else { return nil }
+        guard reader.canAdd(output) else { return .unreadable }
         reader.add(output)
         reader.timeRange = CMTimeRange(start: CMTime(seconds: max(0, start), preferredTimescale: 48_000),
                                        duration: CMTime(seconds: max(duration, 0.01), preferredTimescale: 48_000))
@@ -298,15 +316,16 @@ enum LevelMeter {
         let one = single, channels = many ? nil : count
         return await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
-                let levels = drain(source, samples, channels: channels)
-                continuation.resume(returning: one ? levels?.playedFromOneChannel : levels)
+                let reading = drain(source, samples, channels: channels)
+                if one, case .measured(let levels) = reading { continuation.resume(returning: .measured(levels.playedFromOneChannel)) }
+                else { continuation.resume(returning: reading) }
             }
         }
     }
 
     /// `channels` is how many channels the samples come in. Nil goes by what the samples say themselves.
-    private static func drain(_ reader: AVAssetReader, _ output: AVAssetReaderOutput, channels count: Int?) -> ClipLevels? {
-        guard reader.startReading() else { return nil }
+    private static func drain(_ reader: AVAssetReader, _ output: AVAssetReaderOutput, channels count: Int?) -> Reading {
+        guard reader.startReading() else { return .unreadable }
         var meter: LevelAccumulator?
         var chunk = [Int16]()
         while let buffer = output.copyNextSampleBuffer() {
@@ -321,7 +340,8 @@ enum LevelMeter {
             guard copied == kCMBlockBufferNoErr else { continue }
             chunk.withUnsafeBufferPointer { meter?.add(interleaved: UnsafeBufferPointer(rebasing: $0[0..<(length / 2)])) }
         }
-        return reader.status == .completed ? meter?.finish() : nil
+        guard reader.status == .completed else { return .unreadable }
+        return meter?.finish().map { .measured($0) } ?? .nothing
     }
 
     static func decibels(_ value: Double) -> Double { value > 0 ? max(-120, 20 * log10(value)) : -120 }
