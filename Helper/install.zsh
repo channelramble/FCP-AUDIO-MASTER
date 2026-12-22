@@ -1,4 +1,6 @@
 #!/bin/zsh
+# Put the helper app in the Applications folder and tell macOS about its commands. Install.command runs this, and
+# starts the helper itself when everything else is done.
 set -euo pipefail
 cd -- "${0:A:h}"
 name='FCP Audio Master.app'
@@ -21,12 +23,18 @@ is_ours() {
 verify_bundle() {
   is_ours "$1" && /usr/bin/codesign --verify --strict "$1"
 }
-# Stops a helper that is running from the given bundle.
+# Stops a helper that is running from the given bundle, or from the hidden copy macOS runs a downloaded app from.
 stop_helper() {
-  local pid
+  local pid place arguments
   for pid in ${(f)"$(/usr/bin/pgrep -xu "$UID" "$2" || true)"}; do
     [[ -n "$pid" ]] || continue
-    if [[ "$(/bin/ps -p "$pid" -o comm=)" == "$1/Contents/MacOS/$2" ]]; then /bin/kill -TERM "$pid" 2>/dev/null || true; fi
+    place=$(/bin/ps -p "$pid" -o comm= || true)
+    [[ "$place" == "$1/Contents/MacOS/$2" || "$place" == */AppTranslocation/*/"${1:t}/Contents/MacOS/$2" ]] || continue
+    # The helper's second process holds the Whisper server and ends it when the helper goes. Stopped by itself, it
+    # would leave the server running with nobody to end it (versions before 3.4.1).
+    arguments=$(/bin/ps -p "$pid" -o args= || true)
+    [[ "$arguments" == *' --leash '* ]] && continue
+    /bin/kill -TERM "$pid" 2>/dev/null || true
   done
 }
 verify_bundle "$candidate" || { print -u2 'The helper bundle could not be verified. Extract the release again.'; exit 1; }
@@ -56,7 +64,12 @@ if [[ ! -x "$target/Contents/MacOS/$executable" ]] ||
   verify_bundle "$pending/new.app"
   if [[ -d "$target" ]]; then
     stop_helper "$target" "$executable"
-    /bin/mv "$target" "$pending/previous.app"
+    # macOS can keep Terminal from changing apps that are installed already.
+    if ! /bin/mv "$target" "$pending/previous.app" 2>/dev/null; then
+      print -u2 "macOS did not let Terminal replace $target."
+      print -u2 'Move that app to the Trash and run the installer again, or allow Terminal in System Settings → Privacy & Security → App Management.'
+      exit 1
+    fi
   fi
   /bin/mv "$pending/new.app" "$target"
 fi
@@ -90,9 +103,7 @@ for other in "/Applications/$name" "$HOME/Applications/$name"; do
   fi
 done
 
-"$lsregister" -f "$target"
-/System/Library/CoreServices/pbs -update
-/usr/bin/open -gj "$target"
-print "Registered the Final Cut Pro services from $target."
-print 'Allow FCP Audio Master in System Settings → Privacy & Security → Accessibility.'
-print 'If you had allowed SF Outline Quotes there, the permission carries over.'
+# Tell macOS about the commands. It finds them by itself too, only later, so a refusal here is no reason to stop.
+"$lsregister" -f "$target" >/dev/null 2>&1 || true
+/System/Library/CoreServices/pbs -update >/dev/null 2>&1 || true
+print "Installed ${name:r} in $folder."

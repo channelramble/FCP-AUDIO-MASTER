@@ -385,8 +385,19 @@ enum Leash {
         child.standardError = FileHandle.nullDevice
         child.terminationHandler = { _ in exit(0) }
         do { try child.run() } catch { exit(1) }
+        // Being told to stop is one more way of being let go of. The installer stops every process of the helper it
+        // replaces, this one among them, and until 3.4.1 that left the server running with nobody to end it.
+        signal(SIGTERM, SIG_IGN)
+        let told = DispatchSource.makeSignalSource(signal: SIGTERM, queue: DispatchQueue(label: "leash"))
+        told.setEventHandler { release(child) }
+        told.resume()
         // Reads until the other end is closed. Nothing is ever written to it.
         while !FileHandle.standardInput.availableData.isEmpty {}
+        release(child)
+    }
+
+    /// Ends the child, asked first and then made to, and this process with it.
+    private static func release(_ child: Process) -> Never {
         child.terminationHandler = nil
         child.terminate()
         let until = Date().addingTimeInterval(3)

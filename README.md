@@ -17,12 +17,16 @@ This project was called SF Outline Captions before version 2.2. See [Updating fr
 
 ## Install
 
-1. Download the ZIP from [GitHub Releases](https://github.com/channelramble/FCP-AUDIO-MASTER/releases/latest), extract it, and double-click **Install.command**. A Terminal window shows what it does:
+1. Download the ZIP from [GitHub Releases](https://github.com/channelramble/FCP-AUDIO-MASTER/releases/latest), extract it, and double-click **Install.command**. The release is signed but not notarized by Apple, so the first time macOS says it was not opened. Click **Done**, open **System Settings → Privacy & Security**, scroll down to **Security**, click **Open Anyway** beside Install.command, and double-click it again.
+2. A Terminal window shows what the installer does:
+   - installs the SF Outline caption title;
    - installs the helper app **FCP Audio Master** in Applications;
-   - installs the SF Outline caption title and the ⇧⌘J shortcut;
+   - makes SF Outline the default subtitle and sets the ⇧⌘J shortcut. macOS may ask whether Terminal may access data from other apps: that is about these two of Final Cut's settings, and either answer is fine;
    - as its last step, fetches the speech model for captions (1.1 GB, once). You can stop that with Control-C: everything else is already installed, captions work without the model, and running the installer again carries on where it stopped.
-2. In **System Settings → Privacy & Security → Accessibility**, turn on **FCP Audio Master**. The helper needs this to read the timeline, adjust clips and paste titles.
-3. If Final Cut Pro was open during installation, reopen it once so it loads the shortcut.
+3. Before the download starts, the window lists **what is left to do on your Mac**. For a new installation that is:
+   - approve the helper app, with **Open Anyway** in the same place as in step 1;
+   - turn on **FCP Audio Master** in **System Settings → Privacy & Security → Accessibility**. The helper needs this to read the timeline, adjust clips and paste titles;
+   - quit and reopen Final Cut Pro if it was open, so that it loads the commands and the shortcut.
 
 That is all. Nothing else has to be installed: the release carries everything it needs, including [Whisper](https://github.com/ggml-org/whisper.cpp) for captions.
 
@@ -33,14 +37,12 @@ From version 3.3 the helper keeps itself up to date. Once a day, after one of it
 - An update is only ever used if it is signed by the same developer as the helper you have, checked against the running helper's own signature, and if it starts and reports the version the release names. Anything else is thrown away and the helper stays as it is. No script from a download is run.
 - The request to GitHub carries nothing about you or your Mac.
 - `"/Applications/FCP Audio Master.app/Contents/MacOS/FCPAudioMaster" --update` looks for an update and puts it in place at once. `--check` says whether one is waiting.
-- `defaults write com.channelramble.sf-outline-captions.quotes autoUpdate -bool false` switches it off. Then, and for versions before 3.3, update by downloading the new ZIP and running its **Install.command**.
+- `defaults write com.channelramble.sf-outline-captions.quotes autoUpdate -bool false` switches it off. Then update by downloading the new ZIP and running its **Install.command**. Versions before 3.4.1 need that too when they were installed from a download: macOS runs a downloaded app from a hidden copy of it, and they could not find the way back to the installed one.
 - An update replaces the helper app. Should a release ever change the caption title or the shortcut as well, its notes will say to run **Install.command** once.
 - A helper you built yourself without a signing certificate does not update itself.
 
 
 macOS starts the helper when you choose one of its commands. It stays running for fifteen minutes after the last command, so that the next caption starts at once, and quits by itself after that, or as soon as you quit Final Cut.
-
-The release helper is signed with an Apple Development certificate. It has not been notarized, so macOS may ask you to approve the downloaded app under **Privacy & Security**.
 
 ### What is installed, and how to remove it
 
@@ -206,9 +208,11 @@ Start with this, which says what the helper finds on your Mac:
 
 It prints the version, whether the Accessibility permission is on, the font captions get, whether Whisper and its model are ready, and whether updates are on.
 
-- **macOS will not open the app, or says it cannot check it.** The release is signed but not notarized. Open System Settings → Privacy & Security, find the line about FCP Audio Master near the bottom and choose Open Anyway, then run the installer again. If captions then never say “(Whisper)” although `--check` reports it ready, macOS may be holding back the two Whisper programs inside the app the same way: building the app yourself (see below) avoids that.
+- **The installer stops at “Could not write domain … com.apple.FinalCutApp; exiting”.** Versions before 3.4.1 did, on Macs that do not let Terminal into other apps' data. They stopped before the helper app was installed. Download the latest release and run its **Install.command**: it goes on without that setting. Nothing has to be removed first.
+- **macOS says Install.command or FCP Audio Master was not opened, or that it cannot check it.** The release is signed but not notarized. Click Done, open System Settings → Privacy & Security, scroll down to Security and click Open Anyway beside its name. The button is there for about an hour after macOS has refused to open something: if it is gone, open the app or the installer once more.
+- **“macOS did not let Terminal replace” the app.** Move FCP Audio Master from Applications to the Trash and run the installer again, or allow Terminal in System Settings → Privacy & Security → App Management. Your settings and permissions stay.
 - **A command does nothing, or the message says to turn on Accessibility.** Turn **FCP Audio Master** on in System Settings → Privacy & Security → Accessibility. If it is on already, switch it off and on again.
-- **The commands are not in Final Cut Pro → Services, or ⇧⌘J does nothing.** Quit and reopen Final Cut once. If they are still missing, run the installer again, and look under System Settings → Keyboard → Keyboard Shortcuts → Services.
+- **The commands are not in Final Cut Pro → Services, or ⇧⌘J does nothing.** Quit and reopen Final Cut once. If they are still missing, run the installer again, and look under System Settings → Keyboard → Keyboard Shortcuts, in Services and in App Shortcuts.
 - **“Click a speaking clip in the timeline.”** The clip must be selected in the timeline, with its yellow border, not in the browser.
 - **“The Mac's screen is locked.”** Final Cut cannot be reached while the screen is locked. Unlock it and choose the command again.
 - **“Final Cut has its … window open.”** A window such as Media Import is in the way. Close it and choose the command again.
@@ -288,6 +292,12 @@ swiftc -parse-as-library Helper/Sources/{BinaryPlist,KeyedArchive,ClipArchive,Me
 /tmp/caption-tests Helper/Resources/ConnectedTitle.plist
 swiftc -parse-as-library Helper/Sources/{Accessibility,BinaryPlist,KeyedArchive,ClipArchive,MediaLocator,TitleArchive,Captions,FinalCut,MixTimeline,MixLevels,MixPlan,MixDriver,MixReport,MixUndo,MixCurve,MixRides,MixLoudness,MixEcho,MixWorkflow,EchoWorkflow,Speech,SecondOpinion,Clipboard,LevelsDialog,CaptionStyleDialog}.swift tests/MixTests.swift -o /tmp/mix-tests
 /tmp/mix-tests
+```
+
+The installer has a test of its own. It runs `Install.command` through a new Mac, one that keeps Terminal out of Final Cut's settings, one that holds the downloaded app back and others, each in a temporary home folder. Nothing on your Mac is installed or changed:
+
+```sh
+tests/test-installer.zsh "/path/to/Subtitle.moti" "/tmp/FCP Audio Master.app"
 ```
 
 The helper has flags for trying things without changing a project. Run it as `"/Applications/FCP Audio Master.app/Contents/MacOS/FCPAudioMaster" <flag>`:

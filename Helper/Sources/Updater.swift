@@ -72,10 +72,40 @@ enum Updater {
 
     static var current: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0" }
 
+    /// Where the installed app is, which is where an update goes in. Nil when it cannot be told.
+    ///
+    /// Usually that is where this program runs from. But an app that was downloaded is run by macOS from a hidden
+    /// read-only copy of it, made for each launch and gone after ("App Translocation"), and that goes on after its
+    /// owner has approved the app in Privacy & Security. Until 3.4.1 the updater looked no further than that copy, so
+    /// on the Mac of everybody who had downloaded the helper it said the folder could not be written to and never
+    /// updated anything. Then the app is looked for where the installer puts it, and only the very build that is
+    /// running counts. What an update brings was fetched by the helper itself and carries no mark of a download, so
+    /// from the first update on macOS runs the app from its place.
+    static var installed: URL? {
+        let running = Bundle.main.bundleURL
+        guard running.path.contains("/AppTranslocation/") else { return running }
+        return FileManager.default.urls(for: .applicationDirectory, in: [.localDomainMask, .userDomainMask])
+            .map { $0.appendingPathComponent(appName) }.first(where: isRunningBuild)
+    }
+
+    /// Whether an app on disk is the very build that is running: the same hash of its code.
+    static func isRunningBuild(_ app: URL) -> Bool {
+        func hash(_ code: SecStaticCode) -> Data? {
+            var information: CFDictionary?
+            guard SecCodeCopySigningInformation(code, [], &information) == errSecSuccess else { return nil }
+            return (information as? [String: Any])?[kSecCodeInfoUnique as String] as? Data
+        }
+        var code: SecCode?, own: SecStaticCode?, other: SecStaticCode?
+        guard SecCodeCopySelf([], &code) == errSecSuccess, let code, SecCodeCopyStaticCode(code, [], &own) == errSecSuccess, let own,
+              SecStaticCodeCreateWithPath(app as CFURL, [], &other) == errSecSuccess, let other,
+              let mine = hash(own), let theirs = hash(other) else { return false }
+        return mine == theirs
+    }
+
     /// Why this copy of the helper does not update itself. Nil when it does.
     static var reason: String? {
         if UserDefaults.standard.object(forKey: "autoUpdate") != nil, !UserDefaults.standard.bool(forKey: "autoUpdate") { return "switched off (the autoUpdate setting)" }
-        let bundle = Bundle.main.bundleURL
+        guard let bundle = installed else { return "the app is not in the Applications folder. Run Install.command" }
         guard bundle.pathExtension == "app", Bundle.main.bundleIdentifier == identifier else { return "not running from the installed app" }
         // A test copy carries no Services commands. Putting the release in its place would list every command twice.
         guard Bundle.main.object(forInfoDictionaryKey: "NSServices") != nil else { return "this is a test copy" }
@@ -302,7 +332,7 @@ enum Updater {
         defer { close(held) }
         let was = current
         guard let wanted = requirement() else { return nil }
-        let target = Bundle.main.bundleURL
+        guard let target = installed else { return nil }
         let beside = target.deletingLastPathComponent().appendingPathComponent(".FCP Audio Master.update-\(waiting.version)")
         try? FileManager.default.removeItem(at: beside)
         defer { try? FileManager.default.removeItem(at: beside) }

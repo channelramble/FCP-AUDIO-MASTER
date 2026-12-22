@@ -30,6 +30,13 @@ import Foundation
         expect(!Updater.safe(listing: plain + "lrwxr-xr-x  2.1 unx       11 bx stor 26-Dec-20 01:10 FCP Audio Master/Helper\n"), "one with a link in it may not")
         expect(!Updater.safe(listing: plain.replacingOccurrences(of: "     4442 bX", with: " 900000000 bX")) && !Updater.safe(listing: ""), "nor one that unpacks to far more than a release, nor an empty one")
         expect(Updater.parse(Data("not json".utf8)) == nil && Updater.parse(Data("{}".utf8)) == nil && Updater.parse(feed(tag: "latest")) == nil, "nonsense is no release")
+        // Where an update goes in: where the program runs from, unless that is macOS's hidden copy of a downloaded app. Then
+        // the app is looked for in the Applications folders, and only the very build that is running counts.
+        expect(Updater.installed == Bundle.main.bundleURL, "a program that runs from its own place is updated there")
+        if let own = Bundle.main.executableURL {
+            expect(Updater.isRunningBuild(own), "a program knows its own build on disk")
+        }
+        expect(!Updater.isRunningBuild(URL(fileURLWithPath: "/bin/ls")) && !Updater.isRunningBuild(URL(fileURLWithPath: "/nowhere/at/all.app")), "and takes no other for it")
         // This test program is no installed, signed helper, so it must refuse to update itself.
         expect(Updater.reason != nil, "a program that is not the installed app does not update: \(Updater.reason ?? "nil")")
         expect(Updater.apply() == nil, "and puts nothing in place")
