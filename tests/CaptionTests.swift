@@ -86,6 +86,46 @@ import Foundation
         }
         expect(archive.top["sourceRoleSetData"]?.uid.flatMap { archive.fields($0)["NS.data"]?.data } == Data([9]), "role set passes through")
 
+        // The font and size chosen with Customize Captions go into every caption, the way Final Cut writes a font or a
+        // size changed in its inspector: the caption's own value changes, the template's default stays.
+        func scene(of data: Data) -> [String] {
+            guard let outer = try? BinaryPlist.read(data).dict, let archive = try? KeyedArchive(data: outer["ffpasteboardobject"]?.data ?? Data()) else { return [] }
+            let root = archive.top["root"]?.uid ?? 0
+            let container = archive.members(archive.entries(root)["objects"]).first ?? 0
+            let gap = archive.members(archive.reference(container, "containedItems")).first ?? 0
+            return archive.members(archive.reference(gap, "anchoredItems")).map { title in
+                let effect = archive.reference(archive.reference(title, "effectStack") ?? 0, "customEffect") ?? 0
+                let value = archive.members(archive.reference(effect, "effectValues")).first ?? 0
+                return String(data: archive.field(value, "data")?.data ?? Data(), encoding: .utf8) ?? ""
+            }
+        }
+        func attribute(_ xml: String, _ tag: String, _ name: String, after anchor: String? = nil) -> String? {
+            guard let from = anchor.map({ xml.range(of: $0)?.upperBound ?? xml.endIndex }) ?? Optional(xml.startIndex),
+                  let open = xml.range(of: tag, range: from..<xml.endIndex), let end = xml.range(of: ">", range: open.upperBound..<xml.endIndex),
+                  let key = xml.range(of: " \(name)=\"", range: open.upperBound..<end.lowerBound),
+                  let close = xml.range(of: "\"", range: key.upperBound..<end.lowerBound) else { return nil }
+            return String(xml[key.upperBound..<close.lowerBound])
+        }
+        let standard = scene(of: data)
+        let plain = standard.first ?? ""
+        expect(plain.contains("<font>SFProDisplay-Bold</font>") && plain.contains("<defaultFont>SFProDisplay-Bold</defaultFont>"), "with nothing chosen the caption keeps the title's font")
+        expect(TitleArchive.styled(plain, CaptionStyle()) == plain && TitleArchive.styled(plain, CaptionStyle(font: CaptionStyle.titleFont, size: 100)) == plain, "and the standard style changes nothing at all")
+        let styledData = try TitleArchive.clipboard(template: template, titles: titles, clipFrames: 90, format: format, templateFile: URL(fileURLWithPath: "/tmp/SF Outline.moti"), style: CaptionStyle(font: "AvenirNext-Heavy", size: 125))
+        let styled = scene(of: styledData)
+        expect(styled.count == 2 && styled.allSatisfy { $0.contains("<font>AvenirNext-Heavy</font>") && $0.contains("<defaultFont>SFProDisplay-Bold</defaultFont>") }, "every caption gets the chosen font, and keeps the template's as its default")
+        if let first = styled.first {
+            expect(first.components(separatedBy: "<font>").count == 2, "one font in the caption, as before")
+            expect(attribute(first, "<parameter name=\"Font Size\" ", "value") == "192.7084" && attribute(first, "<parameter name=\"Font Size\" ", "default") == "154.16669999999999", "the size is a quarter larger, the default stays: \(attribute(first, "<parameter name=\"Font Size\" ", "value") ?? "?")")
+            expect(attribute(first, "<parameter name=\"Width\" ", "value", after: "<parameter name=\"Outline\" id=\"30\"") == "22.9166", "the outline grows with it: \(attribute(first, "<parameter name=\"Width\" ", "value", after: "<parameter name=\"Outline\" id=\"30\"") ?? "?")")
+            expect(first.contains("<text>&quot;Tom &amp; &lt;Jerry&gt;&quot;</text>") && !first.contains("@@"), "the words are as before")
+            // Everything else in the scene is as it was.
+            let others = zip(plain.components(separatedBy: "\n"), first.components(separatedBy: "\n")).filter { $0 != $1 }
+            expect(others.count == 3, "three lines differ, font, size and outline: \(others.count)")
+        }
+        let odd = TitleArchive.styled(plain, CaptionStyle(font: "Odd&<Font>", size: 100))
+        expect(odd.contains("<font>Odd&amp;&lt;Font&gt;</font>"), "a font name is written safely")
+        expect(TitleArchive.styled(plain, CaptionStyle(font: nil, size: 50)).contains("value=\"77.0833\""), "a smaller size")
+
         // The words at a clip's cuts are checked against what the clip says when heard alone.
         func word(_ text: String, _ start: Double, _ end: Double, _ confidence: Double = 0.9) -> SpokenWord { SpokenWord(text: text, start: start, end: end, confidence: confidence) }
         let heard = [word("Right.", -0.92, -0.56), word("Tuesday", -0.56, 0.22), word("will", 0.22, 0.64), word("be", 0.64, 0.76), word("the", 0.76, 0.88), word("day.", 0.88, 1.24), word("Right,", 1.30, 1.66)]

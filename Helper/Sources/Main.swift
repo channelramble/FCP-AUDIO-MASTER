@@ -55,6 +55,8 @@ final class CaptionService: NSObject, NSApplicationDelegate {
     /// nothing is running, and the next command starts whatever is in the app's place. Only for a helper that has
     /// served a Services command: a run from the command line never changes the app it was started from.
     private func leave() {
+        // Not while one of the helper's windows is up: whoever is at it is still choosing.
+        if asking { quit(after: 30); return }
         guard fromService, job == nil, !replaced, let version = Updater.apply() else { NSApp.terminate(nil); return }
         replaced = true
         WhisperServer.shared.stop()
@@ -155,6 +157,20 @@ final class CaptionService: NSObject, NSApplicationDelegate {
             let chosen = LevelsDialog.ask()
             report(chosen.map { String(format: "Speech %g dB, limiter %g dB.", $0.speech, $0.limit) } ?? "Cancelled.", final: true)
             quit(after: 0.1)
+        case "--customize-captions":
+            // The window Customize Captions opens. With a file name, a picture of it is saved instead.
+            if arguments.count > 1 {
+                report(CaptionStyleDialog.picture(CaptionStyle.saved, to: URL(fileURLWithPath: arguments[1])) ? "Saved a picture of the window." : "Could not draw the window.", final: true)
+                quit(after: 0.1)
+                break
+            }
+            if let chosen = CaptionStyleDialog.ask(CaptionStyle.saved) {
+                chosen.save()
+                report("New captions: \(CaptionFonts.describe(chosen)).", final: true)
+            } else {
+                report("Cancelled.", final: true)
+            }
+            quit(after: 0.1)
         case "--hear" where arguments.count > 1:
             // What Whisper hears in a 16 kHz sound file, through the same server the captions use. For checking that
             // the installed helper can start Whisper and talk to it.
@@ -200,7 +216,7 @@ final class CaptionService: NSObject, NSApplicationDelegate {
         case "--check":
             // Says which version this is and whether macOS lets it drive Final Cut. It never asks for the permission.
             let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"
-            let message = "FCP Audio Master \(version). Accessibility is \(AXIsProcessTrusted() ? "on" : "off"). \(SecondOpinion.state) \(Updater.state)"
+            let message = "FCP Audio Master \(version). Accessibility is \(AXIsProcessTrusted() ? "on" : "off"). Captions: \(CaptionFonts.describe(CaptionStyle.saved)). \(SecondOpinion.state) \(Updater.state)"
             if let statusFile { try? message.write(to: statusFile, atomically: true, encoding: .utf8) } else { print(message) }
             quit(after: 0.1)
         case "--save-clipboard" where arguments.count > 1:
@@ -221,6 +237,7 @@ final class CaptionService: NSObject, NSApplicationDelegate {
     @objc(quoteCaptions:userData:error:)
     func quoteCaptions(_ pasteboard: NSPasteboard, userData: String?, error: AutoreleasingUnsafeMutablePointer<NSString?>) {
         fromService = true
+        guard !asking else { notice.show("Close the FCP Audio Master window first.", lasting: 4); return }
         if job != nil {
             // A caption still being made: a second press waits for it, unless it has been at it too long to be healthy.
             guard let captionBegan, Date().timeIntervalSince(captionBegan) > 8 else {
@@ -243,6 +260,29 @@ final class CaptionService: NSObject, NSApplicationDelegate {
         if !silently {
             report("Captioning took too long and was stopped. Press ⇧⌘J to try again.", final: true)
             quit(after: fromService ? Self.linger : 4.5)
+        }
+    }
+
+    /// Customize Captions: the font and size new captions get. Final Cut waits on this call, so the window comes up
+    /// after it returns.
+    @objc(customizeCaptions:userData:error:)
+    func customizeCaptions(_ pasteboard: NSPasteboard, userData: String?, error: AutoreleasingUnsafeMutablePointer<NSString?>) {
+        fromService = true
+        if job != nil {
+            notice.show(captionBegan != nil ? "A caption is being made. Choose Customize Captions again in a moment." : "A balance is running. Choose Customize Captions when it has finished.", lasting: 4)
+            return
+        }
+        guard !asking else { return }
+        asking = true
+        exit?.invalidate()
+        DispatchQueue.main.async { [self] in
+            let chosen = CaptionStyleDialog.ask(CaptionStyle.saved)
+            asking = false
+            if let chosen {
+                chosen.save()
+                notice.show("New captions: \(CaptionFonts.describe(chosen)).", lasting: 4)
+            }
+            quit(after: Self.linger)
         }
     }
 

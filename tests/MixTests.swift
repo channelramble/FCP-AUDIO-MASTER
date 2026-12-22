@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 
 /// Checks for the audio balancer's parts that do not need Final Cut Pro.
 /// Run: swiftc -parse-as-library Helper/Sources/{Accessibility,BinaryPlist,KeyedArchive,ClipArchive,MediaLocator,TitleArchive,Captions,FinalCut,MixTimeline,MixLevels,MixPlan,MixDriver,MixReport,MixUndo,MixCurve,MixRides,Speech,Clipboard}.swift tests/MixTests.swift -o /tmp/mix-tests && /tmp/mix-tests
@@ -654,6 +654,50 @@ import Foundation
         expect(!MixPlanner.markedAsVoice(markedClip), "but not one the editor gave the Music role")
         var withPicture = clip(); withPicture.loudness = true
         expect(!MixPlanner.markedAsVoice(withPicture), "a clip with picture is not a sound file")
+
+        // The caption style: saved and read back, and the face kept when the family changes.
+        let defaultsBefore = (UserDefaults.standard.object(forKey: "captionFont"), UserDefaults.standard.object(forKey: "captionSize"))
+        CaptionStyle(font: "AvenirNext-Heavy", size: 125).save()
+        expect(CaptionStyle.saved == CaptionStyle(font: "AvenirNext-Heavy", size: 125), "a chosen style is kept")
+        CaptionStyle().save()
+        expect(CaptionStyle.saved == CaptionStyle() && UserDefaults.standard.object(forKey: "captionFont") == nil && UserDefaults.standard.object(forKey: "captionSize") == nil, "the standard style leaves no setting behind")
+        CaptionStyle(font: CaptionStyle.titleFont, size: 100).save()
+        expect(UserDefaults.standard.object(forKey: "captionFont") == nil, "nor does choosing the title's own font")
+        UserDefaults.standard.set(9999, forKey: "captionSize")
+        expect(CaptionStyle.saved.size == 100, "a size out of all reason is taken as standard")
+        if let font = defaultsBefore.0 { UserDefaults.standard.set(font, forKey: "captionFont") } else { UserDefaults.standard.removeObject(forKey: "captionFont") }
+        if let size = defaultsBefore.1 { UserDefaults.standard.set(size, forKey: "captionSize") } else { UserDefaults.standard.removeObject(forKey: "captionSize") }
+        let avenir = [CaptionFonts.Face(name: "AvenirNext-Regular", style: "Regular", weight: 5), CaptionFonts.Face(name: "AvenirNext-Italic", style: "Italic", weight: 5),
+                      CaptionFonts.Face(name: "AvenirNext-DemiBold", style: "Demi Bold", weight: 8), CaptionFonts.Face(name: "AvenirNext-Bold", style: "Bold", weight: 9),
+                      CaptionFonts.Face(name: "AvenirNext-Heavy", style: "Heavy", weight: 11)]
+        expect(CaptionFonts.nearest(to: CaptionFonts.Face(name: "SFProDisplay-Bold", style: "Bold", weight: 9), in: avenir)?.name == "AvenirNext-Bold", "Bold stays Bold in another family")
+        expect(CaptionFonts.nearest(to: CaptionFonts.Face(name: "X-Black", style: "Black", weight: 12), in: avenir)?.name == "AvenirNext-Heavy", "with no such style, the nearest weight")
+        expect(CaptionFonts.nearest(to: CaptionFonts.Face(name: "X-Book", style: "Book", weight: 5), in: avenir)?.name == "AvenirNext-Regular", "upright before italic")
+        expect(CaptionFonts.nearest(to: nil, in: avenir)?.name == "AvenirNext-Bold" && CaptionFonts.nearest(to: nil, in: []) == nil, "a new family starts on Bold")
+        expect(CaptionFonts.installed("Helvetica-Bold") && !CaptionFonts.installed("NoSuchFont-Nowhere"), "which fonts are on this Mac")
+        expect(CaptionFonts.place(of: "Helvetica-Bold")?.family == "Helvetica" && CaptionFonts.place(of: "NoSuchFont-Nowhere") == nil, "a font's family")
+
+        // The window's own logic, without showing it: what it opens on, and what changing the family does.
+        _ = NSApplication.shared
+        MainActor.assumeIsolated {
+            let (_, chosen) = CaptionStyleDialog.screen(CaptionStyle(font: "AvenirNext-Heavy", size: 125))
+            expect(chosen.family.titleOfSelectedItem == "Avenir Next" && chosen.face.titleOfSelectedItem == "Heavy" && chosen.font == "AvenirNext-Heavy" && chosen.percent == 125, "it opens on the saved font and size")
+            chosen.family.selectItem(withTitle: "Helvetica")
+            chosen.familyChanged(nil)
+            expect(chosen.font == "Helvetica-Bold" && chosen.preview.font == "Helvetica-Bold", "another family keeps a heavy style as near as it has: \(chosen.font ?? "nil")")
+            chosen.size.selectItem(withTag: 70)
+            chosen.changed(nil)
+            expect(chosen.percent == 70 && chosen.preview.size == 70, "the size follows the menu")
+            let (_, standard) = CaptionStyleDialog.screen(CaptionStyle())
+            expect(standard.percent == 100 && (standard.font == CaptionStyle.titleFont || standard.missing == CaptionStyle.titleFont), "the standard style opens on the title's own font")
+            let (_, gone) = CaptionStyleDialog.screen(CaptionStyle(font: "NoSuchFont-Nowhere", size: 100))
+            expect(gone.font == "NoSuchFont-Nowhere" && gone.family.titleOfSelectedItem?.hasSuffix("(not installed)") == true && !gone.face.isEnabled, "a font that is not installed stays chosen, and says so")
+            gone.family.selectItem(withTitle: "Helvetica")
+            gone.familyChanged(nil)
+            expect(gone.font?.hasPrefix("Helvetica") == true && gone.missing == nil && gone.family.itemArray.allSatisfy { !$0.title.hasSuffix("(not installed)") }, "until another is picked: \(gone.font ?? "nil")")
+            let (_, odd) = CaptionStyleDialog.screen(CaptionStyle(font: "Helvetica", size: 85))
+            expect(odd.percent == 85 && odd.size.titleOfSelectedItem == "85 %", "a size from elsewhere is kept and listed")
+        }
 
         // Timecode to frames, including drop-frame.
         expect(MixDriver.frame(of: "00:27:13:36", rate: 60) == 98016, "60 fps timecode")

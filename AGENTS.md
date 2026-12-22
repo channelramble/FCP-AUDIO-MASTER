@@ -11,6 +11,7 @@ This file is the handoff. **Keep it current and push it with your work**, so ano
 - **Reduce Project Echo**: Voice Isolation on every clip of dialogue, at an Amount measured from the room.
 - **Undo Audio Balance**: puts every clip back, voices, music and Voice Isolation alike.
 - **Generate Quoted Captions** (⇧⌘J): transcribes the selected clip on device, with Whisper as a second listener when it is installed, and pastes editable SF Outline titles with the words in straight quotes.
+- **Customize Captions…**: the font, style and size new captions get.
 
 The project was called SF Outline Captions until 2.2.0, and the helper app SF Outline Quotes. Three old names are kept on purpose, do not rename them:
 
@@ -130,6 +131,17 @@ Looked into for 2.6.0 and **not** adopted. Do not redo these without a new reaso
 
 - **Counting only the stretches that hold sound**, so that uncut and tightly cut footage read alike. Tried offline on both of the user's timelines, with the loudness taken from the 50 ms stretches within 20 dB of the plain figure. On the finished 934-clip project it moved 203 of 827 speech clips by more than 0.5 dB, 99 by more than 1 dB and 41 by more than 2 dB. On the uncut project the median reading rose 3.3 dB, so every clip there would end up about 3 dB quieter. The targets were set by ear with the plain figure, and the user's complaint about the uncut project was that it was too quiet. Since 2.5.0 a clip with pauses is split and each stretch is measured on its own anyway.
 - **A limiter instead of clipping the crests of clicks.** Final Cut's Limiter effect (the Effects browser lists two with that name; the first shows one control in the inspector, "amount", and keeps the rest in its effect editor) was put on a clip recorded hot, and the clip's volume was raised 6 dB. The export still sat at 0.0 dBFS, trimmed and sustained peaks included: effects come before the clip's volume, so the limiter never saw the boost. On a clip peaking at -6 it changed the level by half a decibel at its default setting. To protect anything, the whole boost would have to move into a Gain effect placed before the limiter, on every such clip, with Undo switching both off. The crests it would save last under a millisecond and cannot be heard.
+
+## Customize Captions (3.4.0)
+
+The user, 2026-12-22: "For the captioning, add an extra setting option in services menu \"customize caption\" that lets me change the font that will be automatically applied."
+
+- **Where the font lives.** Each caption the helper pastes carries the whole Motion scene of the title in its effect values (`ConnectedTitle.plist`), and in it the text's style: `<parameter name="Font">` with `<font>SFProDisplay-Bold</font>` and `<defaultFont>`, `<parameter name="Font Size" … value="154.1667">`, and the outline's `<parameter name="Width" … value="18.3333">` inside `<parameter name="Outline" id="30">`. There is one `<font>` in the scene.
+- **How Final Cut writes a changed font.** In the user's finished project a title whose font they had changed by hand stores `<font>` as the new font and `<defaultFont>` as the template's, with the parameter's flags unchanged; a changed size changes `value` and keeps `default`. (The flags of the Font parameter differ between templates, 0x3_0000_1010 in the Subtitle template and 0x2_0000_1010 in Scrolling, whatever the font: they are not an edit mark.) `TitleArchive.styled` writes the chosen font and size the same way, and scales the outline with the size. A standard style leaves the scene untouched, byte for byte.
+- **What is not touched:** the installed SF Outline title (`.moti`) and captions already in projects. Changing the template could change every caption in every project that uses it, the user's finished ones included, if Final Cut re-reads it. So the style goes only into new captions.
+- **The window** (`CaptionStyleDialog`): an NSAlert with Font (the Mac's families), Style (the family's faces), Size (60 to 200 %) and a preview; Save, Cancel, Use Default. Switching family keeps the style, or the nearest weight, upright before italic (`CaptionFonts.nearest`). A saved font that is not on the Mac is shown as "(not installed)" and kept until another is picked; captions then get the title's own font and say so. Settings: `captionFont` (PostScript name), `captionSize` (percent); the standard choice removes both.
+- **The Services entry** is `customizeCaptions` with user data `style`. Like the levels screen, the window comes up after the Services call returns, and a caption or a quit waits while it is up (`asking`).
+- **Tested** without Final Cut: the caption data with a chosen font and size (every caption gets it, three lines of the scene differ, the default stays, a font name with XML characters is written safely), the standard style changing nothing, saving and reading the settings, the window's logic without showing it, and pictures of the window. **Not yet tested in Final Cut**: that a pasted caption shows the chosen font.
 
 ## The helper updates itself (3.3.0). Read this before publishing a release.
 
@@ -301,7 +313,7 @@ Machine names, paths, signing details and the user's project names are kept out 
 
 ```sh
 swiftc -parse-as-library Helper/Sources/{BinaryPlist,KeyedArchive,ClipArchive,MediaLocator,TitleArchive,Captions}.swift tests/CaptionTests.swift -o /tmp/caption-tests && /tmp/caption-tests Helper/Resources/ConnectedTitle.plist
-swiftc -parse-as-library Helper/Sources/{Accessibility,BinaryPlist,KeyedArchive,ClipArchive,MediaLocator,TitleArchive,Captions,FinalCut,MixTimeline,MixLevels,MixPlan,MixDriver,MixReport,MixUndo,MixCurve,MixRides,MixLoudness,MixEcho,MixWorkflow,EchoWorkflow,Speech,SecondOpinion,Clipboard,LevelsDialog}.swift tests/MixTests.swift -o /tmp/mix-tests && /tmp/mix-tests
+swiftc -parse-as-library Helper/Sources/{Accessibility,BinaryPlist,KeyedArchive,ClipArchive,MediaLocator,TitleArchive,Captions,FinalCut,MixTimeline,MixLevels,MixPlan,MixDriver,MixReport,MixUndo,MixCurve,MixRides,MixLoudness,MixEcho,MixWorkflow,EchoWorkflow,Speech,SecondOpinion,Clipboard,LevelsDialog,CaptionStyleDialog}.swift tests/MixTests.swift -o /tmp/mix-tests && /tmp/mix-tests
 ```
 
 The updater's checks, which need no network:

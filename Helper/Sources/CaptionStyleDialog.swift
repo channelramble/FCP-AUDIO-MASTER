@@ -1,0 +1,261 @@
+import AppKit
+
+/// The fonts of this Mac, as the caption window offers them: families, and the styles of each.
+enum CaptionFonts {
+    struct Face: Equatable {
+        /// The PostScript name, which is what Final Cut's titles store.
+        var name: String
+        /// The style within its family, as "Bold".
+        var style: String
+        var weight: Int
+    }
+
+    static func families() -> [String] {
+        NSFontManager.shared.availableFontFamilies.filter { !$0.hasPrefix(".") }.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+    }
+
+    static func faces(of family: String) -> [Face] {
+        (NSFontManager.shared.availableMembers(ofFontFamily: family) ?? []).compactMap { member in
+            guard member.count >= 3, let name = member[0] as? String, let style = member[1] as? String else { return nil }
+            return Face(name: name, style: style, weight: (member[2] as? NSNumber)?.intValue ?? 5)
+        }
+    }
+
+    static func installed(_ name: String) -> Bool { NSFont(name: name, size: 12) != nil }
+
+    /// The family a font belongs to, and its style there. Nil when it is not on this Mac.
+    static func place(of name: String) -> (family: String, style: String)? {
+        guard let font = NSFont(name: name, size: 12), let family = font.familyName else { return nil }
+        let style = faces(of: family).first { $0.name == name }?.style ?? font.displayName ?? name
+        return (family, style)
+    }
+
+    /// The name people know a font by, as "SF Pro Display Bold".
+    static func displayName(_ name: String) -> String { NSFont(name: name, size: 12)?.displayName ?? name }
+
+    /// The face of a family to switch to from another: the same style if it has one, else the nearest weight, upright
+    /// before italic.
+    static func nearest(to face: Face?, in faces: [Face]) -> Face? {
+        guard let face else { return faces.first { $0.style == "Bold" } ?? faces.first }
+        if let same = faces.first(where: { $0.style == face.style }) { return same }
+        return faces.min { a, b in
+            let da = abs(a.weight - face.weight) * 2 + (a.style.localizedCaseInsensitiveContains("italic") ? 1 : 0)
+            let db = abs(b.weight - face.weight) * 2 + (b.style.localizedCaseInsensitiveContains("italic") ? 1 : 0)
+            return da < db
+        }
+    }
+
+    /// The style in words, for a message: "SF Pro Display Bold, 100 %".
+    static func describe(_ style: CaptionStyle) -> String {
+        "\(displayName(style.font ?? CaptionStyle.titleFont)), \(style.size) %"
+    }
+}
+
+/// A caption as it will look: white words with a black outline, in straight quotes, on a dark frame.
+final class CaptionPreview: NSView {
+    var font = CaptionStyle.titleFont { didSet { needsDisplay = true } }
+    var size = 100 { didSet { needsDisplay = true } }
+    var sample = "\"Here's how your captions look\""
+
+    override var isFlipped: Bool { true }
+
+    override func draw(_ dirtyRect: NSRect) {
+        NSColor(calibratedWhite: 0.16, alpha: 1).setFill()
+        NSBezierPath(roundedRect: bounds, xRadius: 8, yRadius: 8).fill()
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.alignment = .center
+        paragraph.lineBreakMode = .byWordWrapping
+        let area = bounds.insetBy(dx: 12, dy: 8)
+        func text(_ points: CGFloat) -> NSAttributedString {
+            let face = NSFont(name: font, size: points) ?? NSFont.boldSystemFont(ofSize: points)
+            return NSAttributedString(string: sample, attributes: [
+                .font: face, .foregroundColor: NSColor.white, .strokeColor: NSColor.black, .strokeWidth: -7, .paragraphStyle: paragraph,
+            ])
+        }
+        // Sizes in proportion, as long as the words fit the frame. A very large size is shown as large as fits.
+        var points = max(8, bounds.height * 0.2 * CGFloat(size) / 100)
+        var words = text(points)
+        while points > 8, words.boundingRect(with: NSSize(width: area.width, height: .greatestFiniteMagnitude), options: [.usesLineFragmentOrigin, .usesFontLeading]).height > area.height {
+            points -= 1
+            words = text(points)
+        }
+        let needed = words.boundingRect(with: area.size, options: [.usesLineFragmentOrigin, .usesFontLeading])
+        // Near the bottom, as captions sit.
+        let top = max(area.minY, area.maxY - ceil(needed.height) - 4)
+        words.draw(with: NSRect(x: area.minX, y: top, width: area.width, height: area.maxY - top), options: [.usesLineFragmentOrigin, .usesFontLeading])
+    }
+}
+
+/// The window Customize Captions opens: a font, its style, a size, and how a caption would look.
+@MainActor
+enum CaptionStyleDialog {
+    /// The controls of the window, kept alive with it.
+    final class Choice: NSObject {
+        let family = NSPopUpButton(frame: .zero, pullsDown: false)
+        let face = NSPopUpButton(frame: .zero, pullsDown: false)
+        let size = NSPopUpButton(frame: .zero, pullsDown: false)
+        let preview = CaptionPreview(frame: NSRect(x: 0, y: 0, width: 380, height: 120))
+        let note = NSTextField(labelWithString: "")
+        var faces = [CaptionFonts.Face]()
+        /// A font that is chosen but not on this Mac. It stays chosen until another is picked.
+        var missing: String?
+
+        var font: String? {
+            if let missing, family.indexOfSelectedItem == 0, family.itemArray.first?.representedObject as? String == missing { return missing }
+            let index = face.indexOfSelectedItem
+            return faces.indices.contains(index) ? faces[index].name : nil
+        }
+
+        var percent: Int { size.selectedItem?.tag ?? 100 }
+
+        func fill(_ style: CaptionStyle) {
+            let name = style.font ?? CaptionStyle.titleFont
+            family.removeAllItems()
+            let families = CaptionFonts.families()
+            family.addItems(withTitles: families)
+            if let place = CaptionFonts.place(of: name) {
+                if family.item(withTitle: place.family) == nil { family.insertItem(withTitle: place.family, at: 0) }
+                family.selectItem(withTitle: place.family)
+                fillFaces(keeping: CaptionFonts.faces(of: place.family).first { $0.name == name })
+            } else {
+                // The chosen font is not on this Mac. Say so, and keep it until another is picked.
+                missing = name
+                family.insertItem(withTitle: "\(CaptionFonts.displayName(name)) (not installed)", at: 0)
+                family.item(at: 0)?.representedObject = name
+                family.selectItem(at: 0)
+                faces = []
+                face.removeAllItems()
+                face.isEnabled = false
+            }
+            size.removeAllItems()
+            for percent in CaptionStyle.sizes {
+                size.addItem(withTitle: percent == 100 ? "100 % (standard)" : "\(percent) %")
+                size.lastItem?.tag = percent
+            }
+            if size.selectItem(withTag: style.size) == false {
+                size.addItem(withTitle: "\(style.size) %")
+                size.lastItem?.tag = style.size
+                size.selectItem(withTag: style.size)
+            }
+            update()
+        }
+
+        func fillFaces(keeping previous: CaptionFonts.Face?) {
+            guard let title = family.titleOfSelectedItem else { return }
+            faces = CaptionFonts.faces(of: title)
+            face.removeAllItems()
+            face.addItems(withTitles: faces.map(\.style))
+            face.isEnabled = !faces.isEmpty
+            if let keep = CaptionFonts.nearest(to: previous, in: faces), let index = faces.firstIndex(of: keep) { face.selectItem(at: index) }
+        }
+
+        func update() {
+            preview.font = font ?? CaptionStyle.titleFont
+            preview.size = percent
+            if let missing, font == missing {
+                note.stringValue = "This font is not on this Mac. Captions get SF Pro Display Bold until it is installed, or another is chosen."
+            } else if let font, !CaptionFonts.installed(font) {
+                note.stringValue = "This font is not on this Mac."
+            } else {
+                note.stringValue = "Captions already in your projects keep their font. To change one, use the Text inspector."
+            }
+        }
+
+        @objc func familyChanged(_ sender: Any?) {
+            if let missing, family.indexOfSelectedItem != 0 || family.itemArray.first?.representedObject as? String != missing {
+                // Something else was picked: the missing font goes from the list.
+                if family.itemArray.first?.representedObject as? String == missing {
+                    let picked = family.titleOfSelectedItem
+                    family.removeItem(at: 0)
+                    if let picked { family.selectItem(withTitle: picked) }
+                }
+                self.missing = nil
+            }
+            let index = face.indexOfSelectedItem
+            fillFaces(keeping: faces.indices.contains(index) ? faces[index] : nil)
+            update()
+        }
+
+        @objc func changed(_ sender: Any?) { update() }
+    }
+
+    /// Asks for the caption style. Returns the one chosen, the standard one for Use Default, or nil when cancelled.
+    static func ask(_ current: CaptionStyle) -> CaptionStyle? {
+        // The helper never takes the keyboard otherwise. For this one window it has to, and gives it back after.
+        let previous = NSWorkspace.shared.frontmostApplication
+        NSApp.setActivationPolicy(.accessory)
+        defer {
+            NSApp.setActivationPolicy(.prohibited)
+            _ = previous?.activate(options: [])
+        }
+        let (alert, choice) = screen(current)
+        NSApp.activate(ignoringOtherApps: true)
+        switch alert.runModal() {
+        case .alertFirstButtonReturn: return CaptionStyle(font: choice.font, size: choice.percent)
+        case .alertThirdButtonReturn: return CaptionStyle()
+        default: return nil
+        }
+    }
+
+    static func screen(_ current: CaptionStyle) -> (NSAlert, Choice) {
+        let alert = NSAlert()
+        alert.messageText = "Customize Captions"
+        alert.informativeText = "The font Generate Quoted Captions gives every new caption."
+        alert.addButton(withTitle: "Save")
+        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: "Use Default")
+        let choice = Choice()
+        for (popup, action) in [(choice.family, #selector(Choice.familyChanged(_:))), (choice.face, #selector(Choice.changed(_:))), (choice.size, #selector(Choice.changed(_:)))] {
+            popup.target = choice
+            popup.action = action
+            popup.widthAnchor.constraint(equalToConstant: 300).isActive = true
+        }
+        choice.preview.translatesAutoresizingMaskIntoConstraints = false
+        choice.preview.widthAnchor.constraint(equalToConstant: 380).isActive = true
+        choice.preview.heightAnchor.constraint(equalToConstant: 120).isActive = true
+        choice.note.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        choice.note.textColor = .secondaryLabelColor
+        choice.note.preferredMaxLayoutWidth = 380
+        choice.note.lineBreakMode = .byWordWrapping
+        choice.note.maximumNumberOfLines = 3
+        choice.fill(current)
+        func label(_ text: String) -> NSTextField {
+            let field = NSTextField(labelWithString: text)
+            field.alignment = .right
+            return field
+        }
+        let grid = NSGridView(views: [
+            [label("Font:"), choice.family],
+            [label("Style:"), choice.face],
+            [label("Size:"), choice.size],
+            [choice.preview, NSGridCell.emptyContentView],
+            [choice.note, NSGridCell.emptyContentView],
+        ])
+        grid.rowSpacing = 8
+        grid.columnSpacing = 6
+        grid.column(at: 0).xPlacement = .trailing
+        for row in [3, 4] {
+            grid.mergeCells(inHorizontalRange: NSRange(location: 0, length: 2), verticalRange: NSRange(location: row, length: 1))
+            grid.row(at: row).topPadding = row == 3 ? 6 : 0
+        }
+        grid.cell(atColumnIndex: 0, rowIndex: 3).xPlacement = .center
+        grid.cell(atColumnIndex: 0, rowIndex: 4).xPlacement = .leading
+        grid.setFrameSize(grid.fittingSize)
+        alert.accessoryView = grid
+        // The alert keeps the controls alive for as long as it is up.
+        objc_setAssociatedObject(alert, "choice", choice, .OBJC_ASSOCIATION_RETAIN)
+        alert.window.initialFirstResponder = choice.family
+        return (alert, choice)
+    }
+
+    /// Saves a picture of the window without showing it. For checking how it looks on a Mac with nobody at it.
+    static func picture(_ style: CaptionStyle, to url: URL) -> Bool {
+        let (alert, _) = screen(style)
+        alert.window.appearance = NSAppearance(named: .aqua)
+        alert.layout()
+        guard let view = alert.window.contentView, let image = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return false }
+        view.cacheDisplay(in: view.bounds, to: image)
+        guard let data = image.representation(using: .png, properties: [:]) else { return false }
+        return (try? data.write(to: url)) != nil
+    }
+}

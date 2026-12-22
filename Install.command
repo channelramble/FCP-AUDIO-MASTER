@@ -62,6 +62,7 @@ if /usr/bin/defaults read "$domain" NSUserKeyEquivalents 2>/dev/null | /usr/bin/
 fi
 print 'If Final Cut was open during installation, reopen it once to load the shortcut.'
 print 'In Final Cut, click a speaking clip and press Command–Shift–J for captions.'
+print 'To choose the font of new captions, choose Final Cut Pro → Services → Customize Captions….'
 print 'To level the voices of a project, choose Final Cut Pro → Services → Balance Project Audio.'
 print 'To set its music under them, choose Final Cut Pro → Services → Balance Project Music.'
 print 'To take a room’s echo off the voices, choose Final Cut Pro → Services → Reduce Project Echo.'

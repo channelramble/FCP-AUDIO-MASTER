@@ -94,7 +94,15 @@ struct CaptionWorkflow {
         guard let template = Bundle.main.url(forResource: "ConnectedTitle", withExtension: "plist").flatMap({ try? Data(contentsOf: $0) }) else {
             throw CaptionError("FCP Audio Master is incomplete. Reinstall it.")
         }
-        let data = try TitleArchive.clipboard(template: template, titles: titles, clipFrames: clip.frames, format: clip.format, templateFile: Self.templateFile(for: fcp.process))
+        // The font and size chosen with Customize Captions. A font that has gone from this Mac would leave Final Cut to
+        // pick one of its own, so the title's own font is used then, and the message says so.
+        var style = CaptionStyle.saved
+        var styleNote = ""
+        if let font = style.font, !CaptionFonts.installed(font) {
+            styleNote = ". “\(font)” is not on this Mac, so the standard font was used"
+            style.font = nil
+        }
+        let data = try TitleArchive.clipboard(template: template, titles: titles, clipFrames: clip.frames, format: clip.format, templateFile: Self.templateFile(for: fcp.process), style: style)
         if let rehearsal {
             try data.write(to: rehearsal.appendingPathComponent("titles.archive"))
             return "Rehearsed \(titles.count): " + titles.map { "\($0.text) [\($0.startFrame)+\($0.frames)]" }.joined(separator: " ")
@@ -108,7 +116,7 @@ struct CaptionWorkflow {
         try await paste(data, type: type, onto: item, titles: titles, clip: clip, existing: existing, in: current)
         CaptionLog.note("pasted and checked")
         let summary = titles.count == 1 ? titles[0].text : "\(titles.count) captions"
-        return "Added \(summary)\(mode)"
+        return "Added \(summary)\(mode)\(styleNote)"
     }
 
     private func paste(_ data: Data, type: NSPasteboard.PasteboardType, onto item: TimelineItem, titles: [CaptionTitle], clip: SourceClip, existing: [TimelineItem], in fcp: FinalCut) async throws {

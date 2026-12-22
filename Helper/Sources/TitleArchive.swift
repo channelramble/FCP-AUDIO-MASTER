@@ -7,6 +7,36 @@ struct CaptionTitle: Equatable {
     var frames: Int
 }
 
+/// The font and size of the captions the helper makes. The user asked to choose them on 2026-12-22 ("customize
+/// caption … lets me change the font that will be automatically applied"): `CaptionStyleDialog`, saved in the
+/// helper's settings as `captionFont` and `captionSize`.
+struct CaptionStyle: Equatable {
+    /// The title's own font. A caption made with no font chosen gets this.
+    static let titleFont = "SFProDisplay-Bold"
+    /// The sizes offered, in percent of the title's own.
+    static let sizes = [60, 70, 80, 90, 100, 110, 125, 150, 175, 200]
+
+    /// The PostScript name of the font, as Final Cut's titles store it. Nil keeps the title's own.
+    var font: String?
+    /// The size in percent of the title's own.
+    var size = 100
+
+    var isStandard: Bool { (font == nil || font == Self.titleFont) && size == 100 }
+
+    static var saved: CaptionStyle {
+        let defaults = UserDefaults.standard
+        let font = defaults.string(forKey: "captionFont").flatMap { $0.isEmpty ? nil : $0 }
+        let size = defaults.integer(forKey: "captionSize")
+        return CaptionStyle(font: font, size: (20...400).contains(size) ? size : 100)
+    }
+
+    func save() {
+        let defaults = UserDefaults.standard
+        if let font, font != Self.titleFont { defaults.set(font, forKey: "captionFont") } else { defaults.removeObject(forKey: "captionFont") }
+        if size != 100 { defaults.set(size, forKey: "captionSize") } else { defaults.removeObject(forKey: "captionSize") }
+    }
+}
+
 /// Builds clipboard data for connected SF Outline titles.
 ///
 /// `ConnectedTitle.plist` is the archive Final Cut itself writes when one SF Outline
@@ -19,7 +49,7 @@ enum TitleArchive {
     /// Titles keep their own clock, which starts at one hour like every Final Cut generator.
     static let titleStart: Int64 = 3600
 
-    static func clipboard(template: Data, titles: [CaptionTitle], clipFrames: Int, format: TimelineFormat, templateFile: URL) throws -> Data {
+    static func clipboard(template: Data, titles: [CaptionTitle], clipFrames: Int, format: TimelineFormat, templateFile: URL, style: CaptionStyle = CaptionStyle()) throws -> Data {
         guard !titles.isEmpty else { throw CaptionError("There are no captions to add.") }
         var archive = try KeyedArchive(data: template)
         guard let root = archive.top["root"]?.uid,
@@ -54,9 +84,9 @@ enum TitleArchive {
                   xml.contains(textToken), xml.contains(lengthToken) else {
                 throw CaptionError("The caption template inside FCP Audio Master is damaged. Reinstall it.")
             }
-            let filled = xml
+            let filled = styled(xml
                 .replacingOccurrences(of: textToken, with: xmlEscaped(title.text))
-                .replacingOccurrences(of: lengthToken, with: String(title.text.utf16.count))
+                .replacingOccurrences(of: lengthToken, with: String(title.text.utf16.count)), style)
             archive.set(value, "data", archive.add(.data(Data(filled.utf8))))
             if let size = format.frameSize {
                 archive.set(effect, "cachedVideoWidth", .real(size.width))
@@ -113,6 +143,39 @@ enum TitleArchive {
             "ffpasteboardcopiedtypes": .dict(["pb_anchoredObject": .dict(["count": .int(1)])]),
             "kffmodelobjectIDs": .array([]),
         ]))
+    }
+
+    /// A title's scene with a style's font and size, written the way Final Cut writes a font or size changed in its
+    /// inspector: the title's own value is replaced, and its default, the template's, stays as it was. The outline
+    /// grows and shrinks with the size, so the look stays the same. A standard style changes nothing.
+    static func styled(_ scene: String, _ style: CaptionStyle) -> String {
+        var xml = scene
+        if let font = style.font, font != CaptionStyle.titleFont, !font.isEmpty,
+           let parameter = xml.range(of: "<parameter name=\"Font\" "),
+           let open = xml.range(of: "<font>", range: parameter.upperBound..<xml.endIndex),
+           let close = xml.range(of: "</font>", range: open.upperBound..<xml.endIndex) {
+            xml.replaceSubrange(open.upperBound..<close.lowerBound, with: xmlEscaped(font))
+        }
+        if style.size != 100 {
+            let factor = Double(style.size) / 100
+            xml = scaled(xml, "<parameter name=\"Font Size\" ", by: factor)
+            if let outline = xml.range(of: "<parameter name=\"Outline\" id=\"30\"") {
+                xml = scaled(xml, "<parameter name=\"Width\" ", by: factor, after: outline.upperBound)
+            }
+        }
+        return xml
+    }
+
+    /// The scene with the `value` of the first element that starts with `tag` (after a place, if given) multiplied.
+    private static func scaled(_ scene: String, _ tag: String, by factor: Double, after place: String.Index? = nil) -> String {
+        var xml = scene
+        guard let open = xml.range(of: tag, range: (place ?? xml.startIndex)..<xml.endIndex),
+              let end = xml.range(of: ">", range: open.upperBound..<xml.endIndex),
+              let key = xml.range(of: " value=\"", range: open.upperBound..<end.lowerBound),
+              let close = xml.range(of: "\"", range: key.upperBound..<end.lowerBound),
+              let value = Double(xml[key.upperBound..<close.lowerBound]) else { return scene }
+        xml.replaceSubrange(key.upperBound..<close.lowerBound, with: String(format: "%.4f", value * factor))
+        return xml
     }
 
     static func xmlEscaped(_ text: String) -> String {

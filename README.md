@@ -1,6 +1,6 @@
 # FCP Audio Master
 
-A Final Cut Pro extension that mixes a project's audio, sets the music under the voices, takes a room's echo off the voices, and writes captions automatically. It adds five commands to **Final Cut Pro → Services**:
+A Final Cut Pro extension that mixes a project's audio, sets the music under the voices, takes a room's echo off the voices, and writes captions automatically. It adds six commands to **Final Cut Pro → Services**:
 
 | Command | What it does |
 | --- | --- |
@@ -9,6 +9,7 @@ A Final Cut Pro extension that mixes a project's audio, sets the music under the
 | **Reduce Project Echo** | Echo. Measures how echoey the room of your recordings is and sets Final Cut's own Voice Isolation on every speaking clip, at an amount you confirm. |
 | **Undo Audio Balance** | Puts every clip back as it was before any of the three. |
 | **Generate Quoted Captions** (⇧⌘J) | Automatic captions. Transcribes the selected clip on your Mac and adds editable titles with the spoken words in quotation marks. |
+| **Customize Captions…** | Chooses the font, style and size the captions get, with a preview. |
 
 Everything runs on your Mac. Nothing is uploaded.
 
@@ -138,6 +139,18 @@ Setting a clip takes two to three seconds, so a first balance of a long project 
 
 The titles are bold white SF Pro Display with a black outline, and the words sit inside straight double quotation marks, like `"What's going on?"`. Long phrases wrap upward from the bottom of the frame.
 
+### Choose the font
+
+**Final Cut Pro → Services → Customize Captions…** opens a small window:
+
+- **Font** and **Style**: any font on your Mac, as "Avenir Next" and "Heavy".
+- **Size**: from 60 % to 200 % of the standard size. The outline grows and shrinks with it.
+- A preview of a caption in that font, white with a black outline.
+
+**Save** keeps it for every caption made from then on. **Use Default** goes back to SF Pro Display Bold at the standard size. The choice is written into each new caption the way Final Cut writes a font you change by hand in the Text inspector, so you can still change any single caption there afterwards. Captions already in your projects, and the SF Outline title itself, are left as they are.
+
+If the chosen font is later removed from the Mac, new captions get SF Pro Display Bold and the message says so. `--check` shows the font in use. The setting is `captionFont` (a PostScript name, such as `AvenirNext-Heavy`) and `captionSize` (a percentage) in `com.channelramble.sf-outline-captions.quotes`.
+
 ### A second listener: Whisper
 
 Every caption is heard twice: by the speech recognizer built into macOS and by [Whisper](https://github.com/ggml-org/whisper.cpp), which the helper carries inside its app. Both run on your Mac. Whisper's words are used, timed by the first hearing, and the message ends in “(Whisper)”. The one exception: when the Mac's recognizer is fairly sure of a clip but not very sure, its words are kept, because that is where it measured the more reliable of the two.
@@ -191,7 +204,7 @@ Start with this, which says what the helper finds on your Mac:
 "/Applications/FCP Audio Master.app/Contents/MacOS/FCPAudioMaster" --check
 ```
 
-It prints the version, whether the Accessibility permission is on, whether Whisper and its model are ready, and whether updates are on.
+It prints the version, whether the Accessibility permission is on, the font captions get, whether Whisper and its model are ready, and whether updates are on.
 
 - **macOS will not open the app, or says it cannot check it.** The release is signed but not notarized. Open System Settings → Privacy & Security, find the line about FCP Audio Master near the bottom and choose Open Anyway, then run the installer again. If captions then never say “(Whisper)” although `--check` reports it ready, macOS may be holding back the two Whisper programs inside the app the same way: building the app yourself (see below) avoids that.
 - **A command does nothing, or the message says to turn on Accessibility.** Turn **FCP Audio Master** on in System Settings → Privacy & Security → Accessibility. If it is on already, switch it off and on again.
@@ -273,7 +286,7 @@ Run these from the repository root on a Mac. The style check needs the path to t
 python3 tests/test_style.py "/path/to/Subtitle.moti"
 swiftc -parse-as-library Helper/Sources/{BinaryPlist,KeyedArchive,ClipArchive,MediaLocator,TitleArchive,Captions}.swift tests/CaptionTests.swift -o /tmp/caption-tests
 /tmp/caption-tests Helper/Resources/ConnectedTitle.plist
-swiftc -parse-as-library Helper/Sources/{Accessibility,BinaryPlist,KeyedArchive,ClipArchive,MediaLocator,TitleArchive,Captions,FinalCut,MixTimeline,MixLevels,MixPlan,MixDriver,MixReport,MixUndo,MixCurve,MixRides,MixLoudness,MixEcho,MixWorkflow,EchoWorkflow,Speech,SecondOpinion,Clipboard,LevelsDialog}.swift tests/MixTests.swift -o /tmp/mix-tests
+swiftc -parse-as-library Helper/Sources/{Accessibility,BinaryPlist,KeyedArchive,ClipArchive,MediaLocator,TitleArchive,Captions,FinalCut,MixTimeline,MixLevels,MixPlan,MixDriver,MixReport,MixUndo,MixCurve,MixRides,MixLoudness,MixEcho,MixWorkflow,EchoWorkflow,Speech,SecondOpinion,Clipboard,LevelsDialog,CaptionStyleDialog}.swift tests/MixTests.swift -o /tmp/mix-tests
 /tmp/mix-tests
 ```
 
@@ -281,6 +294,7 @@ The helper has flags for trying things without changing a project. Run it as `"/
 
 - `--check` prints the installed version, whether the Accessibility permission is on, whether Whisper and its model are ready, and whether an update is waiting.
 - `--update` looks for a newer release now and puts it in place.
+- `--customize-captions [picture.png]` opens the Customize Captions window, or saves a picture of it.
 - `--hear <file.wav>` says what Whisper hears in a 16 kHz sound file, through the same server the captions use.
 - `--balance-music-plan <folder>` does the same for **Balance Project Music**.
 - `--echo-plan <folder>` does the same for **Reduce Project Echo** and writes `echo-plan.txt`. Add `--echo-amount <number>` to rehearse a given amount.
