@@ -13,6 +13,7 @@ import AVFoundation
     static func main() async throws {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         try await channels()
+        try await tracks()
         try await unreadable()
         try pictures()
         try? FileManager.default.removeItem(at: folder)
@@ -105,6 +106,34 @@ import AVFoundation
         let mono = await LevelMeter.levels(of: alone, from: 1, duration: 6)
         expect(mono?.oneChannel == true && near(mono?.loud, (oneSide?.loud ?? 0) - 3.01) && near(mono?.peak, (oneSide?.peak ?? 0) - 6.02), "one channel counts as Final Cut plays it: \(text(mono?.loud)), \(text(mono?.peak))")
         expect(oneSide?.side == .left && oneSide?.oneChannel == false, "a two-channel file with one silent side says so")
+    }
+
+    // MARK: Files with several tracks
+
+    /// One microphone in a camera that writes a track for each input. Until 3.4.2 the voice was turned down by the number of
+    /// tracks, silent ones too, and read 3 to 9 dB too quiet.
+    static func tracks() async throws {
+        let voice = talk(), silence = [Double](repeating: 0, count: voice.count)
+        // The faint hiss of an input with nothing plugged in.
+        var seed: UInt64 = 7
+        let hiss = voice.map { _ -> Double in seed = seed &* 6364136223846793005 &+ 1442695040888963407; return Double(Int64(bitPattern: seed) >> 40) / 8_388_608 * 0.0003 }
+        let one = try wav("microphone.wav", [voice]), none = try wav("nothing.wav", [silence]), input = try wav("input.wav", [hiss])
+        let wide = try wav("stereo.wav", [voice, voice]), wideNone = try wav("stereo nothing.wav", [silence, silence])
+        let single = await LevelMeter.levels(of: one, from: 1, duration: 6), stereo = await LevelMeter.levels(of: wide, from: 1, duration: 6)
+        for (name, files) in [("second silent", [one, none]), ("first silent", [none, one]), ("three silent", [none, none, one, none]), ("three with hiss", [one, input, input, input])] {
+            let levels = await LevelMeter.levels(of: try await movie("\(name).mov", files), from: 1, duration: 6)
+            expect(levels?.oneChannel == true && levels?.loud == single?.loud && levels?.peak == single?.peak && levels?.floor == single?.floor, "\(name): reads \(text(levels?.loud)), not \(text(single?.loud)), one channel \(levels?.oneChannel == true)")
+        }
+        let beside = await LevelMeter.levels(of: try await movie("stereo beside.mov", [wide, wideNone]), from: 1, duration: 6)
+        expect(beside?.loud == stereo?.loud && beside?.peak == stereo?.peak && beside?.oneChannel == false, "a stereo track beside a silent one: \(text(beside?.loud)), not \(text(stereo?.loud))")
+        // Two microphones that both carry sound are mixed as before: each turned down by the number of tracks.
+        let both = await LevelMeter.levels(of: try await movie("both.mov", [one, one]), from: 1, duration: 6)
+        expect(near(both?.loud, (single?.loud ?? 0) + 3.01) && both?.oneChannel == false, "the same voice on two tracks reads as in the file: \(text(both?.loud))")
+        let three = await LevelMeter.levels(of: try await movie("both and silence.mov", [one, one, none]), from: 1, duration: 6)
+        expect(near(three?.loud, (single?.loud ?? 0) + 3.01 + 20 * log10(2.0 / 3)), "two with sound and one without: the mix of all three, as before: \(text(three?.loud))")
+        // Nothing on any track is silence, not an error.
+        let empty = await LevelMeter.levels(of: try await movie("nothing at all.mov", [none, none]), from: 1, duration: 6)
+        expect(empty?.loud == -120, "two silent tracks are silence: \(text(empty?.loud))")
     }
 
     // MARK: Files that cannot be read

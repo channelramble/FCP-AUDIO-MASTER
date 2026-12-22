@@ -258,12 +258,16 @@ enum LevelMeter {
     ///
     /// The audio is read at the file's own sample rate. Asking the system to change the rate gives slightly
     /// different samples on every read, and a different peak with them.
-    /// One track keeps its channels apart, however many it has. Several tracks are mixed to one channel.
+    /// One track keeps its channels apart, however many it has. Several tracks are mixed to one channel, but a track that
+    /// holds no sound there does not count: with one left, the file is measured as if it had that track alone.
     /// A file with a single channel is reported the way Final Cut plays it (`ClipLevels.playedFromOneChannel`).
     static func read(_ url: URL, from start: Double, duration: Double) async -> Reading {
         let asset = AVURLAsset(url: url)
-        guard let tracks = try? await asset.loadTracks(withMediaType: .audio) else { return .unreadable }
+        guard var tracks = try? await asset.loadTracks(withMediaType: .audio) else { return .unreadable }
         guard !tracks.isEmpty else { return .nothing }
+        let range = CMTimeRange(start: CMTime(seconds: max(0, start), preferredTimescale: 48_000),
+                                duration: CMTime(seconds: max(duration, 0.01), preferredTimescale: 48_000))
+        if tracks.count > 1, let only = await onlySounding(tracks, of: asset, in: range) { tracks = [only] }
         guard let reader = try? AVAssetReader(asset: asset) else { return .unreadable }
         // Mixing two channels into one adds them. Two matching channels then read 3 dB high and clip, one-sided sound
         // reads 3 dB low, and channels that are out of phase read as silence. So a stereo file is measured per channel.
@@ -306,8 +310,7 @@ enum LevelMeter {
         }
         guard reader.canAdd(output) else { return .unreadable }
         reader.add(output)
-        reader.timeRange = CMTimeRange(start: CMTime(seconds: max(0, start), preferredTimescale: 48_000),
-                                       duration: CMTime(seconds: max(duration, 0.01), preferredTimescale: 48_000))
+        reader.timeRange = range
         // Keep the number of reads going at once small: the caller runs eight. The system gives out 64 of these
         // threads, and with all 64 waiting here nothing moves again.
         // Reading waits on the system's decoder. Swift runs tasks on one thread per processor core, and when every
@@ -321,6 +324,55 @@ enum LevelMeter {
                 else { continuation.resume(returning: reading) }
             }
         }
+    }
+
+    /// The one track of several that holds sound in a stretch. Nil when two or more do, or none.
+    ///
+    /// A camera or recorder writes a track for every input, also for those with nothing plugged in. Until 3.4.2 the silent
+    /// ones counted when the tracks were turned down before mixing them: one microphone beside three empty inputs read
+    /// 9 dB too quiet and was given far too high an Amount. Only files with several tracks come here, and as soon as a
+    /// second track with sound turns up the looking stops, so a file with two live microphones costs next to nothing more.
+    private static func onlySounding(_ tracks: [AVAssetTrack], of asset: AVAsset, in range: CMTimeRange) async -> AVAssetTrack? {
+        var only: AVAssetTrack?
+        for track in tracks {
+            nonisolated(unsafe) let asset = asset, track = track
+            // Off Swift's own threads, as for every read (see `read`).
+            let sounds = await withCheckedContinuation { continuation in
+                DispatchQueue.global(qos: .userInitiated).async { continuation.resume(returning: holdsSound(track, of: asset, in: range)) }
+            }
+            guard sounds else { continue }
+            if only != nil { return nil }
+            only = track
+        }
+        return only
+    }
+
+    /// Whether a track holds sound in a stretch: more than -70 dB on the whole, the line under which one side of a stereo
+    /// clip counts as silent too. An input with nothing plugged in is not always quite empty, it can carry a faint hiss.
+    /// A track that cannot be read by itself counts as sound, so the tracks are then mixed as before.
+    private static func holdsSound(_ track: AVAssetTrack, of asset: AVAsset, in range: CMTimeRange) -> Bool {
+        let output = AVAssetReaderTrackOutput(track: track, outputSettings: [
+            AVFormatIDKey: kAudioFormatLinearPCM, AVLinearPCMBitDepthKey: 16, AVLinearPCMIsFloatKey: false,
+            AVLinearPCMIsBigEndianKey: false, AVLinearPCMIsNonInterleaved: false,
+        ])
+        guard let reader = try? AVAssetReader(asset: asset), reader.canAdd(output) else { return true }
+        reader.add(output)
+        reader.timeRange = range
+        guard reader.startReading() else { return true }
+        var power = 0.0, frames = 0, whole = 0.0
+        while let buffer = output.copyNextSampleBuffer() {
+            if whole == 0, let format = CMSampleBufferGetFormatDescription(buffer), let description = CMAudioFormatDescriptionGetStreamBasicDescription(format) {
+                whole = range.duration.seconds * description.pointee.mSampleRate
+            }
+            guard let block = CMSampleBufferGetDataBuffer(buffer) else { continue }
+            var chunk = [Int16](repeating: 0, count: CMBlockBufferGetDataLength(block) / 2)
+            guard chunk.withUnsafeMutableBytes({ CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: $0.count, destination: $0.baseAddress!) }) == kCMBlockBufferNoErr else { continue }
+            for sample in chunk { power += Double(sample) * Double(sample) }
+            frames += CMSampleBufferGetNumSamples(buffer)
+            // Loud enough already, even if nothing but silence follows.
+            if whole > 0, power / (32768 * 32768) > 1e-7 * whole { reader.cancelReading(); return true }
+        }
+        return reader.status != .completed || power / (32768 * 32768) > 1e-7 * Double(frames)
     }
 
     /// `channels` is how many channels the samples come in. Nil goes by what the samples say themselves.
