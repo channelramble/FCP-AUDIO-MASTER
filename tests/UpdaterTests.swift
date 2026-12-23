@@ -11,7 +11,7 @@ import Foundation
         expect(!Updater.isNewer("3.2.0", than: "3.2.0") && !Updater.isNewer("3.2", than: "3.2.0") && !Updater.isNewer("3.1.9", than: "3.2.0") && !Updater.isNewer("", than: "3.2.0"), "the same or older is not")
 
         func feed(tag: String = "v3.3.0", draft: Bool = false, pre: Bool = false, name: String = "FCP-Audio-Master-3.3.0.zip",
-                  url: String = "https://github.com/channelramble/FCP-AUDIO-MASTER/releases/download/v3.3.0/FCP-Audio-Master-3.3.0.zip", digest: String? = "sha256:abc123") -> Data {
+                  url: String = "https://github.com/channelramble/FCP-TOOLKIT/releases/download/v3.3.0/FCP-Audio-Master-3.3.0.zip", digest: String? = "sha256:abc123") -> Data {
             var asset: [String: Any] = ["name": name, "browser_download_url": url, "size": 5_000_000]
             if let digest { asset["digest"] = digest }
             let other: [String: Any] = ["name": "notes.txt", "browser_download_url": "https://example.com/notes.txt"]

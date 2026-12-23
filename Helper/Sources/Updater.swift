@@ -15,7 +15,7 @@ import Security
 /// made without a certificate is, can therefore never be updated or be an update. The request to GitHub carries
 /// nothing about the user or their Mac.
 enum Updater {
-    static let feed = "https://api.github.com/repos/channelramble/FCP-AUDIO-MASTER/releases/latest"
+    static let feed = "https://api.github.com/repos/channelramble/FCP-TOOLKIT/releases/latest"
     static let identifier = "com.channelramble.sf-outline-captions.quotes"
     static let appName = "FCP Audio Master.app"
 

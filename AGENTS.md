@@ -13,6 +13,8 @@ This file is the handoff. **Keep it current and push it with your work**, so ano
 - **Generate Quoted Captions** (⇧⌘J): transcribes the selected clip on device, with Whisper as a second listener when it is installed, and pastes editable SF Outline titles with the words in straight quotes.
 - **Customize Captions…**: the font, style and size new captions get.
 
+The repository is **FCP-TOOLKIT** since 2026-12-23, when the user asked for the rename ("rename the repo to FCP TOOLKIT"). Until then it was FCP-AUDIO-MASTER. The helper app, its file names and its releases keep the name FCP Audio Master. **Never make another repository called FCP-AUDIO-MASTER**: helpers from 3.3.0 to 3.4.2 ask for updates at the old address and depend on GitHub sending them on to the new one. That was tried with the published 3.3.0 right after the rename: it found, fetched and installed 3.4.2 by itself.
+
 The project was called SF Outline Captions until 2.2.0, and the helper app SF Outline Quotes. Three old names are kept on purpose, do not rename them:
 
 - The bundle identifier `com.channelramble.sf-outline-captions.quotes`. The Accessibility permission, the saved preferences and the ⇧⌘J shortcut are tied to it.

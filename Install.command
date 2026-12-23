@@ -48,7 +48,7 @@ done
 if [[ ! -d "$PWD/Helper/$name" && -z "${FCP_AUDIO_MASTER_SIGN_ID:-}" ]]; then
   print -u2 'This is the source code, which holds no app. Nothing was installed.'
   print -u2 'Download the file named FCP-Audio-Master and a version number, not “Source code”, from:'
-  print -u2 'https://github.com/channelramble/FCP-AUDIO-MASTER/releases/latest'
+  print -u2 'https://github.com/channelramble/FCP-TOOLKIT/releases/latest'
   exit 1
 fi
 
@@ -74,7 +74,7 @@ stopped() {
     print -u2 ''
     print -u2 'FCP Audio Master is not installed: the step above failed. Run Install.command again.'
     print -u2 'If it stops at the same place, report the text in this window:'
-    print -u2 'https://github.com/channelramble/FCP-AUDIO-MASTER/issues'
+    print -u2 'https://github.com/channelramble/FCP-TOOLKIT/issues'
   fi
 }
 trap stopped EXIT

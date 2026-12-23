@@ -1,6 +1,6 @@
-# FCP Audio Master
+# FCP Toolkit
 
-A Final Cut Pro extension that mixes a project's audio, sets the music under the voices, takes a room's echo off the voices, and writes captions automatically. It adds six commands to **Final Cut Pro → Services**:
+Tools for Final Cut Pro, in one helper app called **FCP Audio Master**. It mixes a project's audio, sets the music under the voices, takes a room's echo off the voices, and writes captions automatically. It adds six commands to **Final Cut Pro → Services**:
 
 | Command | What it does |
 | --- | --- |
@@ -13,11 +13,11 @@ A Final Cut Pro extension that mixes a project's audio, sets the music under the
 
 Everything runs on your Mac. Nothing is uploaded.
 
-This project was called SF Outline Captions before version 2.2. See [Updating from SF Outline Captions](#updating-from-sf-outline-captions).
+This project was called SF Outline Captions before version 2.2, and its page on GitHub was called FCP-AUDIO-MASTER until December 2026. The helper app, its commands and its updates keep the name FCP Audio Master, and links to the old page still work. See [Updating from SF Outline Captions](#updating-from-sf-outline-captions).
 
 ## Install
 
-1. Open [the latest release](https://github.com/channelramble/FCP-AUDIO-MASTER/releases/latest) and download the file named **FCP-Audio-Master-….zip** under Assets. (The two files called “Source code”, and the green Code button, hold no app.) Extract it and double-click **Install.command**. The release is signed but not notarized by Apple, so the first time macOS says it was not opened. Click **Done**, open **System Settings → Privacy & Security**, scroll down to **Security**, click **Open Anyway** beside Install.command, and double-click it again.
+1. Open [the latest release](https://github.com/channelramble/FCP-TOOLKIT/releases/latest) and download the file named **FCP-Audio-Master-….zip** under Assets. (The two files called “Source code”, and the green Code button, hold no app.) Extract it and double-click **Install.command**. The release is signed but not notarized by Apple, so the first time macOS says it was not opened. Click **Done**, open **System Settings → Privacy & Security**, scroll down to **Security**, click **Open Anyway** beside Install.command, and double-click it again.
 2. A Terminal window shows what the installer does. If macOS asks whether Terminal may access files in your Downloads folder, click **Allow**: the installer reads the app from there.
    - installs the SF Outline caption title;
    - installs the helper app **FCP Audio Master** in Applications;
@@ -217,7 +217,7 @@ Start with this, which says what the helper finds on your Mac:
 It prints the version, whether the Accessibility permission is on, the font captions get, whether Whisper and its model are ready, and whether updates are on.
 
 - **The installer stops at “Could not write domain … com.apple.FinalCutApp; exiting”.** Versions before 3.4.1 did, on Macs that do not let Terminal into other apps' data. They stopped before the helper app was installed. Download the latest release and run its **Install.command**: it goes on without that setting. Nothing has to be removed first.
-- **The installer says “This is the source code, which holds no app”.** The green Code button and the files called “Source code” give the project without the app in it. Download the file named FCP-Audio-Master-….zip from [the latest release](https://github.com/channelramble/FCP-AUDIO-MASTER/releases/latest).
+- **The installer says “This is the source code, which holds no app”.** The green Code button and the files called “Source code” give the project without the app in it. Download the file named FCP-Audio-Master-….zip from [the latest release](https://github.com/channelramble/FCP-TOOLKIT/releases/latest).
 - **The installer says macOS does not let Terminal read the folder.** That is what **Don't Allow** leads to when macOS asks about your Downloads folder, and macOS does not ask twice. Turn the folder on for Terminal in System Settings → Privacy & Security → Files & Folders, or move the extracted folder into your home folder, and run Install.command again.
 - **macOS says Install.command or FCP Audio Master was not opened, or that it cannot check it.** The release is signed but not notarized. Click Done, open System Settings → Privacy & Security, scroll down to Security and click Open Anyway beside its name. The button is there for about an hour after macOS has refused to open something: if it is gone, open the app or the installer once more.
 - **“macOS did not let Terminal replace” the app.** Move FCP Audio Master from Applications to the Trash and run the installer again, or allow Terminal in System Settings → Privacy & Security → App Management. Your settings and permissions stay.
