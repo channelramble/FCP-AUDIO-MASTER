@@ -247,6 +247,31 @@ import Foundation
         let vo = spoken.voiceOver("vo1", media: recording, from: 6, seconds: 3)
         let voCopy = spoken.bare(vo)
         expect(read(voCopy) == "vo1 Original Media/vo.caf 6.00 75", "a voice-over is read as the clip it is: \(read(voCopy))")
+        // Spoken in several takes it is an audition. Until 3.4.2: Select one clip in the timeline.
+        var retold = ClipFixture()
+        let first = retold.media("Original Media/vo.caf"), again = retold.media("Original Media/vo 2.caf")
+        let tries = [retold.voiceOver("vo1", media: first, from: 6, seconds: 3), retold.voiceOver("vo2", media: again, from: 0, seconds: 3)]
+        let chosen = retold.audition(tries)
+        let triesCopy = retold.bare(chosen)
+        expect(read(triesCopy) == "vo1 Original Media/vo.caf 6.00 75", "a voice-over in two takes: \(read(triesCopy))")
+        // Such a copy says nothing of its timeline, and what it says of frames is meant for its own film. That of any other clip tells.
+        // The second is a real clip: 8.008 s of a film at 25 frames, detached from it in a project at 23.98.
+        expect(SourceClip.timeline(of: voCopy) == nil && SourceClip.timeline(of: triesCopy) == nil && SourceClip.timeline(of: ordinaryCopy)?.frameDuration == RationalTime(1, 25), "only a copy that has the timeline speaks of it")
+        for (rate, seconds, frames) in [(RationalTime(1001, 30000), 3.0, 89), (RationalTime(1001, 24000), 8.008, 192), (RationalTime(1, 60), 3.0, 180), (RationalTime(1, 30), 3.016, 90)] {
+            var own = ClipFixture(), other = ClipFixture(frame: rate)
+            let sound = own.media("Original Media/vo.caf"), film = other.media("Original Media/talk.mov")
+            let hung = own.voiceOver("vo1", media: sound, from: 6, seconds: seconds)
+            let beside = other.clip("Talk", media: film, from: 12, seconds: 4)
+            guard var clip = try? SourceClip(clipboard: own.bare(hung)), let timeline = SourceClip.timeline(of: other.timeline([beside], seconds: 4)) else { expect(false, "neither can be read"); continue }
+            clip.play(in: timeline)
+            expect(clip.frames == frames && clip.format.frameDuration == rate && clip.duration <= seconds + 0.001 && clip.mediaStart == 6, "\(seconds) s in frames of \(rate): \(clip.frames)")
+        }
+        if var ordinaryClip = try? SourceClip(clipboard: ordinaryCopy), let before = SourceClip.timeline(of: ordinaryCopy) {
+            var other = before
+            other.frameDuration = RationalTime(1, 60)
+            ordinaryClip.play(in: other)
+            expect(ordinaryClip.frames == 100 && ordinaryClip.format == before, "a clip that came with its timeline stays as it is")
+        } else { expect(false, "the ordinary clip can be read") }
         var silent = ClipFixture()
         let mute = silent.media("Original Media/mute.mov", hasAudio: false)
         let still = silent.clip("Mute", media: mute, from: 0, seconds: 2)

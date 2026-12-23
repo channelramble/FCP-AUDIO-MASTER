@@ -127,6 +127,10 @@ struct SourceClip {
     /// Length of the clip in timeline frames.
     var frames: Int
     var format: TimelineFormat
+    /// The clip was copied without its timeline, and `format` is that of its own film (`play(in:)`).
+    var isBare = false
+    /// How long the clip says it is, in seconds. A sound need not end with a frame.
+    private var length: Double
 
     var duration: Double { Double(frames) * format.frameDuration.seconds }
     /// Where in the media file the clip ends, in seconds.
@@ -141,22 +145,27 @@ struct SourceClip {
         }
     }
 
-    init(clipboard: Data) throws {
+    /// What was copied: a clip inside the container that stands for the timeline, or bare.
+    private static func opened(_ clipboard: Data) throws -> (archive: KeyedArchive, container: Int, bare: Bool) {
         guard let outer = try BinaryPlist.read(clipboard).dict, let inner = outer["ffpasteboardobject"]?.data else {
             throw CaptionError("Final Cut did not put a timeline clip on the clipboard.")
         }
         let archive = try KeyedArchive(data: inner)
         // A clip of the main storyline is copied inside a container that stands for the timeline. A sound clip connected
-        // to another clip is copied bare, and carries the timeline's format itself.
+        // to another clip is copied bare.
         guard let root = archive.top["root"]?.uid else { throw CaptionError("Select one clip in the timeline, then press ⇧⌘J.") }
         let copied = archive.members(archive.entries(root)["objects"])
-        guard copied.count == 1, let container = copied.first else { throw CaptionError("Select one speaking clip, then press ⇧⌘J.") }
-        let bare = archive.string(container, "displayName") != "__timelineContainerClip"
-        guard !bare || (archive.fields(container)["anchoredLane"] != nil && archive.reference(container, "videoProps") != nil) else {
+        guard copied.count == 1, let first = copied.first else { throw CaptionError("Select one speaking clip, then press ⇧⌘J.") }
+        guard archive.string(first, "displayName") != "__timelineContainerClip" else { return (archive, first, false) }
+        // Several takes of a voice-over are an audition, which stands for the one it plays.
+        let clip = archive.className(first) == "FFAnchoredStack" ? archive.reference(first, "activeVariant") ?? first : first
+        guard archive.fields(clip)["anchoredLane"] != nil, archive.reference(clip, "videoProps") != nil else {
             throw CaptionError("Select one clip in the timeline, then press ⇧⌘J.")
         }
+        return (archive, clip, true)
+    }
 
-        // Timeline format.
+    private static func format(_ archive: KeyedArchive, _ container: Int) throws -> TimelineFormat {
         let props = archive.entries(archive.reference(container, "videoProps"))
         let rate = archive.entries(props["FRD"])
         guard let frameValue = rate["value"].flatMap({ archive.objects[$0].int }),
@@ -165,12 +174,33 @@ struct SourceClip {
             throw CaptionError("Could not read this timeline's frame rate.")
         }
         let roles = archive.top["sourceRoleSetData"]?.uid.flatMap { archive.fields($0)["NS.data"]?.data }
-        format = TimelineFormat(
+        return TimelineFormat(
             frameDuration: RationalTime(frameValue, frameScale),
             frameBounds: bounds,
             colorSpace: props["CSE"].flatMap { archive.objects[$0].int },
             roleSet: roles,
             titleRole: roles.flatMap { subtitleRole(in: $0) })
+    }
+
+    /// The format of the timeline something was copied from. Nil for a copy that does not say.
+    static func timeline(of clipboard: Data) -> TimelineFormat? {
+        guard let copy = try? opened(clipboard), !copy.bare else { return nil }
+        return try? format(copy.archive, copy.container)
+    }
+
+    /// Puts a clip that was copied bare into its timeline. It says how long it is in seconds, and its film may have another frame rate.
+    /// Until 3.4.2 its captions were laid on the frames of the film: beside those of the timeline, one of them reached past the clip, and
+    /// all were taken back as misplaced. None reaches past the end of a sound that ends within a frame.
+    mutating func play(in timeline: TimelineFormat) {
+        guard isBare else { return }
+        format = timeline
+        frames = max(1, Int((length / timeline.frameDuration.seconds + 0.02).rounded(.down)))
+    }
+
+    init(clipboard: Data) throws {
+        let (archive, container, bare) = try Self.opened(clipboard)
+        isBare = bare
+        format = try Self.format(archive, container)
 
         // A connected clip is copied inside a gap that carries it.
         var items = bare ? [container] : archive.members(archive.reference(container, "containedItems"))
@@ -195,7 +225,8 @@ struct SourceClip {
             throw CaptionError("Could not read the range of “\(name)”.")
         }
         let frame = format.frameDuration.seconds
-        frames = Int((timeline.duration.seconds / frame).rounded())
+        length = timeline.duration.seconds
+        frames = Int((length / frame).rounded())
         guard frames > 0 else { throw CaptionError("“\(name)” is empty.") }
 
         // A speed change makes the timeline length differ from the source length.

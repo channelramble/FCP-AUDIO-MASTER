@@ -114,14 +114,15 @@ struct FinalCut {
     }
 
     /// SF Outline titles in the timeline.
-    func captions() -> [TimelineItem] {
-        var result = [TimelineItem]()
+    func captions() -> [TimelineItem] { items { $0.hasPrefix("Title: ") && $0.hasSuffix("SF Outline") }.map(TimelineItem.init) }
+
+    /// The clips and titles being drawn whose label is wanted. Their timecodes are not asked for: with hundreds that takes a while.
+    func items(_ wanted: (String) -> Bool) -> [AXUIElement] {
+        var result = [AXUIElement]()
         func collect(_ parent: AXUIElement) {
             for child in parent.children {
                 switch child.role {
-                case "AXLayoutItem":
-                    let label = child.string("AXDescription")
-                    if label.hasPrefix("Title: "), label.hasSuffix("SF Outline") { result.append(TimelineItem(child)) }
+                case "AXLayoutItem": if wanted(child.string("AXDescription")) { result.append(child) }
                 case "AXGroup": collect(child)
                 default: break
                 }

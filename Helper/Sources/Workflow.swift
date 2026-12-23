@@ -38,32 +38,24 @@ struct CaptionWorkflow {
 
         // Borrow the clipboard to ask Final Cut what the selected clip is made of. The `defer` is for the ways out before the
         // clip has been read. After that the loan is over and it does nothing.
-        let pasteboard = NSPasteboard.general
         let loan = try ClipboardLoan.shared.borrow()
         defer { ClipboardLoan.shared.end(loan) }
-        let type = NSPasteboard.PasteboardType(finalCutClipboardType)
-        _ = fcp.area.set("AXFocused", kCFBooleanTrue)
-        let change = pasteboard.changeCount
-        try await fcp.choose(["Edit", "Copy"])
-        try await waitForClipboard(pasteboard, after: change)
-        // The clipboard changes a moment before Final Cut has put the clip on it.
-        var arrived = pasteboard.data(forType: type)
-        for _ in 0..<20 where arrived == nil {
-            try await Task.sleep(nanoseconds: 75_000_000)
-            arrived = pasteboard.data(forType: type)
-        }
-        guard let copied = arrived else {
+        guard let copied = try await copy(in: fcp) else {
             throw CaptionError("Final Cut did not copy the clip. Click it in the timeline and try again.")
         }
-        // Given back before the listening, which can take a minute, and borrowed again for the paste. Until 3.4.2 it was held
-        // all along: what the editor copied meanwhile was lost, and so was what they had when a second press overtook this.
-        ClipboardLoan.shared.end(loan)
         if let rehearsal {
             try FileManager.default.createDirectory(at: rehearsal, withIntermediateDirectories: true)
             try copied.write(to: rehearsal.appendingPathComponent("clip.archive"))
         }
-        let clip = try SourceClip(clipboard: copied)
+        var clip = try SourceClip(clipboard: copied)
         CaptionLog.note("clip copied: \(item.name)")
+        if clip.isBare {
+            if let timeline = try await timeline(beside: element, in: fcp) { clip.play(in: timeline) }
+            else { CaptionLog.note("the timeline's frame rate is not known, the clip's own is used") }
+        }
+        // Given back before the listening, which can take a minute, and borrowed again for the paste. Until 3.4.2 it was held
+        // all along: what the editor copied meanwhile was lost, and so was what they had when a second press overtook this.
+        ClipboardLoan.shared.end(loan)
         // A long clip takes longer to hear, and gets that time.
         var limit = self.limit
         limit.clip = clip.duration
@@ -140,13 +132,40 @@ struct CaptionWorkflow {
         guard current.projectName == fcp.projectName, TimelineItem(element).start == item.start, TimelineItem(element).label == item.label else {
             throw CaptionError("The timeline changed while transcribing. Select the clip and press ⇧⌘J again.")
         }
-        try await paste(data, type: type, onto: item, titles: titles, clip: clip, existing: existing, in: current)
+        try await paste(data, onto: item, titles: titles, clip: clip, in: current)
         CaptionLog.note("pasted and checked")
         let summary = titles.count == 1 ? titles[0].text : "\(titles.count) captions"
         return "Added \(summary)\(mode)\(styleNote)"
     }
 
-    private func paste(_ data: Data, type: NSPasteboard.PasteboardType, onto item: TimelineItem, titles: [CaptionTitle], clip: SourceClip, existing: [TimelineItem], in fcp: FinalCut) async throws {
+    /// Has Final Cut copy what is selected, and gives back what it put on the clipboard. Whoever asks has borrowed the clipboard.
+    private func copy(in fcp: FinalCut) async throws -> Data? {
+        let pasteboard = NSPasteboard.general, type = NSPasteboard.PasteboardType(finalCutClipboardType)
+        _ = fcp.area.set("AXFocused", kCFBooleanTrue)
+        let change = pasteboard.changeCount
+        try await fcp.choose(["Edit", "Copy"])
+        try await waitForClipboard(pasteboard, after: change)
+        // The clipboard changes a moment before Final Cut has put the clip on it.
+        var arrived = pasteboard.data(forType: type)
+        for _ in 0..<20 where arrived == nil {
+            try await Task.sleep(nanoseconds: 75_000_000)
+            arrived = pasteboard.data(forType: type)
+        }
+        return arrived
+    }
+
+    /// The format of the open timeline. A sound that hangs on a clip is copied without it. A title, a clip with a picture or a gap brings
+    /// it along, so one of those is copied for it, a title first, since that is the smallest. Then the sound is selected again.
+    private func timeline(beside own: AXUIElement, in fcp: FinalCut) async throws -> TimelineFormat? {
+        let titles = fcp.items { $0.hasPrefix("Title: ") }, others = titles.isEmpty ? fcp.items { !$0.hasPrefix("Audio-Clip: ") } : []
+        defer { _ = fcp.select([own]) }
+        for other in (titles + others).lazy.filter({ !TimelineItem($0).start.isEmpty }).prefix(3) where fcp.select([other]) {
+            if let copied = try await copy(in: fcp), let format = SourceClip.timeline(of: copied) { return format }
+        }
+        return nil
+    }
+
+    private func paste(_ data: Data, onto item: TimelineItem, titles: [CaptionTitle], clip: SourceClip, in fcp: FinalCut) async throws {
         let pasteboard = NSPasteboard.general
         // With skimming on, Final Cut pastes under the pointer. Pause it so the playhead decides.
         // The command is a toggle, so choosing it a second time always restores the editor's setting.
@@ -154,8 +173,18 @@ struct CaptionWorkflow {
         if skimming { try await fcp.choose(["View", "Skimming"]) }
         defer { if skimming { _ = fcp.menuItem(["View", "Skimming"])?.press() } }
 
+        /// The clip as it is drawn now. When titles come in, Final Cut counts everything that hangs on a clip anew: what was a connected
+        /// sound is another item then, mostly one of the new captions. Until 3.4.2 its place was looked up there, and the captions of
+        /// nearly every voice-over were taken back as misplaced.
+        func current() -> AXUIElement? {
+            func isClip(_ element: AXUIElement) -> Bool {
+                let now = TimelineItem(element)
+                return now.label == item.label && now.start == item.start && now.end == item.end
+            }
+            return isClip(item.element) ? item.element : fcp.items { $0 == item.label }.first(where: isClip)
+        }
         func goToClipStart() async throws -> Bool {
-            guard fcp.select([item.element]) else { return false }
+            guard let clip = current(), fcp.select([clip]) else { return false }
             try await fcp.choose(["Mark", "Go to", "Range Start"])
             for _ in 0..<20 {
                 if fcp.playhead == item.start { return true }
@@ -171,7 +200,7 @@ struct CaptionWorkflow {
         let loan = try ClipboardLoan.shared.borrow()
         defer { ClipboardLoan.shared.end(loan) }
         pasteboard.clearContents()
-        pasteboard.setData(data, forType: type)
+        pasteboard.setData(data, forType: NSPasteboard.PasteboardType(finalCutClipboardType))
         try await fcp.choose(["Edit", "Paste"])
 
         // Find the titles Final Cut added: ones that were not there a moment ago and carry the words just pasted.
@@ -196,10 +225,10 @@ struct CaptionWorkflow {
         // Final Cut lays the timeline out again after a paste, and for a moment the clip and the new titles have no
         // timecode or an old one. Judged in that moment, good captions were taken for misplaced and removed.
         // So wait until the clip reads as it did, then look at the titles once more.
-        var clipStart = TimelineItem(item.element).start
-        for _ in 0..<10 where clipStart != item.start {
+        var stands = current() != nil
+        for _ in 0..<10 where !stands {
             try await Task.sleep(nanoseconds: 150_000_000)
-            clipStart = TimelineItem(item.element).start
+            stands = current() != nil
         }
         try await Task.sleep(nanoseconds: 200_000_000)
         let settled = newTitles()
@@ -209,12 +238,13 @@ struct CaptionWorkflow {
         // sight cannot be checked, and that is not a reason to take the captions back. Only a title seen in the wrong place is.
         let readable = added.filter { !$0.start.isEmpty && !$0.end.isEmpty }
         let sorted = readable.sorted { TimelineItem.fields($0.start).lexicographicallyPrecedes(TimelineItem.fields($1.start)) }
-        var placed = !added.isEmpty && added.count <= titles.count && clipStart == item.start && sorted.allSatisfy { item.contains($0) }
+        var placed = !added.isEmpty && added.count <= titles.count && stands && sorted.allSatisfy { item.contains($0) }
         if placed, added.count == titles.count, readable.count == added.count, let first = sorted.first,
            let offset = TimelineItem.frames(from: item.start, to: first.start, rate: rate) {
             placed = offset == titles[0].startFrame
         }
         guard placed else {
+            CaptionLog.note("misplaced: \(added.count) of \(titles.count) there, \(readable.count) with a place, from \(sorted.first?.start ?? "-") to \(sorted.last?.end ?? "-"), wanted from frame \(titles[0].startFrame) of \(item.start) to \(item.end)\(stands ? "" : ", where the clip is no longer")")
             // Take back a paste that landed anywhere but on the clip. Only the titles just added are removed.
             var removed = added.isEmpty
             if !added.isEmpty, fcp.select(added.map(\.element)) {
@@ -224,7 +254,7 @@ struct CaptionWorkflow {
                     removed = (try? await fcp.choose(["Edit", "Delete"])) != nil
                 }
             }
-            _ = fcp.select([item.element])
+            if let clip = current() { _ = fcp.select([clip]) }
             if added.isEmpty { throw CaptionError("Final Cut did not paste the captions for “\(item.name)”. Try again.") }
             throw CaptionError(removed ? "Final Cut misplaced the captions for “\(item.name)”, so they were removed. Try again."
                                        : "Final Cut misplaced the captions for “\(item.name)”. Press ⌘Z to remove them.")
