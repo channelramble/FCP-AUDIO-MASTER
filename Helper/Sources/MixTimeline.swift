@@ -88,8 +88,11 @@ struct MixClip {
     var hasAudio = true
     /// False for a clip that was switched off with V.
     var enabled = true
-    /// It holds other clips (a compound, multicam or synchronized clip) and has no sound file of its own to measure.
+    /// It holds other clips (a compound, multicam or synchronized clip), and with them sound that can be heard. It has no sound file of its
+    /// own to measure.
     var nested = false
+    /// It holds other clips, whatever they are. One made of a title or a logo has nothing to balance.
+    var holdsClips = false
     // The next six are for the edits, which write clips of the main storyline anew. The balance has no use for them.
     /// For a clip without sound the file of its picture, where in it the clip begins in the file's seconds, and whether it has a
     /// speed change.
@@ -321,6 +324,8 @@ private struct Reader {
     var end = 0
     private var assets = [String: MediaReference]()
     private var assetHasAudio = [String: Bool]()
+    /// The timelines of compound and multicam clips, which come with the files.
+    private var sequences = [String: Int]()
     private var roles = [String: String]()
     /// The same with their subroles.
     private var fullRoles = [String: String]()
@@ -340,7 +345,8 @@ private struct Reader {
     mutating func readAssets() {
         for asset in archive.members(archive.top["media"]?.uid) {
             // A compound clip's own timeline is not a file. Taken for one, it would be measured by a file inside it.
-            guard let identifier = archive.string(asset, "mediaIdentifier"), !archive.className(asset).hasPrefix("FFAnchored") else { continue }
+            guard let identifier = archive.string(asset, "mediaIdentifier") else { continue }
+            guard !archive.className(asset).hasPrefix("FFAnchored") else { sequences[identifier] = asset; continue }
             var reference = MediaReference()
             reference.identifier = identifier
             if let rep = archive.reference(asset, "originalMediaRep") {
@@ -481,7 +487,8 @@ private struct Reader {
         if let plays = archive.field(index, "playEnable") { clip.enabled = plays.bool ?? (plays.int != 0) }
         // What it holds has files, volumes and settings of its own. None of them stands for the whole.
         if archive.holdsClips(index) {
-            (clip.hasAudio, clip.nested) = (false, true)
+            (clip.hasAudio, clip.holdsClips) = (false, true)
+            clip.nested = clip.enabled && archive.holdsSound(index, sequences: sequences) != false
             clips.append(clip)
             return
         }

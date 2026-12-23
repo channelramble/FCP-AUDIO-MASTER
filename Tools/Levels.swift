@@ -36,7 +36,7 @@ import Foundation
                                let description = (track.formatDescriptions as? [CMAudioFormatDescription])?.first.flatMap({ CMAudioFormatDescriptionGetStreamBasicDescription($0)?.pointee }) {
                                 channels = Int(description.mChannelsPerFrame)
                             }
-                            if let levels = await LevelMeter.levels(of: url, from: clip.sourceStart, duration: seconds) {
+                            if let levels = await LevelMeter.levels(of: url, from: clip.inFile(clip.sourceStart), duration: seconds * clip.fitted.pace) {
                                 numbers = [levels.loud, levels.floor, levels.peak, levels.trimmedPeak, levels.guardedPeak].map { String(format: "%.1f", $0) }
                                 let found = RidePlanner.stretches(windows: levels.windows, loud: levels.loud, floor: levels.floor)
                                 stretches = found.map { stretch -> String in
@@ -50,7 +50,7 @@ import Foundation
                         let line = String(format: "%d\t%d\t%d\t%@\t%@\t%d\t%.1f\t%@\t%d\t", index, clip.start, clip.frames, clip.row.rawValue, clip.name, channels, clip.volume, clip.gain.map { String(format: "%.1f", $0) } ?? "", clip.loudness ? 1 : 0)
                             + (clip.loudnessAmount.map { String(format: "%.0f", $0) } ?? "") + "\t" + (clip.loudnessUniformity.map { String(format: "%.0f", $0) } ?? "") + "\t"
                             + numbers.joined(separator: "\t") + "\t" + stretches + "\t" + (clip.retimed ? "retimed" : "") + (clip.audioOnly ? " audioOnly" : "") + (clip.keyframed ? " keyframed" : "") + (clip.voiceIsolation ? " isolation" : "")
-                            + String(format: "\t%.4f\t%.3f\t", clip.sourceStart, mediaSeconds) + path
+                            + String(format: "\t%.4f\t%.3f\t", clip.inFile(clip.sourceStart), mediaSeconds) + path
                         return (index, line)
                     }
                 }

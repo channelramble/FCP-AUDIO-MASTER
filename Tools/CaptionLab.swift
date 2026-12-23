@@ -40,11 +40,14 @@ import Foundation
                 let own = captions.filter { $0.start >= clip.start && $0.start < clip.start + clip.frames }
                 guard !own.isEmpty, let url = locate(clip) else { continue }
                 let seconds = Double(clip.frames) * timeline.frameSeconds
+                // Where the clip begins and ends in its file. One fitted to the project's frame rate plays a little slower or faster.
+                let from = clip.inFile(clip.sourceStart), pace = clip.fitted.pace, to = from + seconds * pace
+                func played(_ moment: Double) -> Double { (moment - from) / pace }
                 var record: [String: Any] = ["start": clip.start, "frames": clip.frames, "name": clip.name, "seconds": seconds,
                                              "captions": own.map { ["text": $0.text, "start": Double($0.start - clip.start) * timeline.frameSeconds, "seconds": Double($0.frames) * timeline.frameSeconds] }]
                 // The level around the clip, from a second before it to a second after, to try rules for where words sound.
-                let lead = min(1.0, clip.sourceStart)
-                if let levels = try? await Transcriber.envelope(in: url, from: clip.sourceStart - lead, to: clip.sourceStart + seconds + 1) {
+                let lead = min(1.0, from)
+                if let levels = try? await Transcriber.envelope(in: url, from: from - lead, to: to + 1) {
                     record["envelope"] = levels.map { Double(($0 * 10).rounded() / 10) }
                     record["envelope lead"] = lead
                 }
@@ -52,11 +55,11 @@ import Foundation
                 if arguments.count > 6 {
                     let out = URL(fileURLWithPath: arguments[6], isDirectory: true)
                     try? FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
-                    if let alone = try? await Transcriber.extract(url, from: clip.sourceStart, to: clip.sourceStart + seconds), let file = try? Transcriber.write(alone) {
+                    if let alone = try? await Transcriber.extract(url, from: from, to: to), let file = try? Transcriber.write(alone) {
                         try? FileManager.default.moveItem(at: file, to: out.appendingPathComponent("\(clip.start)-alone.wav"))
                     }
-                    let before = min(8.0, clip.sourceStart)
-                    if let wide = try? await Transcriber.extract(url, from: clip.sourceStart - before, to: clip.sourceStart + seconds + 8), let file = try? Transcriber.write(wide) {
+                    let before = min(8.0, from)
+                    if let wide = try? await Transcriber.extract(url, from: from - before, to: to + 8), let file = try? Transcriber.write(wide) {
                         try? FileManager.default.moveItem(at: file, to: out.appendingPathComponent("\(clip.start)-wide.wav"))
                     }
                     record["wide lead"] = before
@@ -77,15 +80,15 @@ import Foundation
                     if variant == "final" {
                         // What the caption command would write for this clip.
                         let began = Date()
-                        let words = (try? await Transcriber.clipWords(in: url, from: clip.sourceStart, to: clip.sourceStart + seconds, language: arguments[2])) ?? []
-                        let titles = CaptionBuilder.titles(words: words, clipStart: clip.sourceStart, clipFrames: clip.frames, frame: timeline.frameSeconds)
+                        let words = (try? await Transcriber.clipWords(in: url, from: from, to: to, language: arguments[2])) ?? []
+                        let titles = CaptionBuilder.titles(words: words.map { var word = $0; (word.start, word.end) = (played(word.start), played(word.end)); return word }, clipStart: 0, clipFrames: clip.frames, frame: timeline.frameSeconds)
                         record["final"] = titles.map { [Double($0.startFrame) * timeline.frameSeconds, Double($0.startFrame + $0.frames) * timeline.frameSeconds, 1.0, $0.text] as [Any] }
                         record["final time"] = Date().timeIntervalSince(began)
                         continue
                     }
                     let began = Date()
-                    let heard = (try? await Transcriber.listen(in: url, from: clip.sourceStart, to: clip.sourceStart + seconds, language: arguments[2], options: options)) ?? []
-                    record[variant] = heard.map { [($0.start - clip.sourceStart), ($0.end - clip.sourceStart), $0.confidence, $0.text] as [Any] }
+                    let heard = (try? await Transcriber.listen(in: url, from: from, to: to, language: arguments[2], options: options)) ?? []
+                    record[variant] = heard.map { [played($0.start), played($0.end), $0.confidence, $0.text] as [Any] }
                     record[variant + " time"] = Date().timeIntervalSince(began)
                 }
                 if let data = try? JSONSerialization.data(withJSONObject: record, options: [.sortedKeys]), let line = String(data: data, encoding: .utf8) { lines.append(line) }

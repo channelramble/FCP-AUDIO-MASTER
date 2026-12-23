@@ -161,7 +161,9 @@ import AppKit
             if arguments[1] == "appmenus" {
                 let parent = menu(Array(arguments.dropFirst(2)))
                 for item in parent?.children.first(where: { $0.role == "AXMenu" })?.children ?? [] where !item.string("AXTitle").isEmpty {
-                    lines.append("\(item.string("AXTitle")) | mark=\(item.string("AXMenuItemMarkChar")) | enabled=\((item.attribute("AXEnabled") as? NSNumber)?.boolValue ?? false)")
+                    let key = item.string("AXMenuItemCmdChar"), held = (item.attribute("AXMenuItemCmdModifiers") as? NSNumber)?.intValue ?? 0
+                    // Apple's numbers: 1 shift, 2 option, 4 control, 8 without command.
+                    lines.append("\(item.string("AXTitle")) | mark=\(item.string("AXMenuItemMarkChar")) | enabled=\((item.attribute("AXEnabled") as? NSNumber)?.boolValue ?? false)\(key.isEmpty ? "" : " | key=\(key) \(held)")")
                 }
                 return
             }

@@ -353,16 +353,16 @@ import os
     }
 
     /// An audition stands for the clip it is showing, also when it hangs on another clip: a few tracks of music being tried
-    /// out. Until 3.4.2 only one in the main storyline was read. No real copy of one was at hand, so the shape is the one
-    /// the reader already goes by in the main storyline.
+    /// out. Until 3.4.2 only one in the main storyline was read. The shape is that of real copies.
     static func auditions() throws {
-        // Read with a clock and a range of the audition's own, and with neither: then the clip's count.
+        // Final Cut 13.0.1 keeps one without a range of its own, and its place goes by the clock of the clip it shows. One with a range
+        // of its own is read too, in case another version writes that.
         for own in [true, false] {
             var copy = ClipFixture()
             let camera = copy.media("Original Media/talk.mov"), song = copy.media("Original Media/song.mp3"), other = copy.media("Original Media/other.mp3")
             let shown = copy.clip("Song", media: song, from: 20, seconds: 9, video: false), hidden = copy.clip("Other song", media: other, from: 0, seconds: 9, video: false)
             // It starts two seconds into the clip it hangs from, which itself starts twelve seconds into its media.
-            var fields: [String: Plist] = ["activeVariant": shown, "variants": copy.list([shown, hidden]), "anchoredLane": .int(-1), "anchorPair": .string(own ? "{(0/1),(14/1)}" : "{(20/1),(14/1)}")]
+            var fields: [String: Plist] = ["displayName": .string(""), "activeVariant": shown, "stackItems": copy.list([shown, hidden]), "anchoredLane": .int(-1), "anchorPair": .string(own ? "{(0/1),(14/1)}" : "{(20/1),(14/1)}")]
             if own { fields["clippedRange"] = ClipFixture.range(0, 9) }
             let audition = copy.object("FFAnchoredStack", fields)
             let first = copy.clip("Talk", media: camera, from: 12, seconds: 10, hung: [audition]), second = copy.clip("More talk", media: camera, from: 30, seconds: 5)
@@ -393,7 +393,42 @@ import os
             expect(timeline.clips.filter(\.nested).allSatisfy { !$0.hasAudio && $0.media == nil }, "\(kind): and nothing in it is measured for the whole")
             let report = MixReport.text(project: "Test", timeline: timeline, decisions: plan(timeline, talking(timeline.clips.filter { !$0.nested })), gains: [:], offline: [], notes: [], targets: MixTargets())
             expect(report.contains("2 clips hold other clips") && report.contains("00:00:00:00  Main") && report.contains("00:00:07:00  Hung") && !report.contains("Inside"), "\(kind): the report names both: \(report)")
+            try quiet(kind)
         }
+    }
+
+    /// Final Cut makes compound clips of titles, logos and pictures as well, and in those there is nothing to balance. Looked at on
+    /// 2026-12-23 in a real copy of eleven such clips. One of them holds a second, as in a real project with grouped lower thirds.
+    static func quiet(_ kind: ClipFixture.Holding) throws {
+        var copy = ClipFixture()
+        let camera = copy.media("Original Media/talk.mov"), photo = copy.media("Original Media/photo.png", hasAudio: false)
+        func still(_ name: String, _ hung: [Plist] = []) -> Plist {
+            copy.object("FFAnchoredMediaComponent", ["displayName": .string(name), "persistentID": .string("id-" + name), "hasVideo": .bool(true), "hasAudio": .bool(false), "media": photo, "clippedRange": ClipFixture.range(0, 6), "anchoredItems": copy.list(hung)])
+        }
+        let title = copy.object("FFAnchoredGeneratorComponent", ["displayName": .string("Name"), "persistentID": .string("id-Name"), "clippedRange": ClipFixture.range(0, 6)])
+        let voice = copy.voiceOver("Voice", media: camera, from: 0, seconds: 2, at: (0, 1)), words = copy.clip("Words", media: camera, from: 0, seconds: 4)
+        let logo = copy.holding(kind, "Logo", [still("Picture", [title])], seconds: 3), group = copy.holding(.compound, "Group", [logo], seconds: 3), take = copy.audition([still("Take 1"), words])
+        let inside: [(String, [Plist], Bool)] = [("Title", [title], false), ("Picture with a title", [still("Picture 2", [title])], false), ("Logo in a clip", [logo], false), ("Group in a clip", [group], false), ("Nothing", [], false),
+                                                 ("Picture with a voice", [still("Picture 3", [voice])], true), ("Second is talk", [title, words], true), ("Talk in a clip", [copy.holding(.compound, "Talk", [words], seconds: 3)], true), ("Audition", [take], true)]
+        let held = inside.map { copy.holding(kind, $0.0, $0.1, seconds: 3) }, off = copy.holding(kind, "Switched off", [words], seconds: 3)
+        // A voice that hangs on a title is in the timeline itself.
+        let under = copy.holding(kind, "Title under a voice", [title], seconds: 3, hung: [copy.voiceOver("Voice on a title", media: camera, from: 0, seconds: 2, at: (0, 1))])
+        let talk = copy.clip("Talk", media: camera, from: 50, seconds: 8, hung: [copy.holding(kind, "Hung title", [title], seconds: 2, at: (0, 51)), copy.holding(kind, "Hung talk", [words], seconds: 2, at: (0, 54))])
+        guard var outer = try BinaryPlist.read(copy.timeline(held + [off, under, talk], seconds: 41)).dict, var archive = try outer["ffpasteboardobject"]?.data.map({ try KeyedArchive(data: $0) }) else { return expect(false, "the copy can be opened") }
+        if let index = off.uid, case .dict(var fields) = archive.objects[index] {
+            fields["playEnable"] = .bool(false)
+            archive.objects[index] = .dict(fields)
+        }
+        outer["ffpasteboardobject"] = .data(archive.data())
+        let timeline = try MixTimeline(clipboard: BinaryPlist.write(.dict(outer))), wanted = inside.filter(\.2).map(\.0) + ["Hung talk"]
+        expect(timeline.clips.filter(\.nested).map(\.name) == wanted && timeline.clips.filter { $0.holdsClips }.count == inside.count + 4 && timeline.clips.filter(\.hasAudio).map(\.name) == ["Voice on a title", "Talk"], "\(kind): with sound inside: \(timeline.clips.filter(\.nested).map(\.name)) of \(timeline.clips.map(\.name))")
+        let report = MixReport.text(project: "Test", timeline: timeline, decisions: plan(timeline, talking(timeline.clips.filter(\.hasAudio))), gains: [:], offline: [], notes: [], targets: MixTargets())
+        expect(report.contains("\(wanted.count) clips hold other clips") && !report.contains("Hung title") && !report.contains("Title under") && !report.contains("Logo"), "\(kind): only those are in the report: \(report)")
+        // Without the timeline that belongs to it nobody can say, and the clip is named. A synchronized clip needs none.
+        archive.setMembers(archive.top["media"]!.uid!, archive.members(archive.top["media"]!.uid).filter { archive.className($0) != "FFAnchoredSequence" })
+        outer["ffpasteboardobject"] = .data(archive.data())
+        let bare = try MixTimeline(clipboard: BinaryPlist.write(.dict(outer))).clips.filter(\.nested).map(\.name)
+        expect(bare == (kind == .synchronized ? inside.filter { $0.2 || ["Group in a clip"].contains($0.0) }.map(\.0) + ["Hung talk"] : inside.map(\.0) + ["Title under a voice", "Hung title", "Hung talk"]), "\(kind): without the timelines: \(bare)")
     }
 
     /// The other two signs of a clip that holds clips, for what an older library may have: a clip inside it without any mark, and

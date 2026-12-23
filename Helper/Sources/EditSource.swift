@@ -160,7 +160,7 @@ struct EditShoot {
             let length = Double(clip.frames) * timeline.frameSeconds
             seconds += length
             guard clip.enabled else { miss("clip that is switched off"); continue }
-            guard !clip.nested else { miss("compound, multicam or synchronized clip"); continue }
+            guard !clip.nested, !clip.holdsClips else { miss("compound, multicam or synchronized clip"); continue }
             guard let (media, begins) = clip.media.map({ ($0, clip.inFile(clip.sourceStart)) }) ?? clip.picture.map({ ($0.media, $0.start) }) else { miss("title or generator"); continue }
             guard !clip.retimed, clip.picture?.retimed != true else { miss("clip with a speed change"); continue }
             guard let asset = media.identifier.flatMap({ assets[$0] }) else { miss("clip that could not be read"); continue }

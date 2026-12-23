@@ -106,6 +106,13 @@ struct FinalCut {
         throw CaptionError("Open a project and click in its timeline.")
     }
 
+    /// What scrolls the timeline, from 0 at its beginning to 1 at its end. There is none while all of it is in view.
+    var bar: AXUIElement? {
+        var parent = area.element("AXParent")
+        while let current = parent, current.role != "AXScrollArea" { parent = current.element("AXParent") }
+        return parent?.element("AXHorizontalScrollBar")
+    }
+
     var selected: [AXUIElement] { area.attribute("AXSelectedChildren") as? [AXUIElement] ?? [] }
 
     func select(_ elements: [AXUIElement]) -> Bool {

@@ -288,6 +288,10 @@ import AVFoundation
             let main = copy.holding(kind, "Main", [one], seconds: 5), hung = copy.holding(kind, "Hung", [two], seconds: 3, at: (0, 52))
             let shoot = try? EditShoot(clipboard: copy.timeline([main, copy.clip("Talk", media: film, from: 50, seconds: 8, hung: [hung])], seconds: 13)), named = shoot.map(left) ?? []
             expect(named.contains("1 compound, multicam or synchronized clip") && named.contains("1 connected clip") && shoot?.recordings.contains { $0.name.hasPrefix("Inside") } == false, "\(kind): \(named)")
+            // One of a title is not a title, though nothing in it sounds.
+            let title = copy.object("FFAnchoredGeneratorComponent", ["displayName": .string("Name"), "persistentID": .string("id-Name"), "clippedRange": ClipFixture.range(0, 6)]), logo = copy.holding(kind, "Logo", [title], seconds: 5)
+            let quiet = (try? EditShoot(clipboard: copy.timeline([logo, copy.clip("Talk", media: film, from: 50, seconds: 8)], seconds: 13))).map(left) ?? []
+            expect(quiet == ["1 compound, multicam or synchronized clip"], "\(kind), of a title: \(quiet)")
         }
         // A clip is called what the editor called it. What an earlier edit had switched off has its words for a name.
         expect(taken([clip("A", 0, 5) { $0.name = "Best take" }, clip("B", 0, 5) { $0.name = "CUT · So this is" }]).recordings.map(\.name) == ["Best take", "B"], "names")
@@ -403,6 +407,21 @@ import AVFoundation
         let quiet = said([("a knock", 31, 31.2)]) + said([("Two", 5, 6)], in: 1, from: 2)
         check(["1: 120-210"], quiet, keep(2), in: twice, "nobody speaks")
         check(["0: 750-1000 off", "1: 120-210", "2: 0-500 off"], quiet, keep(2), in: twice, leaveCuts: true, "nobody speaks, left in")
+        // With them a longer stretch without words is there too, when the rhythm asks for that: before, between and after the lines, and in
+        // a part nobody speaks in.
+        var shots = slow
+        shots.shot = 4
+        check(["0: 0-245 off", "0: 245-310", "0: 310-353 off", "0: 420-510", "0: 510-1500 off"], three, keep(1, 3), by: shots, leaveCuts: true, "stretches without words")
+        check(["0: 0-248 off", "0: 248-353 off", "0: 423-453 off", "0: 453-1500 off"], three, keep(), by: shots, leaveCuts: true, "nothing stays, and the stretches without words")
+        check(["0: 245-310", "0: 420-510"], three, keep(1, 3), by: shots, "stretches without words that are taken out")
+        check(["0: 248-305", "0: 750-1000 off"], said([("One", 10, 12)]), keep(1), in: half, by: shots, leaveCuts: true, "a part without words")
+        for (least, middle) in [(3.96, ["0: 160-259 off"]), (3.97, [])] {
+            (shots.shot, shots.ending) = (least, 0)
+            check(["0: 95-160"] + middle + ["0: 259-325", "0: 325-1500 off"], said([("One", 4, 6), ("Two", 10.56, 12.6)]), keep(1, 2), by: shots, leaveCuts: true, "99 frames where it takes \(least) s")
+        }
+        (shots.shot, shots.ending) = (4, slow.ending)
+        check(["0: 750-1000 off", "1: 0-120 off", "1: 120-210", "1: 210-1500 off", "2: 0-500 off"], quiet, keep(2), in: twice, by: shots, leaveCuts: true, "nobody speaks in two of three")
+        expect(EditRhythm.of(.vlog).shot == 4 && EditRhythm.of(.tech).shot == .infinity, "at the desk nobody looks for a shot in the silence")
         var mute = half
         mute.recordings[0].isMute = true
         check(["0: 248-305", "0: 750-1000"], [], keep(), in: mute, "without sound")

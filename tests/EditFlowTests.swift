@@ -687,6 +687,12 @@ final class Host: NSObject, NSApplicationDelegate {
         let both = ["Original Media/a.mov", "Original Media/b.mov"]
         expect(home("Renamed", both) == "Other/May" && home("Renamed", both, ["library-8"]) == "First/Spring", "by its footage: \(home("Renamed", both) ?? "-"), \(home("Renamed", both, ["library-8"]) ?? "-")")
         expect(home("New", [], ["library-9"]) == "Other/AI Edits" && EditLibrary.home(of: "Walk", footage: [], in: []) == nil, "an event of its own when nothing is known")
+        // Final Cut compares the names of events letter by letter, and spells them as the drive does: "e" and its accent one after the
+        // other. Put together, "Café" would get a second event "Café 2" beside it.
+        let accent = first.appendingPathComponent("Caf\u{65}\u{301}"), spelled = Array("Caf\u{65}\u{301}".unicodeScalars)
+        for folder in [accent, accent.appendingPathComponent("Lake")] { try store(folder) }
+        let named = EditLibrary.home(of: "Lake", footage: [], ids: ["library-8"], in: [first, other])?.event ?? "-"
+        expect(Array(named.unicodeScalars) == spelled, "the event keeps the spelling of its folder: \(named.unicodeScalars.map { String($0.value, radix: 16) })")
         // A colon is not taken for a slash, as the Finder has it: Final Cut would refuse the file.
         expect(EditLibrary.home(of: "Lamps", footage: [], in: [library]) == EditHome(library: library, event: "Day 1:2") && EditHome(library: library, event: "Day 1:2").folder.path == event.path, "an event with a colon in its name")
 
@@ -1032,6 +1038,21 @@ final class Host: NSObject, NSApplicationDelegate {
         put("{\"loggedIn\": false}", "signed.json"); put("Not logged in", "signed.txt")
         helper.edit("vlog")
         await comes("nobody to ask: \(Notice.said)") { has("Edit Vlog goes by what was said, and needs Claude Code or Codex to judge that. " + failed) }
+        expect(AIEdit.nobody([:]) == "Edit Vlog goes by what was said, and needs Claude Code or Codex to judge that. Neither is on this Mac: install one and sign in.", "neither is there: \(AIEdit.nobody([:]))")
+
+        // Files that are not there before anything is heard, and a folder that macOS does not let the helper look into. The two look the
+        // same from here, so the message names both.
+        let footage = files(), folder = footage[1].deletingLastPathComponent(), aside = room.appendingPathComponent("Aside.wav")
+        begin()
+        try FileManager.default.moveItem(at: footage[1], to: aside)
+        helper.edit()
+        await comes("a file that is not there: \(Notice.said)") { last() == "Could not find the file of IMG_2. Connect its drive, or allow its folder in System Settings › Privacy & Security › Files & Folders." }
+        try FileManager.default.moveItem(at: aside, to: footage[1])
+        begin()
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: folder.path)
+        helper.edit()
+        await comes("a folder that may not be looked into: \(Notice.said)") { last() == "Could not find the files of IMG_1 and IMG_2. Connect their drive, or allow their folder in System Settings › Privacy & Security › Files & Folders." }
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder.path)
 
         // No edit begins while a balance or a caption runs.
         begin()
@@ -1158,6 +1179,14 @@ final class Host: NSObject, NSApplicationDelegate {
         let installer = try String(contentsOf: URL(fileURLWithPath: "Install.command"), encoding: .utf8)
         expect(menu.count > 5 && menu.allSatisfy { installer.contains("\nprint '  \($0) ") }, "the installer does not name \(menu.filter { !installer.contains("\nprint '  \($0) ") })")
 
+        // What an edit heard goes after a month, whatever the helper is started for.
+        let heard = EditListener.cache, ages = ["new.json": 20.0, "old.json": 40]
+        try FileManager.default.createDirectory(at: heard, withIntermediateDirectories: true)
+        for (name, days) in ages {
+            try Data("{}".utf8).write(to: heard.appendingPathComponent(name))
+            try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(-days * 86400)], ofItemAtPath: heard.appendingPathComponent(name).path)
+        }
+
         // A picture of a window, or how the helper is: the answer is in the file that was named for it, and nothing is on the screen.
         let given = CommandLine.arguments
         for (flag, answer) in [("--ask-edit-tech", "Saved a picture of the window."), ("--ask-edit-vlog", "Saved a picture of the window."), ("--customize-captions", "Saved a picture of the window."),
@@ -1172,6 +1201,8 @@ final class Host: NSObject, NSApplicationDelegate {
             await comes("\(flag): the helper stays", within: 5) { Host.quits == 1 }
         }
         CommandLine.arguments = given
+        await comes("what was heard forty days ago is still there", within: 5) { !FileManager.default.fileExists(atPath: heard.appendingPathComponent("old.json").path) }
+        expect(FileManager.default.fileExists(atPath: heard.appendingPathComponent("new.json").path), "and what was heard twenty days ago is not")
     }
 
     @MainActor static func main() async throws {

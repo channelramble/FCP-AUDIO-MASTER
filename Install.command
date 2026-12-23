@@ -190,7 +190,7 @@ print '  Balance Project Music    sets its music under them'
 print '  Reduce Project Echo      takes a room’s echo off the voices'
 print '  Undo Audio Balance       puts every clip back'
 print '  Edit Tech                cuts raw footage of a video made at the desk into a new project'
-print '  Edit Vlog                the same for a day out with friends'
+print '  Edit Vlog                the same for a day out with friends (needs Claude Code or Codex)'
 print ''
 
 # Last: the speech model for Whisper, which hears every caption a second time. A big download, so it comes after

@@ -55,6 +55,8 @@ enum EditLibrary {
     /// event has it, for example because it was only just made, the event that holds most of the footage is taken.
     static func home(of project: String, footage: [String], ids: Set<String> = [], in libraries: [URL]) -> EditHome? {
         let wanted = plain(project), own = libraries.filter { library in identifier(of: library).map(ids.contains) ?? false }
+        // The event's name goes into the project file exactly as the drive spells it: "é" there is an e and an accent, and with the one
+        // letter instead Final Cut makes a second event.
         let homes = (own.isEmpty ? libraries : own).flatMap { library in events(in: library).map { EditHome(library: library, event: $0.lastPathComponent) } }
         let found = homes.flatMap { home in folders(in: home.folder).filter { plain($0.lastPathComponent) == wanted && isStored($0) }.map { (home: home, saved: saved($0)) } }
         if let last = found.max(by: { $0.saved < $1.saved }) { return last.home }

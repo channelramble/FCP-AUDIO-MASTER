@@ -27,13 +27,13 @@ import Foundation
                     let index = next, clip = clips[index]
                     next += 1
                     group.addTask {
-                        let seconds = Double(clip.frames) * timeline.frameSeconds
+                        // In the file's own seconds: a clip fitted to the project's frame rate plays a little slower or faster.
+                        let from = clip.inFile(clip.sourceStart), pace = clip.fitted.pace, seconds = Double(clip.frames) * timeline.frameSeconds, to = from + seconds * pace
                         var words = [SpokenWord]()
                         // A word the cut goes through, at the head and at the tail: "word:seconds kept/seconds long".
                         var head = "", tail = ""
                         if let url = clip.media?.url(editor: editor),
-                           let heard = try? await Transcriber.words(in: url, from: clip.sourceStart, to: clip.sourceStart + seconds, language: language) {
-                            let from = clip.sourceStart, to = clip.sourceStart + seconds
+                           let heard = try? await Transcriber.words(in: url, from: from, to: to, language: language) {
                             words = CaptionBuilder.words(heard, from: from, to: to)
                             if let cut = heard.first(where: { $0.start < from - 0.03 && $0.end > from + 0.03 }) {
                                 head = String(format: "%@:%.2f/%.2f", cut.text.trimmingCharacters(in: .whitespaces), cut.end - from, cut.end - cut.start)
@@ -47,14 +47,14 @@ import Foundation
                         var levels = ["", "", ""]
                         if let url = clip.media?.url(editor: editor) {
                             let edge = 0.04
-                            let whole = await LevelMeter.levels(of: url, from: clip.sourceStart, duration: seconds)
-                            let first = await LevelMeter.levels(of: url, from: clip.sourceStart, duration: edge)
-                            let last = await LevelMeter.levels(of: url, from: clip.sourceStart + max(0, seconds - edge), duration: edge)
+                            let whole = await LevelMeter.levels(of: url, from: from, duration: to - from)
+                            let first = await LevelMeter.levels(of: url, from: from, duration: edge)
+                            let last = await LevelMeter.levels(of: url, from: max(from, to - edge), duration: edge)
                             levels = [whole?.loud, first?.loud, last?.loud].map { $0.map { String(format: "%.1f", $0) } ?? "" }
                         }
                         let confidence = words.isEmpty ? 0 : words.map(\.confidence).reduce(0, +) / Double(words.count)
-                        let text = words.map { String(format: "%.2f:%@", $0.start - clip.sourceStart, $0.text.trimmingCharacters(in: .whitespaces)) }.joined(separator: " ")
-                        return (index, String(format: "%d\t%d\t%d\t%@\t%@\t%.3f\t%.3f\t%.2f\t%@\t%@\t%@\t", index, clip.start, clip.frames, clip.row.rawValue, clip.name, clip.sourceStart, seconds, confidence, text, head, tail) + levels.joined(separator: "\t"))
+                        let text = words.map { String(format: "%.2f:%@", ($0.start - from) / pace, $0.text.trimmingCharacters(in: .whitespaces)) }.joined(separator: " ")
+                        return (index, String(format: "%d\t%d\t%d\t%@\t%@\t%.3f\t%.3f\t%.2f\t%@\t%@\t%@\t", index, clip.start, clip.frames, clip.row.rawValue, clip.name, from, seconds, confidence, text, head, tail) + levels.joined(separator: "\t"))
                     }
                 }
                 for _ in 0..<min(3, clips.count) { add() }

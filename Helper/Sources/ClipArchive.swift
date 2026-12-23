@@ -51,6 +51,23 @@ extension KeyedArchive {
         ["FFAnchoredClip", "FFAnchoredAngle"].contains(className(index)) || fields(index)["isCompoundClip"]?.bool == true
     }
 
+    /// Whether something in a clip that holds others has sound. What a compound or a multicam clip holds lies in a timeline of its own,
+    /// which comes with the media of the copy: `sequences`, by their identifiers. Without it the answer is nil. Titles and logos are
+    /// made into compound clips as well, and there is nothing to balance in those. What hangs on the clip itself is not inside it.
+    func holdsSound(_ index: Int, sequences: [String: Int]) -> Bool? {
+        var seen = Set<Int>(), isMissing = false
+        func sounds(_ item: Int) -> Bool {
+            guard seen.insert(item).inserted else { return false }
+            if className(item) == "FFAnchoredMediaComponent", fields(item)["hasAudio"]?.bool == true { return true }
+            var inside = (item == index ? ["containedItems"] : ["containedItems", "anchoredItems", "stackItems"]).flatMap { members(reference(item, $0)) }
+            if let media = reference(item, "media"), className(media) == "FFClipRef" {
+                if let own = string(media, "mediaIdentifier").flatMap({ sequences[$0] }).flatMap({ reference($0, "primaryObject") }) { inside.append(own) } else { isMissing = true }
+            }
+            return inside.contains(where: sounds)
+        }
+        return sounds(index) ? true : isMissing ? nil : false
+    }
+
     /// How many seconds of its recording go by in one second of an item's own clock: 1, unless Final Cut has fitted the footage to
     /// the project's frame rate. It does that by itself where the two are nearly the same, frame by frame: 60 becomes 59.94, 25
     /// becomes 24. Such a clip plays a little slower or faster than it was recorded, and its clock goes at that pace from timecode
@@ -313,7 +330,8 @@ struct SourceClip {
         if let relativePath, let url = MediaLocator.find(relativePath: relativePath, libraryID: libraryID, fileSize: fileSize, editor: editor) {
             return url
         }
-        throw CaptionError("The media for “\(name)” is offline. Reconnect its drive and try again.")
+        // A folder that macOS keeps the helper out of looks the same as a drive that is not there.
+        throw CaptionError("Could not find the media for “\(name)”. Connect its drive, or allow its folder in System Settings › Privacy & Security › Files & Folders.")
     }
 
     /// Finds the file bookmark stored with an asset's original media.

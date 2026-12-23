@@ -49,15 +49,19 @@ struct EditDecision: Equatable {
         once.removeAll { cut in !cut.ids.isEmpty && cut.ids.allSatisfy { place[$0] == nil || isRetake($0) } }
     }
 
-    /// Names the finished lines that go though nothing like them is said again, for a decision that came without them: the
-    /// rules on this Mac give no reasons.
-    mutating func nameOnce(_ phrases: [EditPhrase]) {
-        let spoken = phrases.filter { !$0.isSilent }, again = EditWords.again(spoken.map { EditWords.plain($0.text) })
-        for (index, phrase) in spoken.enumerated() where !keep.contains(phrase.id) && phrase.words.count >= 4 && (again[index]?.share ?? 0) < 0.5 {
+    /// The finished lines that go though nothing like them is said again, without those `once` has already. A language model
+    /// passes over one in four. Of the lines Claude and Codex had named in 34 answers the author had kept 28 in 100, of these 16,
+    /// and of everything else that went 5.
+    func unnamed(_ phrases: [EditPhrase]) -> [Int] {
+        let spoken = phrases.filter { !$0.isSilent }, again = EditWords.again(spoken.map { EditWords.plain($0.text) }), named = Set(once.flatMap(\.ids))
+        return spoken.enumerated().filter { index, phrase in
             // One that breaks off is a false start, whatever comes after it.
-            if !phrase.text.hasSuffix("-"), !phrase.text.hasSuffix("–"), !phrase.text.hasSuffix("..."), !phrase.text.hasSuffix("…") { once.append(Cut(ids: [phrase.id], why: "")) }
-        }
+            !keep.contains(phrase.id) && !named.contains(phrase.id) && phrase.words.count >= 4 && (again[index]?.share ?? 0) < 0.5 && !["-", "–", "...", "…"].contains(where: phrase.text.hasSuffix)
+        }.map(\.element.id)
     }
+
+    /// Names them, for a decision that came without: the rules on this Mac give no reasons.
+    mutating func nameOnce(_ phrases: [EditPhrase]) { once += unnamed(phrases).map { Cut(ids: [$0], why: "") } }
 
     /// Numbers written as "3-7, 9, 12–14". Anything else in the text is passed over.
     static func numbers(_ text: String, upTo last: Int) -> [Int] {
@@ -90,12 +94,15 @@ struct EditRhythm: Equatable {
     var shortest = 0.2
     /// How long the picture stays after the very last line.
     var ending = 3.5
+    /// Where what goes is left in the timeline, a stretch this long without a word is left there too: there may be something to see.
+    /// Of such stretches the author had kept one second in seven in the two vlogs, and at the desk one in thirty to a hundred.
+    var shot = Double.infinity
 
     /// Measured on the author's own cuts: these come closest to where they put the blade, on nine videos at a desk and
     /// two outside. At the desk 0.7 to 0.9 s fits every one of them; outside, pauses are part of the talk, and a voice that
     /// trails off is let go to its end.
     static func of(_ style: EditStyle) -> EditRhythm {
-        style == .tech ? EditRhythm(pause: 0.85) : EditRhythm(pause: 1.8, lead: 0.1, tail: 0.2, ending: 1)
+        style == .tech ? EditRhythm(pause: 0.85) : EditRhythm(pause: 1.8, lead: 0.1, tail: 0.2, ending: 1, shot: 4)
     }
 }
 
@@ -181,7 +188,8 @@ enum EditPlanner {
     /// The pieces, in the order of the recordings.
     ///
     /// Lines that follow each other stay joined over a short pause, and are parted where something that was said between
-    /// them goes. With `leaveCuts`, what goes stays in the timeline switched off, line by line, without the silence.
+    /// them goes. With `leaveCuts`, what goes stays in the timeline switched off, line by line, without the silence, and so do
+    /// longer stretches in which nobody speaks (`EditRhythm.shot`).
     static func pieces(_ shoot: EditShoot, phrases: [EditPhrase], decision: EditDecision, rhythm: EditRhythm, leaveCuts: Bool = false) -> [EditPiece] {
         let said = Dictionary(grouping: phrases, by: \.recording), last = phrases.last { decision.keep.contains($0.id) && !$0.isSilent }?.id
         var out = [EditPiece]()
@@ -207,9 +215,18 @@ enum EditPlanner {
                     found += runs(gone, in: low..<high, apart, fps: shoot.fps, longest: 12).map { piece($0, isOn: false) }
                 }
             }
+            found.sort { $0.first < $1.first }
             // A shot in which nobody speaks has no lines to leave. Without it nothing in the timeline would say that there was one.
-            if leaveCuts, found.isEmpty, own.allSatisfy(\.isSilent) { found = whole(isOn: false) }
-            out += found.sorted { $0.first < $1.first }
+            if leaveCuts, found.isEmpty, own.allSatisfy(\.isSilent) { found = whole(isOn: false) } else if leaveCuts, rhythm.shot < .infinity {
+                for part in parts {
+                    let there = found.filter { part.contains($0.first) }
+                    for (low, high) in zip([part.lowerBound] + there.map(\.end), there.map(\.first) + [part.upperBound]) where Double(high - low) >= rhythm.shot * shoot.fps {
+                        found.append(EditPiece(recording: index, first: low, end: high, isOn: false, phrases: []))
+                    }
+                }
+                found.sort { $0.first < $1.first }
+            }
+            out += found
         }
         return out
     }

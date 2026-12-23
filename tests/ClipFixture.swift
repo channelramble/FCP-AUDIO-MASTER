@@ -6,10 +6,10 @@ struct ClipFixture {
     private var objects: [Plist] = [.string("$null")]
     private var kinds = [String: Plist]()
     private var assets = [Plist]()
-    let frame: RationalTime
+    let frame: RationalTime, bounds: String
 
-    /// A timeline with the given frame duration, 1/25 s unless told otherwise.
-    init(frame: RationalTime = RationalTime(1, 25)) { self.frame = frame }
+    /// A timeline with the given frame duration, 1/25 s unless told otherwise, and the given frame.
+    init(frame: RationalTime = RationalTime(1, 25), bounds: String = "{{0, 0}, {1920, 1080}}") { (self.frame, self.bounds) = (frame, bounds) }
 
     mutating func add(_ value: Plist) -> Plist {
         objects.append(value)
@@ -35,10 +35,13 @@ struct ClipFixture {
         .string("{(\(Int64((start * 6000).rounded()))/6000),(\(Int64((duration * 6000).rounded()))/6000)}")
     }
 
-    /// Puts a media file in the event and returns what a component needs to refer to it. `origin` is its first timecode.
-    mutating func media(_ path: String, origin: Double = 0, seconds: Double = 600, size: Int64 = 1000, hasAudio: Bool = true) -> Plist {
+    /// Puts a media file in the event and returns what a component needs to refer to it. `origin` is its first timecode. With `known`
+    /// it comes with Final Cut's bookmark for the file, which has to be there then.
+    mutating func media(_ path: String, origin: Double = 0, seconds: Double = 600, size: Int64 = 1000, hasAudio: Bool = true, known: Bool = false) -> Plist {
         let identifier = "media-\(assets.count + 1)"
-        let file = object("FFAssetRep", ["projectRelativePath": .string(path), "fileSize": .int(size)])
+        var fields: [String: Plist] = ["projectRelativePath": .string(path), "fileSize": .int(size)]
+        if known, let bookmark = try? URL(fileURLWithPath: path).bookmarkData() { fields["metadata"] = table([("bookmark", add(.data(bookmark)))]) }
+        let file = object("FFAssetRep", fields)
         assets.append(object("FFAsset", ["mediaIdentifier": .string(identifier), "mediaRange": Self.range(origin, seconds), "hasAudio": .bool(hasAudio), "originalMediaRep": file]))
         return object("FFMediaRef", ["mediaIdentifier": .string(identifier), "library": .string("library-1")])
     }
@@ -88,8 +91,9 @@ struct ClipFixture {
 
     /// A clip that holds others. What is inside a compound or a multicam clip lies in a timeline of its own, beside the media files;
     /// a synchronized clip holds its clips itself.
-    mutating func holding(_ kind: Holding, _ name: String, _ inside: [Plist], seconds: Double, at anchor: (own: Double, parent: Double)? = nil) -> Plist {
+    mutating func holding(_ kind: Holding, _ name: String, _ inside: [Plist], seconds: Double, at anchor: (own: Double, parent: Double)? = nil, hung: [Plist] = []) -> Plist {
         var fields: [String: Plist] = ["displayName": .string(name), "persistentID": .string("id-" + name), "clippedRange": Self.range(0, seconds), "audioComponentsLayoutMap": table([])]
+        if !hung.isEmpty { fields["anchoredItems"] = list(hung) }
         if let anchor { (fields["anchorPair"], fields["anchoredLane"]) = (.string("{(\(Int64(anchor.own * 6000))/6000),(\(Int64(anchor.parent * 6000))/6000)}"), .int(1)) }
         if kind == .synchronized {
             fields.merge(["isCompoundClip": .bool(true), "isSyncronized": .bool(true), "unclippedStart": .string("0/1"), "containedItems": list(inside)]) { $1 }
@@ -117,7 +121,7 @@ struct ClipFixture {
     private mutating func format() -> Plist {
         let value = add(.int(frame.value)), scale = add(.int(frame.timescale))
         let rate = table([("value", value), ("timescale", scale)])
-        let bounds = add(.string("{{0, 0}, {1920, 1080}}"))
+        let bounds = add(.string(self.bounds))
         return table([("FRD", rate), ("PB", bounds)])
     }
 

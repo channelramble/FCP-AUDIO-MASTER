@@ -127,6 +127,8 @@ final class CaptionService: NSObject, NSApplicationDelegate {
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(editorQuit(_:)), name: NSWorkspace.didTerminateApplicationNotification, object: nil)
         sawEditor = FinalCut.running != nil
         watchEditor()
+        // What an edit heard is kept for a month, also when no other edit follows.
+        DispatchQueue.global(qos: .utility).async { EditListener.tidy() }
         var arguments = Array(CommandLine.arguments.dropFirst())
         if let index = arguments.firstIndex(of: "--status"), index + 1 < arguments.count {
             statusFile = URL(fileURLWithPath: arguments[index + 1])

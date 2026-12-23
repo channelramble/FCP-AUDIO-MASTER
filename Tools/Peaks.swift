@@ -57,7 +57,7 @@ import Foundation
             AVLinearPCMIsBigEndianKey: false, AVLinearPCMIsNonInterleaved: false,
         ])
         reader.add(output)
-        reader.timeRange = CMTimeRange(start: CMTime(seconds: max(0, clip.sourceStart), preferredTimescale: 48_000), duration: CMTime(seconds: seconds, preferredTimescale: 48_000))
+        reader.timeRange = CMTimeRange(start: CMTime(seconds: max(0, clip.inFile(clip.sourceStart)), preferredTimescale: 48_000), duration: CMTime(seconds: seconds * clip.fitted.pace, preferredTimescale: 48_000))
         guard reader.startReading() else { return nil }
         // Final Cut plays a one-channel file on both sides at half strength.
         let played = (channels == 1 ? 0.5 : 1.0) * pow(10, (clip.gain ?? 0) / 20) / 32768

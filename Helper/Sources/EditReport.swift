@@ -43,6 +43,12 @@ struct EditReport {
         place(shoot.place(of: phrase.stretch.start, in: phrase.recording), of: phrase.recording) { $0.phrases.contains(phrase.id) }
     }
 
+    /// Whether a tone lies on a word of a phrase, where the phrase is in the video.
+    private func hasTone(_ phrase: EditPhrase) -> Bool {
+        let first = shoot.place(of: phrase.stretch.start, in: phrase.recording), end = shoot.place(of: phrase.stretch.end, in: phrase.recording)
+        return pieces.contains { $0.isBleeped && $0.isOn && !$0.isOpening && $0.recording == phrase.recording && Double($0.first) < end && Double($0.end) > first }
+    }
+
     /// Where a frame of a recording is in the new project, going by the pieces it can be in. One that went was in the cut that
     /// is there now: at the end of the last piece before it, or at the beginning of the video, after a teaser.
     private func place(_ frame: Double, of recording: Int, where isIn: (EditPiece) -> Bool) -> String {
@@ -154,10 +160,16 @@ struct EditReport {
 
         lines += ["", (style == .vlog ? "EXCHANGES THAT WENT, WITH THE REASON" : "LINES THAT WENT THOUGH THEY WERE SAID ONLY ONCE") + ". These are the ones to look over."]
         let once = reasons(decision.once, between: "\n        ")
-        if once.isEmpty { lines.append("  None.") } else if !leaveCuts {
+        // Only at the desk, where a line that is not said again was meant to be in the video. Out with friends that is nearly every line.
+        let unnamed = Set(style == .tech ? decision.unnamed(phrases) : [])
+        if once.isEmpty { lines.append(unnamed.isEmpty ? "  None." : "  \(mind) named none.") } else if !leaveCuts {
             lines.append("Each has a marker in the timeline. To have one back, pull out the end of the clip before the marker, or the beginning of the clip after it. Begin with the last one: then the other places stay right. A clip that went as a whole has to be copied from “\(project)”.")
         }
         lines += once
+        if !unnamed.isEmpty {
+            lines += ["", "THESE SEEM TO HAVE BEEN SAID ONLY ONCE\(once.isEmpty ? "" : " TOO"), and went without a reason given\(leaveCuts ? "" : ". They have no marker"):"]
+            lines += reasons(Self.joined(spoken) { unnamed.contains($0.id) }.map { .init(ids: $0.map(\.id), why: "") }, between: "")
+        }
 
         let wordless = Self.wordless(shoot, phrases, pieces), isLeft = pieces.contains { wordless.named.contains($0.recording) }
         lines += list("SHOTS IN WHICH NOBODY SPEAKS. There is nothing to judge them by, so they " + (isLeft ? "went too:" : "went. A marker stands where they were. Copy from “\(project)” what the video needs:"), wordless)
@@ -176,10 +188,14 @@ struct EditReport {
         }
         // Only a language model notices these. That nobody looked must not read as if there was nothing.
         let looked = [EditJudge.Mind.claude, .codex].contains { $0.title == mind }
-        // The teaser is a copy. Bleeped only in its place, what is private would still be heard there.
+        // The teaser is a copy. Bleeped only in its place, what is private would still be heard there. And a line can be named for a
+        // word that has its tone already.
         let copied = Set(opening.map(\.id))
         let careful = reasons(decision.careful.map { cut in
-            copied.isDisjoint(with: cut.ids) ? cut : .init(ids: cut.ids, why: [cut.why, "also in the teaser"].filter { !$0.isEmpty }.joined(separator: ", "))
+            let more = (copied.isDisjoint(with: cut.ids) ? [] : ["also in the teaser"]) + (those(cut.ids).contains(where: hasTone) ? ["one word of it is bleeped already"] : [])
+            guard !more.isEmpty else { return cut }
+            let why = cut.why.hasSuffix(".") ? String(cut.why.dropLast()) : cut.why
+            return .init(ids: cut.ids, why: ([why].filter { !$0.isEmpty } + more).joined(separator: ", "))
         }, between: " – ")
         if !careful.isEmpty {
             lines += ["", "PRIVATE THINGS SAID ALOUD in what stayed. Bleep or cut them if they are not for everybody."] + careful
@@ -195,7 +211,7 @@ struct EditReport {
             }
         }
 
-        let named = Set(decision.once.flatMap(\.ids))
+        let named = unnamed.union(decision.once.flatMap(\.ids))
         let rest = Self.joined(spoken) { !decision.keep.contains($0.id) && !named.contains($0.id) }
         if !rest.isEmpty { lines += ["", "EVERYTHING ELSE THAT WENT\(style == .vlog ? "" : ": earlier tries, broken-off lines and scraps"). \(MixReport.count(rest.reduce(0) { $0 + $1.count }, "line")), clip by clip."] }
         let used = Set(kept.map(\.recording))

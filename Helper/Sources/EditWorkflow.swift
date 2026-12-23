@@ -122,14 +122,17 @@ struct AIEdit {
         try Task.checkCancellation()
         // What is decided on this Mac alone was learned from videos made at the desk. For a day out it would be a guess.
         if style == .vlog { minds.removeAll { $0 == .own } }
-        guard !minds.isEmpty else {
-            let why = [EditJudge.Mind.claude, .codex].compactMap { EditJudge.standings[$0]?.trouble?.localizedDescription }.first
-            throw CaptionError("Edit Vlog goes by what was said, and needs Claude Code or Codex to judge that. \(why ?? "Neither is on this Mac.")")
-        }
+        guard !minds.isEmpty else { throw CaptionError(Self.nobody(EditJudge.standings)) }
         let subject = EditDialog.Subject(name: job.name, clips: job.shoot.recordings.count, seconds: job.shoot.seconds, isWhole: isWhole, left: job.shoot.left, takes: takes)
         guard let options = ask(style, subject, minds) else { throw Cancelled() }
         job.options = options
         return (job, copied)
+    }
+
+    /// Why Edit Vlog does not begin when there is nobody to ask, and what to do about it.
+    static func nobody(_ standings: [EditJudge.Mind: EditJudge.Standing]) -> String {
+        let why = [EditJudge.Mind.claude, .codex].compactMap { standings[$0]?.trouble?.localizedDescription }.first
+        return "Edit Vlog goes by what was said, and needs Claude Code or Codex to judge that. \(why ?? "Neither is on this Mac: install one and sign in.")"
     }
 
     /// Copies what is selected in the timeline, or all of it when nothing is.
@@ -178,7 +181,9 @@ struct AIEdit {
             found[recording.asset.identifier] = file
             files.append(file)
         }
-        guard away.isEmpty else { throw CaptionError("Could not find \(Self.listed(away)). Connect the drive with the footage and try again.") }
+        // A folder that macOS keeps the helper out of looks the same as a drive that is not there.
+        let its = Set(away).count == 1 ? "its" : "their"
+        guard away.isEmpty else { throw CaptionError("Could not find \(Self.listed(away)). Connect \(its) drive, or allow \(its) folder in System Settings › Privacy & Security › Files & Folders.") }
         let libraries = Set(shoot.recordings.compactMap(\.media.libraryID))
         guard let home = EditLibrary.home(of: project, footage: shoot.recordings.compactMap(\.media.relativePath), ids: libraries, in: MediaLocator.openLibraries(of: editor)) else {
             throw CaptionError("Could not find the library this project is in, so there is no place for a new one. Nothing was changed.")

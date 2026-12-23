@@ -6,6 +6,7 @@
 #
 #   caption     the captions' text, their timing and Final Cut's clipboard data
 #   listening   Whisper beside Apple's recognizer, long clips, time limits, the clipboard (stand-ins, no speech model needed)
+#   captioning  whole captions against a stand-in for Final Cut Pro: where they land, and an editor who goes on working
 #   service     starting a caption, waiting for it and giving up on it
 #   balance     levels, plans, reports, volume lines
 #   plan        what a balance decides for each kind of clip
@@ -37,6 +38,26 @@ whole=(${${(@)$(print -l $S/*.swift)}:#*/Main.swift})
 # That part, for the checks that give commands. They start by themselves.
 sed 's/^@main struct/struct/' $S/Main.swift > "$O/App.swift"
 
+# A caption works through the clipboard, and its checks have one of their own. They bring a stand-in for Final Cut and for what listens, and
+# take from those files only what is not one.
+caption_run() {
+  sed 's/NSPasteboard\.general/Board.general/g' $S/Workflow.swift > "$O/CaptionWorkflow.swift"
+  sed 's/NSPasteboard = \.general/NSPasteboard = Board.general/; s/ClipboardLoan(\.general)/ClipboardLoan(Board.general)/' $S/Clipboard.swift > "$O/CaptionClipboard.swift"
+  {
+    print "import Foundation"
+    sed -n '/^struct TimelineItem/,/^}/p' $S/FinalCut.swift
+    sed -n '/^struct CaptionLimit/,/^}/p' $S/SecondOpinion.swift
+    print "enum MixDriver {"
+    sed -n '/ static func frame(of timecode: String, rate: Int)/,/^    }/p' $S/MixDriver.swift
+    print "}"
+  } > "$O/CaptionParts.swift"
+  # Never the Mac's own clipboard.
+  grep -qE '[^d]\.general' "$O"/Caption{Workflow,Clipboard}.swift && { print "captioning: DOES NOT COMPILE"; print "  a file still names the Mac's clipboard"; : > "$O/captioning.failed"; return }
+  # The title comes from the helper's own folder, which here is the program's.
+  cp Helper/Resources/ConnectedTitle.plist "$O/"
+  check captioning "" $caption "$O"/Caption{Workflow,Clipboard,Parts}.swift tests/{ClipFixture,CaptionRunTests}.swift
+}
+
 # check <name> <argument for the program or ""> <compiler arguments>
 check() {
   local name=$1 argument=$2; shift 2
@@ -54,7 +75,7 @@ check() {
   fi
 }
 
-known=(caption listening service balance plan reading run updater window phrases cut judge lines edit notice app)
+known=(caption captioning listening service balance plan reading run updater window phrases cut judge lines edit notice app)
 wanted=("$@"); (( $# )) || wanted=(${known:#notice})
 for name in $wanted; do
   (( ${known[(Ie)$name]} )) || { print -u2 "There is no check called $name. There are: $known"; exit 2; }
@@ -62,6 +83,7 @@ done
 for name in $wanted; do
   case $name in
     caption)   check caption Helper/Resources/ConnectedTitle.plist $caption tests/{ClipFixture,CaptionTests}.swift & ;;
+    captioning) caption_run & ;;
     listening) check listening "" $caption $S/{SoundReader,Speech,SecondOpinion,Clipboard}.swift tests/ListeningTests.swift & ;;
     service)   check service "" -swift-version 5 ${whole:#*/(Notice|Workflow).swift} "$O/App.swift" tests/CaptionServiceTests.swift & ;;
     balance)   check balance "" $mix tests/{ClipFixture,MixTests}.swift & ;;

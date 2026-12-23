@@ -725,14 +725,33 @@ import AppKit
         // What is private and in the teaser is heard twice.
         text = report { $0.decision.careful = [.init(ids: [7], why: "a street")] }.text
         expect(text.contains("  0:08  “Wait, it is on fire!” – a street, also in the teaser (IMG_1 0:25)\n"), "private and in the teaser: \(text)")
+        // One that is named for a word with a tone on it says so. A tone in the teaser alone does not help it in its place, nor one in
+        // another clip.
+        text = report { $0.decision.careful = [.init(ids: [7], why: "a street"), .init(ids: [9], why: "Bleep the name."), .init(ids: [10], why: "A street.")]; $0.pieces[0].isBleeped = true; $0.pieces[2].isBleeped = true; $0.pieces[4].isBleeped = true }.text
+        expect(text.contains("  0:08  “Wait, it is on fire!” – a street, also in the teaser (IMG_1 0:25)\n") && text.contains("  0:10  “Call me on five five five.” – Bleep the name, one word of it is bleeped already (IMG_2 0:04)\n")
+            && text.contains("  0:13  “That is it.” – A street. (IMG_2 0:09)\n"), "private, with a tone on it: \(text)")
         // Out with friends nothing is a try. And the rules on this Mac do not notice what is private.
         text = report(.vlog).text
         expect(text.contains("EXCHANGES THAT WENT, WITH THE REASON. These") && !text.contains("SAID ONLY ONCE") && !text.contains("earlier tries"), "for a vlog: \(text)")
         text = report(mind: "the rules on this Mac") { $0.decision.careful = []; $0.decision.once = [.init(ids: [6], why: "")] }.text
         expect(text.contains("PRIVATE THINGS SAID ALOUD were not looked for") && text.contains("  0:08  “I would not buy it again.” (IMG_1 0:20)\n"), "decided on this Mac: \(text)")
         text = report { $0.decision.careful = []; $0.decision.once = []; $0.decision.unsure = [] }.text
-        expect(text.contains("Claude noticed none in what stayed.") && text.contains("look over.\n  None.\n") && !text.contains("CLOSE CALLS"), "with nothing to say: \(text)")
-        expect(text.contains("    0:02  “So this is- Okay.” (0:02)\n    0:08  “I would not buy it again.” (0:20)\n"), "two cuts with a line between them are two entries: \(text)")
+        expect(text.contains("Claude noticed none in what stayed.") && !text.contains("CLOSE CALLS"), "with nothing private and nothing close: \(text)")
+        // A finished line that is said nowhere else and went without a reason is not among the tries.
+        expect(text.contains("look over.\n  Claude named none.\n\nTHESE SEEM TO HAVE BEEN SAID ONLY ONCE, and went without a reason given. They have no marker:\n  0:08  “I would not buy it again.” (IMG_1 0:20)\n\n")
+            && text.contains("scraps. 4 lines, clip by clip.\n  IMG_1\n    0:02  “So this is- Okay.” (0:02)\n  IMG_2\n"), "a line that nobody gave a reason for: \(text)")
+        text = report(leaveCuts: true) { report in
+            report.decision.keep = [3, 9, 10]
+            for index in report.pieces.indices where [[5], [7]].contains(report.pieces[index].phrases) && !report.pieces[index].isOpening { report.pieces[index].isOn = false }
+        }.text
+        expect(text.contains("  0:09  “I would not buy it again.”\n        an opinion (IMG_1 0:20)\n\nTHESE SEEM TO HAVE BEEN SAID ONLY ONCE TOO, and went without a reason given:\n  0:06  “It has three levels.” (IMG_1 0:10)\n  0:12  “Wait, it is on fire!” (IMG_1 0:25)\n\nSHOTS"),
+               "two of them, with a named one between them: \(text)")
+        text = report { $0.decision.keep = [9, 10]; $0.decision.once = []; $0.pieces.removeFirst(4) }.text
+        expect(text.contains("They have no marker:\n  0:00  “So this is the new lamp. It has three levels. I would not buy it again. Wait, it is on fire!” (IMG_1 0:05)\n\nSHOTS"), "four in a row are one entry: \(text)")
+        text = report { $0.decision.keep.insert(6); $0.decision.once = [] }.text
+        expect(text.contains("look over.\n  None.\n\nSHOTS"), "with nothing to look over: \(text)")
+        text = report(.vlog) { $0.decision.once = [] }.text
+        expect(text.contains("look over.\n  None.\n\nSHOTS") && text.contains("    0:02  “So this is- Okay.” (0:02)\n    0:08  “I would not buy it again.” (0:20)\n"), "nothing out with friends is meant to be in, and two cuts with a line between them are two entries: \(text)")
         // A sound without words has no quotation, and a line that got a tone is found where it is.
         text = report { $0.decision.careful = [.init(ids: [4], why: "a name")]; $0.pieces[1].isBleeped = true; $0.pieces[2].isBleeped = true; $0.pieces[4].isBleeped = true; $0.pieces[5].isOn = false; $0.pieces[5].isBleeped = true }.text
         expect(!text.contains("“”") && text.contains("  0:05  a name (IMG_1 0:09)") && text.contains("BLEEPED. A tone can lie a little beside its word, so listen to each: 0:02, 0:05, 0:10. There is one more in what is switched off."), "without words, and with tones: \(text)")

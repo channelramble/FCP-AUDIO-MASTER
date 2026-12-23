@@ -21,7 +21,7 @@ import Foundation
             var jobs = [(id: String, url: URL, start: Double, duration: Double)]()
             var offline = Set<String>()
             for clip in timeline.clips where clip.hasAudio {
-                guard let media = clip.media, let stretch = clip.stretch(timeline.frameSeconds) else { continue }
+                guard let media = clip.media, let stretch = clip.recorded(timeline.frameSeconds) else { continue }
                 let key = clip.mediaKey ?? clip.id
                 if urls[key] == nil { urls[key] = .some(media.url(editor: editor)) }
                 guard let url = urls[key] ?? nil else { offline.insert(clip.name); continue }
@@ -57,7 +57,7 @@ import Foundation
                     if MixPlanner.markedAsVoice(clip) { timeline.clips[index].narration = true; continue }
                     guard let measured = levels[clip.id], MixPlanner.mightBeNarration(clip, levels: measured, seconds: seconds),
                           let url = urls[clip.mediaKey ?? clip.id] ?? nil else { continue }
-                    let from = clip.sourceStart, length = min(seconds, 30)
+                    let from = clip.inFile(clip.sourceStart), length = min(seconds, 30)
                     guard let heard = try? await Transcriber.words(in: url, from: from, to: from + length, language: language) else { continue }
                     let inside = CaptionBuilder.words(heard, from: from, to: from + length)
                     let confidence = inside.isEmpty ? 0 : inside.map(\.confidence).reduce(0, +) / Double(inside.count)
