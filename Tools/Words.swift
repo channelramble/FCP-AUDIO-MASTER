@@ -3,7 +3,7 @@ import Foundation
 /// Writes down what is said in every clip of a saved timeline, without contacting Final Cut Pro.
 /// For looking over an edit: a take left in twice, a sentence that starts twice, a cut in the middle of a word.
 ///
-/// Build: swiftc -parse-as-library -O Helper/Sources/{BinaryPlist,KeyedArchive,ClipArchive,MediaLocator,TitleArchive,Captions,Speech,MixTimeline,MixLevels,MixPlan,MixReport,MixCurve,MixRides,MixLoudness,LevelsDialog}.swift Tools/Words.swift -o /tmp/words
+/// Build: swiftc -parse-as-library -O Helper/Sources/{BinaryPlist,KeyedArchive,ClipArchive,MediaLocator,TitleArchive,Captions,Speech,MixTimeline,SoundReader,MixLevels,MixPlan,MixReport,MixCurve,MixRides,MixLoudness,LevelsDialog}.swift Tools/Words.swift -o /tmp/words
 /// Usage: words <timeline.archive> <out.tsv> [language, default en-US] [Final Cut's process id]
 /// One line per clip that has sound and is not music: number, first frame, frames, row, name, seconds into its media,
 /// seconds long, mean confidence, the words with the time of each in the clip ("0.42:hello 0.71:there"), and the

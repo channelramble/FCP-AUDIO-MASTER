@@ -20,6 +20,9 @@ struct EditDecision: Equatable {
     var hold = [Int: Double]()
     /// The phrases that open the video as a teaser. They stay in their place as well.
     var opening = [Int]()
+    /// Other lines that would do for it. Which one is best is a matter of taste, and with a few to choose from nobody has to go
+    /// through the whole footage again.
+    var openings = [Int]()
     /// Where it was close.
     var unsure = Set<Int>()
     /// What stays and says something in public that may be meant for nobody: an address, a phone number, a full name.
@@ -72,19 +75,27 @@ struct EditDecision: Equatable {
 struct EditRhythm: Equatable {
     /// A pause up to this long between two lines that stay is left as it is. A longer one goes.
     var pause: Double
+    /// The same for a pause in which something is to be seen, as whoever decides has noted. In 258 such notes, 464 seconds in all,
+    /// the author had let the picture run on for 46. Those were pauses like this one.
+    var held = 2.0
+    /// The same for a pause with a noise in it, a click or a breath or a hand on the table, when no silence in it is longer than
+    /// `pause`. A talk that never quite stops is not cut in two by it.
+    var filled = 2.0
     /// How much is left before the first sound of a piece and after its last.
     var lead = 0.06
     var tail = 0.08
+    /// A short line gets more of the silence around it, until it is this long. Otherwise a single word would flash by.
+    var glimpse = 0.9
     /// Nothing shorter than this becomes a piece.
     var shortest = 0.2
     /// How long the picture stays after the very last line.
-    var ending = 2.5
+    var ending = 3.5
 
     /// Measured on the author's own cuts: these come closest to where they put the blade, on nine videos at a desk and
     /// two outside. At the desk 0.7 to 0.9 s fits every one of them; outside, pauses are part of the talk, and a voice that
     /// trails off is let go to its end.
     static func of(_ style: EditStyle) -> EditRhythm {
-        style == .tech ? EditRhythm(pause: 0.85) : EditRhythm(pause: 1.8, lead: 0.1, tail: 0.2, ending: 1.5)
+        style == .tech ? EditRhythm(pause: 0.85) : EditRhythm(pause: 1.8, lead: 0.1, tail: 0.2, ending: 1)
     }
 }
 
@@ -145,9 +156,14 @@ enum EditPlanner {
         var id: Int
         var start: Double
         var end: Double
-        /// How long the picture runs on after it.
-        var hold = 0.0
         var stays: Bool
+        /// How far it is to the next sound on both sides.
+        var before = 0.0
+        var after = 0.0
+        /// The longest silence between it and the line before it. There can be noises in that pause.
+        var silence = 0.0
+        /// Something is to be seen after it.
+        var isHeld = false
     }
 
     /// Lines in a row that become one piece.
@@ -176,17 +192,16 @@ enum EditPlanner {
             if recording.isMute { out += whole(isOn: true); continue }
             var found = [EditPiece]()
             for part in parts {
-                // A noise in a pause goes or stays with the pause. Words that go part the lines around them.
-                let lines = own.compactMap { phrase in decision.keep.contains(phrase.id) || !phrase.isSilent ? line(phrase, in: part, of: shoot, decision) : nil }
-                let kept = runs(lines, in: part, rhythm, fps: shoot.fps, last: last)
+                let lines = lines(own, in: part, of: shoot, decision), kept = runs(lines, in: part, rhythm, fps: shoot.fps, last: last)
                 func piece(_ run: Run, isOn: Bool) -> EditPiece { EditPiece(recording: index, first: run.first, end: run.end, isOn: isOn, phrases: run.lines.map(\.id), begins: run.lines.map { Int($0.start) }) }
                 found += kept.map { piece($0, isOn: true) }
                 guard leaveCuts else { continue }
                 // What goes, in the room the kept pieces leave. So nothing said is missing, and nothing is there twice.
                 for (low, high) in zip([part.lowerBound] + kept.map(\.end), kept.map(\.first) + [part.upperBound]) where high > low {
                     let gone = lines.filter { !$0.stays }.compactMap { line -> Line? in
-                        let start = max(line.start, Double(low)), end = min(line.end, Double(high))
-                        return end - start < 0.5 ? nil : Line(id: line.id, start: start, end: end, stays: true)
+                        var line = line
+                        (line.start, line.end, line.stays) = (max(line.start, Double(low)), min(line.end, Double(high)), true)
+                        return line.end - line.start < 0.5 ? nil : line
                     }
                     let apart = EditRhythm(pause: 0.8, lead: 0.08, tail: 0.12, shortest: rhythm.shortest, ending: 0)
                     found += runs(gone, in: low..<high, apart, fps: shoot.fps, longest: 12).map { piece($0, isOn: false) }
@@ -199,12 +214,23 @@ enum EditPlanner {
         return out
     }
 
-    /// A phrase in a part of its recording. Nil when it lies in another part.
-    private static func line(_ phrase: EditPhrase, in part: Range<Int>, of shoot: EditShoot, _ decision: EditDecision) -> Line? {
-        let low = Double(part.lowerBound), high = Double(part.upperBound)
-        let start = shoot.place(of: phrase.stretch.start, in: phrase.recording), end = shoot.place(of: phrase.stretch.end, in: phrase.recording)
-        guard min(end, high) - max(start, low) > min(1, (end - start) * 0.4) else { return nil }
-        return Line(id: phrase.id, start: max(start, low), end: min(end, high), hold: max(0, min(decision.hold[phrase.id] ?? 0, phrase.after)) * shoot.fps, stays: decision.keep.contains(phrase.id))
+    /// The phrases of a recording that lie in a part of it: what is said, and the noises that stay. Words that go part the lines
+    /// around them. Any other noise goes or stays with the pause it is in.
+    private static func lines(_ own: [EditPhrase], in part: Range<Int>, of shoot: EditShoot, _ decision: EditDecision) -> [Line] {
+        let low = Double(part.lowerBound), high = Double(part.upperBound), fps = shoot.fps
+        var out = [Line](), silence = 0.0, reached: Double?
+        for phrase in own {
+            let start = shoot.place(of: phrase.stretch.start, in: phrase.recording), end = shoot.place(of: phrase.stretch.end, in: phrase.recording)
+            guard min(end, high) - max(start, low) > min(1, (end - start) * 0.4) else { continue }
+            var line = Line(id: phrase.id, start: max(start, low), end: min(end, high), stays: decision.keep.contains(phrase.id), before: phrase.before * fps, after: phrase.after * fps, isHeld: decision.hold[phrase.id] != nil)
+            silence = max(silence, line.start - (reached ?? line.start))
+            reached = line.end
+            guard line.stays || !phrase.isSilent else { continue }
+            line.silence = silence
+            silence = 0
+            out.append(line)
+        }
+        return out
     }
 
     /// The lines that stay, as pieces with a little air on both sides: whole frames, inside `room`, none over another.
@@ -212,6 +238,11 @@ enum EditPlanner {
     /// The air ends where a line begins that goes. After the last line of a video there often is a "was that good?", and it would
     /// be the last thing everybody hears: of six real cuts three ended in such a line before this was looked at.
     private static func runs(_ lines: [Line], in room: Range<Int>, _ rhythm: EditRhythm, fps: Double, longest: Double = .infinity, last: Int? = nil) -> [Run] {
+        /// Whether the pause between two lines that stay is left as it is.
+        func follows(_ line: Line, _ before: Line) -> Bool {
+            let pause = (line.start - before.end) / fps
+            return pause <= rhythm.pause || (pause <= rhythm.held && before.isHeld) || (pause <= rhythm.filled && line.silence <= rhythm.pause * fps)
+        }
         var found = [Run](), gone: Double?
         for line in lines {
             guard line.stays else {
@@ -219,7 +250,7 @@ enum EditPlanner {
                 gone = max(gone ?? 0, line.end)
                 continue
             }
-            if gone == nil, let run = found.last, let before = run.lines.last, line.start - before.end - before.hold <= rhythm.pause * fps {
+            if gone == nil, let run = found.last, let before = run.lines.last, follows(line, before) {
                 if line.end - run.lines[0].start <= longest * fps { found[found.count - 1].lines.append(line); continue }
                 found[found.count - 1].high = line.start
                 gone = before.end
@@ -232,11 +263,11 @@ enum EditPlanner {
 
         var out = [Run]()
         for var run in found {
-            let opens = run.lines[0].start, closes = run.lines.map(\.end).max()!, holds = run.lines.map { $0.end + $0.hold }.max()!
+            let opens = run.lines[0].start, closes = run.lines.map(\.end).max()!
             let ending = run.lines.contains { $0.id == last } ? rhythm.ending : 0
             // Rounded outwards, so that nothing of a line is cut off.
             run.first = max(room.lowerBound, Int((min(opens, max(opens - rhythm.lead * fps, run.low)) + 0.001).rounded(.down)))
-            run.end = min(room.upperBound, Int((max(closes, min(holds + (rhythm.tail + ending) * fps, run.high)) - 0.001).rounded(.up)))
+            run.end = min(room.upperBound, Int((max(closes, min(closes + (rhythm.tail + ending) * fps, run.high)) - 0.001).rounded(.up)))
             if let before = out.last, run.first <= before.end {
                 if !run.isParted {
                     out[out.count - 1].lines += run.lines
@@ -248,14 +279,23 @@ enum EditPlanner {
             if run.end > run.first { out.append(run) }
         }
 
-        // A short one gets more of the silence around it, and where there is none, of what goes beside it.
-        let least = max(1, Int((rhythm.shortest * fps).rounded()))
+        /// Makes a piece as long as it should be at least, with what is free on both sides of it: from each side the half, or more
+        /// from the one that has it.
+        func grow(_ index: Int, to least: Double, from low: Double, to high: Double) {
+            let missing = Int((least * fps).rounded()) - (out[index].end - out[index].first)
+            guard missing > 0 else { return }
+            let lowest = Double(index > 0 ? out[index - 1].end : room.lowerBound), highest = Double(index + 1 < out.count ? out[index + 1].first : room.upperBound)
+            let before = max(0, out[index].first - Int(max(lowest, low).rounded(.up))), after = max(0, Int(min(highest, high)) - out[index].end)
+            let front = min(before, max(missing / 2, missing - after))
+            out[index].first -= front
+            out[index].end += min(after, missing - front)
+        }
         for index in out.indices {
-            let low = index > 0 ? out[index - 1].end : room.lowerBound, high = index + 1 < out.count ? out[index + 1].first : room.upperBound
-            for (low, high) in [(max(low, Int(out[index].low.rounded(.up))), min(high, Int(out[index].high))), (low, high)] {
-                out[index].end = max(out[index].end, min(high, out[index].first + least))
-                out[index].first = min(out[index].first, max(low, out[index].end - least))
-            }
+            let run = out[index], opens = run.lines[0], closes = run.lines.max { $0.end < $1.end }!
+            grow(index, to: rhythm.glimpse, from: opens.start - opens.before, to: closes.end + closes.after)
+            // And where there is no silence around it, it gets the least it needs of what goes beside it: only on one side if that
+            // is enough, or the scraps of two lines would be heard.
+            for low in [Double(out[index].first), -.infinity] { grow(index, to: rhythm.shortest, from: low, to: .infinity) }
         }
         return out
     }

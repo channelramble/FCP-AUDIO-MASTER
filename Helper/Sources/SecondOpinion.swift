@@ -100,6 +100,16 @@ enum SecondOpinion {
 
     /// What Whisper says when there is nothing to hear. Believed only when Apple's recognizer heard something too.
     static let phantoms: Set<String> = ["thank you", "thanks for watching", "thank you for watching", "you", "bye", "thank you very much", "so", "okay"]
+    /// In other languages it signs for the subtitles it learned from, or thanks for watching: "Untertitel der Amara.org-Community".
+    /// These wordings change, so a part of the line gives it away.
+    static let credits = ["amara org", "untertitel", "vielen dank", "sous titr", "merci d'avoir regardé", "subtítulos", "sottotitoli", "legendas pela"]
+
+    /// Whether this is what Whisper says when there is nothing to hear.
+    static func isPhantom(_ texts: [String]) -> Bool {
+        let written = texts.joined(separator: " ").lowercased().replacingOccurrences(of: "’", with: "'")
+        let line = written.split { !$0.isLetter && !$0.isNumber && $0 != "'" }.joined(separator: " ")
+        return phantoms.contains(line) || credits.contains { line.contains($0) }
+    }
 
     /// Gives words times: spread over a stretch in proportion to their length. Whisper's own word times are not
     /// good enough to place captions by, and the clip is short.
@@ -265,8 +275,7 @@ enum SecondOpinion {
             }
             let texts = await self.texts(in: media, from: piece.start, to: piece.end, language: language, until: deadline)
             if Task.isCancelled { return nil }
-            let said = texts.joined(separator: " ").lowercased().filter { $0.isLetter || $0 == " " }.trimmingCharacters(in: .whitespaces)
-            if texts.isEmpty || (theirs.isEmpty && phantoms.contains(said)) { words += theirs; continue }
+            if texts.isEmpty || (theirs.isEmpty && isPhantom(texts)) { words += theirs; continue }
             words += timed(texts, beside: theirs, from: piece.start, to: piece.end)
             used = true
         }

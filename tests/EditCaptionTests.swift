@@ -61,9 +61,13 @@ import AppKit
             // A sentence begins with a capital, and one that breaks off ends in dots. A comma that nothing follows is a full stop.
             ("where did he go?", ["\"Where did he go?\""]), ("iPhone cases are slippery.", ["\"iPhone cases are slippery.\""]), ("I was about to-", ["\"I was about to...\""]), ("all right,", ["\"All right.\""]),
             // A try that is said again at once goes.
-            ("We- we found it.", ["\"We found it.\""]), ("I want the- I want the red one.", ["\"I want the red one.\""]),
-            // Nothing is said in these. A question of one syllable is one.
-            ("uh, um.", []), ("Thank you.", []), ("Hm?", ["\"Hm?\""]),
+            ("We- we found it.", ["\"We found it.\""]), ("I want the- I want the red one.", ["\"I want the red one.\""]), ("The- The red one is here.", ["\"The red one is here.\""]),
+            // Somebody else cuts in. "I" has a capital wherever it stands.
+            ("I was gonna put the- Who wants a drink?", ["\"I was gonna put the...\"", "\"Who wants a drink?\""]), ("I was gonna- I'm going home.", ["\"I was gonna- I'm going home.\""]),
+            // Or a full stop is missing. A capital of a name or of short forms begins no sentence.
+            ("It's great The butt is mine.", ["\"It's great\"", "\"The butt is mine.\""]), ("She works in IT now.", ["\"She works in IT now.\""]), ("The Galaxy A series is fine.", ["\"The Galaxy A series is fine.\""]), ("We live in Miami now.", ["\"We live in Miami now.\""]),
+            // Nothing is said in these. A question of one syllable is one, and so is an answer.
+            ("uh, um.", []), ("Okay.", []), ("Uh, okay, okay.", []), ("Thank you.", []), ("The.", []), ("It's-", []), ("This?", ["\"This?\""]), ("IT.", ["\"IT.\""]), ("Hm?", ["\"Hm?\""]), ("Okay?", ["\"Okay?\""]), ("Yes.", ["\"Yes.\""]), ("Okay, yes.", ["\"Okay, yes.\""]),
             // What a program hears in a language with letters of its own is taken as it is.
             ("Où est la gare ?", ["\"Où est la gare?\""]),
         ] {
@@ -78,6 +82,13 @@ import AppKit
         // A long line is divided, and each part is there while it is said.
         let long = quiet("If we walk down to the harbor first and eat there, we can still catch the last boat back.", seconds: 5)
         expect(long.count >= 2 && zip(long, long.dropFirst()).allSatisfy { $0.end <= $1.first }, "a long line: \(long)")
+        // The first word of a sentence that a cut takes away says nothing. Two do, and so does one that nothing follows.
+        for (heard, end, wanted) in [(said("Can we go home now?", from: 6, to: 8), 6.4, []), (said("Can we go home now?", from: 6, to: 8), 6.8, ["\"Can we\""]), (said("Well? We go home now.", from: 6, to: 8), 6.4, ["\"Well?\""]),
+                                     (said("Water", from: 6, to: 6.4) + said("is all we have.", from: 7.5, to: 10), 7, ["\"Water\""])] as [([SpokenWord], Double, [String])] {
+            let room = sound(20, [(1, 4, -20), (6, 10, -46), (12, 15, -20)]), words = said("This one is loud enough.", from: 1, to: 4) + heard + said("And so is this one.", from: 12, to: 15)
+            let made = EditCaptions.captions(for: [EditPiece(recording: 0, first: 30, end: Int(end * fps), phrases: [1])], phrases: [], sounds: [0: room], words: [0: words], fps: fps).map(\.text)
+            expect(made == wanted, "\(heard.map(\.text)) up to \(end): \(made), not \(wanted)")
+        }
         // A silent room makes no captions, whatever a program claims to have heard there.
         let room = sound(20, [(1, 4, -20)]), words = said("Loud and clear.", from: 1, to: 4) + said("Nobody said this.", from: 10, to: 11)
         let piece = EditPiece(recording: 0, first: 0, end: 1200, phrases: [1])
@@ -131,16 +142,16 @@ import AppKit
             return document?.rootElement()?.elements(forName: "title").first
         }
         let caption = EditCaption(piece: 0, first: 0, end: 60, text: "\"Salt & <pepper>\"")
-        let shown = read(EditCaptions.title(caption, id: 3, style: CaptionStyle(), offset: "5s", start: "3600s", duration: "1s", isOn: true))
+        let shown = read(EditCaptions.title(caption, id: 3, look: .init(CaptionStyle()), offset: "5s", start: "3600s", duration: "1s", isOn: true))
         expect(shown?.attribute(forName: "lane")?.stringValue == "1" && shown?.attribute(forName: "enabled") == nil && shown?.attribute(forName: "offset")?.stringValue == "5s", "a caption: \(String(describing: shown))")
         expect(shown?.elements(forName: "text").first?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines) == caption.text, "its words: \(String(describing: shown?.elements(forName: "text").first?.stringValue))")
-        let hidden = read(EditCaptions.title(caption, id: 4, style: CaptionStyle(font: "NoSuchFont-Bold", size: 150), offset: "5s", start: "3600s", duration: "1s", isOn: false))
+        let hidden = read(EditCaptions.title(caption, id: 4, look: .init(CaptionStyle(font: "NoSuchFont-Bold", size: 150)), offset: "5s", start: "3600s", duration: "1s", isOn: false))
         expect(hidden?.attribute(forName: "enabled")?.stringValue == "0", "a caption on what is switched off")
         let look = hidden?.elements(forName: "text-style-def").first?.elements(forName: "text-style").first
         expect(look?.attribute(forName: "fontSize")?.stringValue == "231.25" && look?.attribute(forName: "font")?.stringValue != "NoSuchFont-Bold", "one and a half times the size, and a font that is there: \(String(describing: look))")
         // In a storyline a title has no lane, and it can be moved. What moves it comes after its text styles: Final Cut refuses
         // a file where the order is another.
-        let placed = read(EditCaptions.title(caption, id: 5, style: CaptionStyle(), lane: nil, place: ("-58.7 98.2", "1.33 1.33"), offset: "0s", start: "3600s", duration: "1s", isOn: true))
+        let placed = read(EditCaptions.title(caption, id: 5, look: .init(CaptionStyle()), lane: nil, place: ("-58.7 98.2", "1.33 1.33"), offset: "0s", start: "3600s", duration: "1s", isOn: true))
         expect(placed?.attribute(forName: "lane") == nil, "no lane in a storyline")
         expect(placed?.elements(forName: "adjust-transform").count == 1 && placed?.children?.last?.name == "adjust-transform" && (placed?.children?.last as? XMLElement)?.attribute(forName: "position")?.stringValue == "-58.7 98.2", "its place: \(String(describing: placed?.children?.last))")
     }

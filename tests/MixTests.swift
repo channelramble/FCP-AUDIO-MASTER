@@ -681,18 +681,25 @@ import AppKit
         var withPicture = clip(); withPicture.loudness = true
         expect(!MixPlanner.markedAsVoice(withPicture), "a clip with picture is not a sound file")
 
-        // The caption style: saved and read back, and the face kept when the family changes.
-        let defaultsBefore = (UserDefaults.standard.object(forKey: "captionFont"), UserDefaults.standard.object(forKey: "captionSize"))
+        // The caption style: saved and read back, and the face kept when the family changes. What is set here stays in memory. macOS
+        // keeps the settings of a program like this one in the real home folder, whatever HOME says, and up to 3.4.2 these checks
+        // left an empty file there.
+        var settings = [String: Any]()
+        func keep(_ value: Any?, _ key: NSString) { settings[key as String] = value; UserDefaults.standard.setVolatileDomain(settings, forName: UserDefaults.argumentDomain) }
+        let set: @convention(block) (AnyObject, AnyObject?, NSString) -> Void = { keep($1, $2) }, remove: @convention(block) (AnyObject, NSString) -> Void = { keep(nil, $1) }
+        for (name, work) in [("setObject:forKey:", imp_implementationWithBlock(set)), ("removeObjectForKey:", imp_implementationWithBlock(remove))] {
+            method_setImplementation(class_getInstanceMethod(UserDefaults.self, NSSelectorFromString(name))!, work)
+        }
         CaptionStyle(font: "AvenirNext-Heavy", size: 125).save()
         expect(CaptionStyle.saved == CaptionStyle(font: "AvenirNext-Heavy", size: 125), "a chosen style is kept")
+        expect(CFPreferencesCopyValue("captionFont" as CFString, kCFPreferencesCurrentApplication, kCFPreferencesCurrentUser, kCFPreferencesAnyHost) == nil, "and these checks leave no settings behind")
         CaptionStyle().save()
         expect(CaptionStyle.saved == CaptionStyle() && UserDefaults.standard.object(forKey: "captionFont") == nil && UserDefaults.standard.object(forKey: "captionSize") == nil, "the standard style leaves no setting behind")
         CaptionStyle(font: CaptionStyle.titleFont, size: 100).save()
         expect(UserDefaults.standard.object(forKey: "captionFont") == nil, "nor does choosing the title's own font")
         UserDefaults.standard.set(9999, forKey: "captionSize")
         expect(CaptionStyle.saved.size == 100, "a size out of all reason is taken as standard")
-        if let font = defaultsBefore.0 { UserDefaults.standard.set(font, forKey: "captionFont") } else { UserDefaults.standard.removeObject(forKey: "captionFont") }
-        if let size = defaultsBefore.1 { UserDefaults.standard.set(size, forKey: "captionSize") } else { UserDefaults.standard.removeObject(forKey: "captionSize") }
+        CaptionStyle().save()
         let avenir = [CaptionFonts.Face(name: "AvenirNext-Regular", style: "Regular", weight: 5), CaptionFonts.Face(name: "AvenirNext-Italic", style: "Italic", weight: 5),
                       CaptionFonts.Face(name: "AvenirNext-DemiBold", style: "Demi Bold", weight: 8), CaptionFonts.Face(name: "AvenirNext-Bold", style: "Bold", weight: 9),
                       CaptionFonts.Face(name: "AvenirNext-Heavy", style: "Heavy", weight: 11)]

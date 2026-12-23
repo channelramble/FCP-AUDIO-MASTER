@@ -44,6 +44,34 @@ extension KeyedArchive {
         return fields(index)["audioComponentsLayoutMap"] != nil || hung.count == 1
     }
 
+    /// A clip that holds other clips. A compound clip and a multicam clip are of a class of their own and point to a timeline
+    /// that comes with the media of the copy; a synchronized clip is a collection like any other, marked as a compound one.
+    /// The container of the whole timeline has that mark as well, a connected storyline has another ("isSpine").
+    func holdsClips(_ index: Int) -> Bool {
+        ["FFAnchoredClip", "FFAnchoredAngle"].contains(className(index)) || fields(index)["isCompoundClip"]?.bool == true
+    }
+
+    /// How many seconds of its recording go by in one second of an item's own clock: 1, unless Final Cut has fitted the footage to
+    /// the project's frame rate. It does that by itself where the two are nearly the same, frame by frame: 60 becomes 59.94, 25
+    /// becomes 24. Such a clip plays a little slower or faster than it was recorded, and its clock goes at that pace from timecode
+    /// zero on. By a phone's timecode, which is the time of day, it is more than a minute off in the evening.
+    ///
+    /// The effect is a box in the inspector, named "60 converted to 59.94" in Final Cut's own language, and can be unticked. Seen
+    /// on 2026-12-23 with every pair of common rates. Until 3.4.2 nothing here knew of it: a caption was made of another part of the
+    /// recording, and levels were measured there.
+    func pace(_ index: Int) -> Double {
+        let effects = ["videoEffects", "audioEffects", "effectStack"].flatMap { key in reference(index, key).map { members(reference($0, "intrinsicEffects")) } ?? [] }
+        for effect in effects where string(effect, "displayName") == "Rate Conform" || className(effect).hasPrefix("FFRateConform") {
+            guard let xml = field(effect, "channelData")?.data.flatMap({ String(data: $0, encoding: .utf8) }),
+                  let end = xml.range(of: "\" id=\"1001\""), let open = xml.range(of: "<parameter name=\"", options: .backwards, range: xml.startIndex..<end.lowerBound),
+                  let value = xml.range(of: " value=\"", range: end.upperBound..<xml.endIndex), xml[value.upperBound...].hasPrefix("1\"") else { continue }
+            let rates = xml[open.upperBound..<end.lowerBound].split { !($0.isASCII && $0.isNumber) && $0 != "." && $0 != "," }
+                .compactMap { Double($0.replacingOccurrences(of: ",", with: ".")) }.map { $0 == $0.rounded() ? $0 : $0.rounded(.up) * 1000 / 1001 }
+            if rates.count == 2, rates.allSatisfy({ $0 > 0 }) { return rates[1] / rates[0] }
+        }
+        return 1
+    }
+
     /// The speed of an item as Final Cut keeps it: an effect named "Retiming" with a "Time Map", points that say which moment
     /// of the recording (`media`) plays at which moment of the item's own clock (`time`), both in seconds. One for each
     /// place the item keeps effects in. A piece cut from a clip carries the points of the whole clip.
@@ -94,11 +122,24 @@ struct SourceClip {
     var mediaStart: Double
     /// Length of the whole media file in seconds, when Final Cut recorded it.
     var mediaDuration: Double?
+    /// How many seconds of the media file go by in one second of the timeline (`KeyedArchive.pace`).
+    var pace = 1.0
     /// Length of the clip in timeline frames.
     var frames: Int
     var format: TimelineFormat
 
     var duration: Double { Double(frames) * format.frameDuration.seconds }
+    /// Where in the media file the clip ends, in seconds.
+    var mediaEnd: Double { mediaStart + duration * pace }
+
+    /// Words timed in the media file's seconds, as the timeline plays them from the clip's first frame on.
+    func played(_ words: [SpokenWord]) -> [SpokenWord] {
+        pace == 1 ? words : words.map { word in
+            var word = word
+            (word.start, word.end) = (mediaStart + (word.start - mediaStart) / pace, mediaStart + (word.end - mediaStart) / pace)
+            return word
+        }
+    }
 
     init(clipboard: Data) throws {
         guard let outer = try BinaryPlist.read(clipboard).dict, let inner = outer["ffpasteboardobject"]?.data else {
@@ -136,12 +177,14 @@ struct SourceClip {
         if !bare, items.count == 1, archive.className(items[0]) == "FFAnchoredGapGeneratorComponent" {
             items = archive.members(archive.reference(items[0], "anchoredItems"))
         }
-        guard items.count == 1, let clip = items.first else {
+        guard items.count == 1, let selected = items.first else {
             throw CaptionError("Select one speaking clip, then press ⇧⌘J.")
         }
+        // An audition stands for the clip it is showing.
+        let clip = archive.className(selected) == "FFAnchoredStack" ? archive.reference(selected, "activeVariant") ?? selected : selected
         name = archive.string(clip, "displayName") ?? "Clip"
         let kind = archive.className(clip)
-        guard kind == "FFAnchoredCollection" || kind == "FFAnchoredMediaComponent" else {
+        guard kind == "FFAnchoredCollection" || kind == "FFAnchoredMediaComponent", !archive.holdsClips(clip) else {
             if archive.classes(clip).contains("FFAnchoredGeneratorComponent") {
                 throw CaptionError("That is a title or generator. Select the speaking clip under it.")
             }
@@ -163,7 +206,8 @@ struct SourceClip {
         }
 
         // Find the component that plays the audio and map clip time to its media file.
-        var clipTime = range.start.seconds
+        pace = archive.pace(clip)
+        var clipTime = range.start.seconds * pace
         var component: Int?
         if kind == "FFAnchoredMediaComponent" {
             component = clip

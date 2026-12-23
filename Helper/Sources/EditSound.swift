@@ -179,7 +179,7 @@ struct EditPhrase: Equatable {
     /// A recording as phrases. A word belongs to the run of sound its middle lies in, or to the nearest within half a second:
     /// recognizers place words a little loosely. Words further from any sound are quiet lines of their own. Only what lies
     /// inside `within` counts, which is what of the file is in the project, in order.
-    static func phrases(of sound: EditSound, words: [SpokenWord], recording: Int, within: [EditStretch]? = nil, from first: Int) -> [EditPhrase] {
+    static func phrases(of sound: EditSound, words: [SpokenWord], recording: Int, within: [EditStretch]? = nil, ends: Double = wordless, from first: Int) -> [EditPhrase] {
         let runs = sound.runs(), start = within?.first?.start ?? 0, end = within?.last?.end ?? sound.seconds
         // Parts that touch are one. The blade that parted them left everything there.
         let parts = within?.reduce(into: [EditStretch]()) { parts, part in
@@ -193,10 +193,10 @@ struct EditPhrase: Equatable {
         }
         var lines = [(stretch: EditStretch, words: [SpokenWord], isFaint: Bool)]()
         for (run, words) in zip(runs, said) {
-            for piece in pieces(run, words, of: parts) { lines += divided(piece.stretch, words: piece.words, sound: sound).map { ($0.stretch, $0.words, false) } }
+            for piece in pieces(run, words, of: parts) { lines += divided(piece.stretch, words: piece.words, sound: sound, ends: ends).map { ($0.stretch, $0.words, false) } }
         }
         for line in sound.faint(words, beside: runs) {
-            for piece in pieces(line.stretch, line.words, of: parts) where !piece.words.isEmpty { lines += divided(piece.stretch, words: piece.words, sound: sound).map { ($0.stretch, $0.words, true) } }
+            for piece in pieces(line.stretch, line.words, of: parts) where !piece.words.isEmpty { lines += divided(piece.stretch, words: piece.words, sound: sound, ends: ends).map { ($0.stretch, $0.words, true) } }
         }
         lines.sort { $0.stretch.start < $1.stretch.start }
         return lines.indices.map { index in
@@ -227,7 +227,12 @@ struct EditPhrase: Equatable {
     }
 
     /// Noise in which nobody says anything for so many seconds is a sound of its own.
-    private static let wordless = 5.0
+    static let wordless = 5.0
+
+    /// The same for noise before the first word of a line, or after its last: hands at work, a machine, a film that runs. At the
+    /// desk two seconds of it are no part of the line. Out with friends there is always noise, and recognizers miss half of what a
+    /// crowd says in it.
+    static func ends(_ style: EditStyle) -> Double { style == .tech ? 2 : wordless }
 
     /// In a loud place there is no pause: a street, a shop, a car. One run of sound can last for minutes there, and nobody
     /// can say of it as a whole that it stays or goes. A run longer than eight seconds is cut at the ends of its sentences,
@@ -236,28 +241,32 @@ struct EditPhrase: Equatable {
     ///
     /// Where there are no words for five seconds, the noise is parted from the line before it and the one after it, or an
     /// "Okay." would keep a minute of engine. That happened 14 times in the author's 19,000 phrases, and none of them had
-    /// more than a tenth of that noise in the finished video. One of 4.6 seconds was in it nearly whole.
-    static func divided(_ run: EditStretch, words: [SpokenWord], sound: EditSound) -> [(stretch: EditStretch, words: [SpokenWord])] {
-        guard run.length > 8, !words.isEmpty else { return [(run, words)] }
+    /// more than a tenth of that noise in the finished video. One of 4.6 seconds was in it nearly whole. At the two ends of a line
+    /// `ends` says how long it may be.
+    static func divided(_ run: EditStretch, words: [SpokenWord], sound: EditSound, ends: Double = wordless) -> [(stretch: EditStretch, words: [SpokenWord])] {
+        guard run.length > min(8, ends), !words.isEmpty else { return [(run, words)] }
         var out = [(stretch: EditStretch, words: [SpokenWord])](), said = [SpokenWord](), start = run.start, end = run.start
         /// Ends the line that has been said so far, somewhere quiet right after its last word.
         func close() {
             guard !said.isEmpty else { return }
-            let cut = max(sound.quietest(from: end - 0.04, to: end + 0.6), start + 0.05)
+            let cut = min(max(sound.quietest(from: end - 0.04, to: end + 0.6), start + 0.05), run.end - 0.05)
             out += sentences(EditStretch(start: start, end: cut), words: said, sound: sound)
             (start, said) = (cut, [])
         }
-        for word in words {
-            if word.start - end >= wordless {
+        for (index, word) in words.enumerated() {
+            // Recognizers draw a word out over a noise. Nobody takes a second and a half for one.
+            let isDrawn = word.end - word.start > 1.5
+            let from = index == 0 && isDrawn && words.count > 1 && words[1].start - word.end < 0.5 ? word.end - 0.6 : word.start
+            if from - end >= (index == 0 ? ends : wordless) {
                 close()
-                let cut = min(sound.quietest(from: word.start - 0.6, to: word.start + 0.04), run.end - 0.05)
+                let cut = min(sound.quietest(from: from - 0.6, to: from + 0.04), run.end - 0.05)
                 out.append((EditStretch(start: start, end: cut), []))
                 start = cut
             }
             said.append(word)
-            end = max(end, word.end)
+            end = max(end, index == words.count - 1 && isDrawn ? word.start + 0.6 : word.end)
         }
-        guard run.end - end >= wordless else { return out + sentences(EditStretch(start: start, end: run.end), words: said, sound: sound) }
+        guard run.end - end >= ends else { return out + sentences(EditStretch(start: start, end: run.end), words: said, sound: sound) }
         close()
         return out + [(EditStretch(start: start, end: run.end), [])]
     }
@@ -268,7 +277,7 @@ struct EditPhrase: Equatable {
         var out = [(stretch: EditStretch, words: [SpokenWord])]()
         var start = run.start, first = 0, index = 0
         while index < words.count - 1 {
-            let ends = words[index].text.trimmingCharacters(in: CharacterSet(charactersIn: "\"'”’)")).last.map { ".?!…。？！؟।۔".contains($0) } ?? false
+            let ends = EditWords.endsSentence(words[index].text)
             var at: Int?
             if ends, words[index].end - start >= 2.5, run.end - words[index + 1].start >= 1.2 { at = index }
             else if words[index + 1].end - start > 10, run.end - words[index + 1].start >= 1.2 {
@@ -297,6 +306,11 @@ enum EditWords {
         return String(String.UnicodeScalarView(lowered.unicodeScalars.map { scalar in
             CharacterSet.alphanumerics.contains(scalar) || scalar == "'" ? scalar : " "
         })).split(separator: " ").map(String.init)
+    }
+
+    /// Whether a sentence is over with this word.
+    static func endsSentence(_ word: String) -> Bool {
+        word.trimmingCharacters(in: CharacterSet(charactersIn: "\"'”’)] ")).last.map { ".?!…。？！؟।۔".contains($0) } ?? false
     }
 
     /// How many words two lines have in common in the same order.

@@ -52,6 +52,16 @@ struct ClipFixture {
         return object("FFEffectStack", ["intrinsicEffects": list([effect])])
     }
 
+    /// The box "60 converted to 59.94" in a clip's inspector, as Final Cut 13.0.1 stores it.
+    mutating func converted(_ name: String, ticked: Bool = true) -> Plist {
+        let xml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<ozml version=\"5.15\">\n<parameter name=\"Rate Conform\" id=\"4219725813\" factoryID=\"3\">\n\t<flags>4112</flags>\n"
+            + "\t<parameter name=\"\(name)\" id=\"1001\" factoryID=\"1\">\n\t\t<flags>32784</flags>\n\t\t<curve type=\"0\" default=\"0\" value=\"\(ticked ? 1 : 0)\" round=\"0\"/>\n\t</parameter>\n"
+            + "\t<parameter name=\"Frame Sampling\" id=\"1002\" factoryID=\"2\">\n\t\t<curve type=\"0\" default=\"0\" value=\"1\">\n\t\t</curve>\n\t</parameter>\n</parameter>\n</ozml>\n"
+        let data = add(.data(Data(xml.utf8)))
+        let effect = object("FFRateConformVideoEffect", ["displayName": .string("Rate Conform"), "effectID": .string("FFRateConformVideo"), "channelData": data])
+        return object("FFEffectStack", ["intrinsicEffects": list([effect])])
+    }
+
     /// An ordinary clip: a picture with its sound, or a sound file (`video` false). It plays `from` seconds into its media.
     mutating func clip(_ name: String, media: Plist, from: Double, seconds: Double, origin: Double = 0, video: Bool = true, hung: [Plist] = [], extra: [String: Plist] = [:]) -> Plist {
         let component = object("FFAnchoredMediaComponent", ["displayName": .string(name + " - v1"), "hasVideo": .bool(video), "hasAudio": .bool(true), "media": media, "clippedRange": Self.range(origin, 600)])
@@ -71,6 +81,37 @@ struct ClipFixture {
                                        "containedItems": list([gap]), "audioComponentsLayoutMap": table([]), "anchoredLane": .int(-1), "videoProps": format()]
         if let anchor { fields["anchorPair"] = .string("{(\(Int64(anchor.own * 6000))/6000),(\(Int64(anchor.parent * 6000))/6000)}") }
         return object("FFAnchoredCollection", fields.merging(extra) { _, new in new })
+    }
+
+    /// The kinds of clips that hold other clips, as Final Cut 13.0.1 keeps them. Looked at on 2026-12-23, in a project made for it.
+    enum Holding: CaseIterable { case compound, multicam, synchronized }
+
+    /// A clip that holds others. What is inside a compound or a multicam clip lies in a timeline of its own, beside the media files;
+    /// a synchronized clip holds its clips itself.
+    mutating func holding(_ kind: Holding, _ name: String, _ inside: [Plist], seconds: Double, at anchor: (own: Double, parent: Double)? = nil) -> Plist {
+        var fields: [String: Plist] = ["displayName": .string(name), "persistentID": .string("id-" + name), "clippedRange": Self.range(0, seconds), "audioComponentsLayoutMap": table([])]
+        if let anchor { (fields["anchorPair"], fields["anchoredLane"]) = (.string("{(\(Int64(anchor.own * 6000))/6000),(\(Int64(anchor.parent * 6000))/6000)}"), .int(1)) }
+        if kind == .synchronized {
+            fields.merge(["isCompoundClip": .bool(true), "isSyncronized": .bool(true), "unclippedStart": .string("0/1"), "containedItems": list(inside)]) { $1 }
+            return object("FFAnchoredCollection", fields)
+        }
+        var held: [String: Plist] = ["displayName": .string(name), "isCompoundClip": .bool(true), "clippedRange": Self.range(0, 600), "containedItems": list(inside)]
+        if kind == .multicam { held["isMultiAngle"] = .bool(true) }
+        let own = object("FFAnchoredCollection", held), identifier = "sequence-" + name
+        assets.append(object("FFAnchoredSequence", ["displayName": .string(name), "mediaIdentifier": .string(identifier), "primaryObject": own]))
+        fields["media"] = object("FFClipRef", ["mediaIdentifier": .string(identifier), "displayName": .string(name), "library": .string("library-1")])
+        return object(kind == .compound ? "FFAnchoredClip" : "FFAnchoredAngle", fields)
+    }
+
+    /// An audition, showing the first of its clips. In the main storyline it has neither a name nor a range of its own.
+    mutating func audition(_ takes: [Plist]) -> Plist {
+        object("FFAnchoredStack", ["displayName": .string(""), "persistentID": .string("audition"), "activeVariant": takes[0], "stackItems": list(takes)])
+    }
+
+    /// A connected storyline, which has no range of its own.
+    mutating func storyline(_ items: [Plist], at anchor: (own: Double, parent: Double)) -> Plist {
+        object("FFAnchoredCollection", ["displayName": .string("Storyline"), "isSpine": .bool(true), "unclippedStart": .string("0/1"), "anchoredLane": .int(2), "containedItems": list(items),
+                                        "anchorPair": .string("{(\(Int64(anchor.own * 6000))/6000),(\(Int64(anchor.parent * 6000))/6000)}")])
     }
 
     private mutating func format() -> Plist {

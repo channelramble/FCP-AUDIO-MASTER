@@ -38,6 +38,8 @@ struct EditProject {
         var rate: Int
         /// Where in the file it sounds steadily.
         var start = 0.25
+        /// The volume it is laid down with, in decibels.
+        var volume = -11.0
     }
 
     var name: String
@@ -193,15 +195,21 @@ struct EditProject {
     /// How a piece is set, from which of its frames on: as its clips were in the timeline, but for the volume and the Loudness
     /// when it was balanced, and the silence under a tone.
     private func settings(of number: Int) -> [(first: Int, setting: EditSetting)] {
-        shoot.settings(of: pieces[number]).map { first, setting in
+        let all = shoot.settings(of: pieces[number])
+        return all.map { first, setting in
             var setting = setting
             if let sound = sounds[number] {
                 if let volume = sound.volume { setting.volume = volume }
                 if let amount = sound.loudness { (setting.loudness, setting.uniformity) = (Double(amount), Double(sound.uniformity)) }
                 if let amount = sound.isolation { setting.isolation = amount }
             }
-            // Nothing else of the sound matters then.
-            if pieces[number].isBleeped { setting = EditSetting(role: setting.role, videoRole: setting.videoRole, volume: EditSetting.silence, placement: setting.placement, isUnseen: setting.isUnseen) }
+            // The rest of its sound stays, for whoever wants a covered word back: with the volume up again it sounds like the words
+            // around it. It is the same from end to end, so that no cut goes through a tone.
+            if pieces[number].isBleeped {
+                if sounds[number]?.loudness == nil { (setting.loudness, setting.uniformity) = (all[0].setting.loudness, all[0].setting.uniformity) }
+                if sounds[number]?.isolation == nil { setting.isolation = all[0].setting.isolation }
+                (setting.channels, setting.volume) = (all[0].setting.channels, EditSetting.silence)
+            }
             return (first, setting)
         }
     }
@@ -264,11 +272,18 @@ struct EditProject {
         }
 
         // Asked again here: a word with a tone over it may have made the last clip of the teaser a short one.
-        let dissolve = longestDissolve(self.dissolve)
-        var spine = "", offset = 0
+        let dissolve = longestDissolve(self.dissolve), words = EditCaptions.Look(look, share: share), hung = Dictionary(grouping: captions.indices) { captions[$0].piece }
+        var spine = "", offset = 0, teaser = ""
         for (number, piece) in pieces.enumerated() {
-            if dissolve > 0, number > 0, pieces[number - 1].isOpening, !piece.isOpening { spine += transition(at: offset, dissolve) }
-            spine += clip(piece, number: number, at: offset, asset: used[shoot.recordings[piece.recording].asset.identifier]!, dissolve)
+            let titles = (hung[number] ?? []).map { index in
+                EditCaptions.title(captions[index], id: index + 1, look: words, offset: time(origin(piece.recording) + captions[index].first), start: hour, duration: time(captions[index].end - captions[index].first), isOn: piece.isOn)
+            }.joined()
+            let fade = dissolve > 0 && number > 0 && pieces[number - 1].isOpening && !piece.isOpening ? transition(at: offset, dissolve) : ""
+            let text = clip(piece, number: number, at: offset, asset: used[shoot.recordings[piece.recording].asset.identifier]!, dissolve, captions: titles)
+            spine += fade + text
+            // The effects are all on the teaser and at its end, and are looked for there. With 8,000 captions the storyline has thirty
+            // million letters, and looking through all of them for each of the three took 1.4 seconds.
+            teaser += piece.isOpening ? text : fade
             offset += piece.frames
         }
         if let card, pieces.contains(where: \.isOpening) {
@@ -279,10 +294,10 @@ struct EditProject {
             assets += "        <asset id=\"tone\" name=\"\(Self.escaped(tone.name))\" start=\"0s\" duration=\"\(Self.time(Int64((tone.seconds * Double(tone.rate)).rounded(.down)), Int64(tone.rate)))\" hasAudio=\"1\" audioSources=\"1\" audioChannels=\"\(tone.channels)\" audioRate=\"\(tone.rate)\">\n            <media-rep kind=\"original-media\" src=\"\(Self.escaped(tone.file.absoluteString))\"/>\n        </asset>\n"
         }
         var resources = formats.enumerated().map { "        <format id=\"r\($0.offset + 1)\"\($0.element)/>\n" }.joined() + assets
-        if spine.contains("ref=\"e1\"") { resources += "        <effect id=\"e1\" name=\"Cross Dissolve\" uid=\"FxPlug:4731E73A-8DAC-4113-9A30-AE85B1761265\"/>\n" }
-        if spine.contains("ref=\"e2\"") { resources += "        <effect id=\"e2\" name=\"Audio Crossfade\" uid=\"FFAudioTransition\"/>\n" }
+        if teaser.contains("ref=\"e1\"") { resources += "        <effect id=\"e1\" name=\"Cross Dissolve\" uid=\"FxPlug:4731E73A-8DAC-4113-9A30-AE85B1761265\"/>\n" }
+        if teaser.contains("ref=\"e2\"") { resources += "        <effect id=\"e2\" name=\"Audio Crossfade\" uid=\"FFAudioTransition\"/>\n" }
         if !captions.isEmpty || (card == nil && hasTitle && pieces.contains(where: \.isOpening)) { resources += EditCaptions.effect }
-        if spine.contains("ref=\"e3\"") { resources += "        <effect id=\"e3\" name=\"Color Adjustments\" uid=\"FxPlug:7E2022A5-202B-4EEB-A311-AC2B585D01B0\"/>\n" }
+        if teaser.contains("ref=\"e3\"") { resources += "        <effect id=\"e3\" name=\"Color Adjustments\" uid=\"FxPlug:7E2022A5-202B-4EEB-A311-AC2B585D01B0\"/>\n" }
         return """
         <?xml version="1.0" encoding="UTF-8"?>
         <!DOCTYPE fcpxml>
@@ -290,6 +305,8 @@ struct EditProject {
         <fcpxml version="1.11">
             <import-options>
                 <option key="library location" value="\(Self.escaped(library.absoluteString))"/>
+                <option key="copy assets" value="0"/>
+                <option key="suppress warnings" value="1"/>
             </import-options>
             <resources>
         \(resources)    </resources>
@@ -316,8 +333,18 @@ struct EditProject {
         let from = Int((tone.start * shoot.fps).rounded(.up)), whole = max(1, Int(tone.seconds * shoot.fps) - from), count = (piece.frames + whole - 1) / whole
         return (0..<count).map { number in
             let first = piece.frames * number / count, end = piece.frames * (number + 1) / count
-            return "                        <asset-clip ref=\"tone\" lane=\"-1\" offset=\"\(time(start + first))\" name=\"\(Self.escaped(tone.name))\" start=\"\(time(from))\" duration=\"\(time(end - first))\"\(piece.isOn ? "" : " enabled=\"0\"") audioRole=\"effects\">\n                            <adjust-volume amount=\"-15dB\"/>\n                        </asset-clip>\n"
+            return "                        <asset-clip ref=\"tone\" lane=\"-1\" offset=\"\(time(start + first))\" name=\"\(Self.escaped(tone.name))\" start=\"\(time(from))\" duration=\"\(time(end - first))\"\(piece.isOn ? "" : " enabled=\"0\"") audioRole=\"effects\">\n                            <adjust-volume amount=\"\(Self.decibels(tone.volume))\"/>\n                        </asset-clip>\n"
         }.joined()
+    }
+
+    /// How much of the width of a frame of 16:9 the project's frame has.
+    private var share: Double { CaptionStyle.share(width: Double(shoot.width), height: Double(shoot.height)) }
+
+    /// The place of a card, made for a frame of 16:9, in a narrower one: as far from the edge in proportion. Places count in percent of the
+    /// frame's height, so in an upright one the card would lie beside the picture.
+    private func placed(_ position: String) -> String {
+        let numbers = position.split(separator: " ").compactMap { Double($0) }
+        return share < 1 && numbers.count == 2 ? String(format: "%g %g", numbers[0] * share, numbers[1]) : position
     }
 
     /// "Coming up" over the whole teaser, fading out with it. In a storyline of its own, where the fade is a dissolve at the
@@ -328,13 +355,13 @@ struct EditProject {
         let lane = captions.contains { pieces[$0.piece].isOpening } ? 2 : 1
         var out = "                        <spine lane=\"\(lane)\" offset=\"\(time(start))\">\n"
         if let card {
-            out += "                            <video ref=\"card\" offset=\"0s\" name=\"\(Self.escaped(card.name))\" start=\"\(hour)\" duration=\"\(time(length))\">\n                                <adjust-transform position=\"\(card.position)\"/>\n                            </video>\n"
+            out += "                            <video ref=\"card\" offset=\"0s\" name=\"\(Self.escaped(card.name))\" start=\"\(hour)\" duration=\"\(time(length))\">\n                                <adjust-transform position=\"\(placed(card.position))\"/>\n                            </video>\n"
         } else {
             // The words of the title stand at the foot of the picture by themselves. Here they are at the top, as far from the edge, and in
             // the middle as in the author's last vlog: at the left the first letter was cut off. They are a third larger than a caption
             // of the usual size, whatever size the captions have. At the largest one half of every letter was above the picture.
-            out += EditCaptions.title(EditCaption(piece: 0, first: 0, end: length, text: "COMING UP..."), id: 0, style: CaptionStyle(font: look.font), offset: "0s", start: hour, duration: time(length), isOn: true)
-                .replacingOccurrences(of: " lane=\"1\"", with: "").replacingOccurrences(of: "</title>", with: "    <adjust-transform position=\"0 95\" scale=\"1.33 1.33\"/>\n                        </title>")
+            out += EditCaptions.title(EditCaption(piece: 0, first: 0, end: length, text: "COMING UP..."), id: 0, look: .init(CaptionStyle(font: look.font), share: share), lane: nil, place: ("0 95", "1.33 1.33"),
+                                      offset: "0s", start: hour, duration: time(length), isOn: true)
         }
         if dissolve > 0, dissolve < length {
             out += "                            <transition name=\"Cross Dissolve\" offset=\"\(time(length - dissolve))\" duration=\"\(time(dissolve))\">\n                                <filter-video ref=\"e1\" name=\"Cross Dissolve\"/>\n                            </transition>\n"
@@ -359,7 +386,7 @@ struct EditProject {
         return out.sorted { $0.frame < $1.frame }
     }
 
-    private func clip(_ piece: EditPiece, number: Int, at offset: Int, asset: (id: String, format: String?), _ dissolve: Int) -> String {
+    private func clip(_ piece: EditPiece, number: Int, at offset: Int, asset: (id: String, format: String?), _ dissolve: Int, captions: String) -> String {
         let recording = shoot.recordings[piece.recording], source = recording.asset
         // One that holds for a few frames only is no clip of its own. What holds longest counts.
         let settings = settings(of: number), ends = settings.dropFirst().map(\.first) + [piece.end]
@@ -379,6 +406,7 @@ struct EditProject {
             let named = [23.98, 24, 25, 29.97, 30, 47.95, 48, 50, 59.94, 60].first { abs($0 - rate) < 0.02 }
             inside += "                        <conform-rate scaleEnabled=\"0\"\(named.map { " srcFrameRate=\"\(String(format: "%g", $0))\"" } ?? "")/>\n"
         }
+        if source.hasVideo, let fit = setting.fit { inside += "                        <adjust-conform type=\"\(fit.rawValue)\"/>\n" }
         if source.hasVideo, let placement = setting.placement {
             inside += "                        <adjust-transform position=\"\(String(format: "%g %g", placement.x, placement.y))\" scale=\"\(String(format: "%g %g", placement.width, placement.height))\"/>\n"
         }
@@ -388,23 +416,18 @@ struct EditProject {
         var tuned = ""
         if let amount = setting.loudness { tuned += "                            <adjust-loudness amount=\"\(String(format: "%g", amount))\" uniformity=\"\(String(format: "%g", setting.uniformity))\"/>\n" }
         if let amount = setting.isolation { tuned += "                            <adjust-voiceIsolation amount=\"\(String(format: "%g", amount))\"/>\n" }
-        // With any other setting on the sound, the volume has to stand beside it, in the channels. Silence only works on the clip.
-        let isLaidOut = source.hasAudio && volume != Self.decibels(EditSetting.silence) && (!tuned.isEmpty || setting.channels != nil)
-        if source.hasAudio, !isLaidOut, volume != "0dB" { inside += "                        <adjust-volume amount=\"\(volume)\"/>\n" }
+        // The volume stands on the clip, whatever else is set. In the channels it is another one: the clip's own stays at 0 in the
+        // inspector, and a balance would put its own on top.
+        if source.hasAudio, volume != "0dB" { inside += "                        <adjust-volume amount=\"\(volume)\"/>\n" }
         if piece.isBleeped, let tone { hung += self.tone(tone, under: piece, at: start) }
         if piece.isOpening, number == pieces.firstIndex(where: \.isOpening) { hung += cover(at: start, dissolve) }
-        for (id, caption) in captions.enumerated() where caption.piece == number && caption.end > caption.first {
-            hung += EditCaptions.title(caption, id: id + 1, style: look, offset: time(origin(piece.recording) + caption.first), start: hour, duration: time(caption.end - caption.first), isOn: piece.isOn)
-        }
-        inside += hung
+        inside += hung + captions
         for mark in marks(of: number, at: offset) {
             inside += "                        <marker start=\"\(time(origin(piece.recording) + mark.frame))\" duration=\"\(time(1))\" value=\"\(Self.escaped(mark.text))\"/>\n"
         }
-        if isLaidOut {
+        if source.hasAudio, !tuned.isEmpty || setting.channels != nil {
             for channels in setting.channels ?? [Array(1...max(1, min(source.channels, 8)))] {
-                inside += "                        <audio-channel-source srcCh=\"\(channels.map(String.init).joined(separator: ", "))\">\n\(tuned)"
-                if volume != "0dB" { inside += "                            <adjust-volume amount=\"\(volume)\"/>\n" }
-                inside += "                        </audio-channel-source>\n"
+                inside += "                        <audio-channel-source srcCh=\"\(channels.map(String.init).joined(separator: ", "))\">\n\(tuned)                        </audio-channel-source>\n"
             }
         }
         // The author's teasers are all in black and white, by the saturation in Color Adjustments. When a file does not say in which range

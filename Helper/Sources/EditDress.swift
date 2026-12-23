@@ -74,7 +74,24 @@ enum EditDress {
         guard let sound = try? AVAudioFile(forReading: file), sound.fileFormat.sampleRate > 0 else { return nil }
         let seconds = Double(sound.length) / sound.fileFormat.sampleRate
         guard seconds >= 0.2 else { return nil }
-        return .init(name: file.deletingPathExtension().lastPathComponent, file: file, seconds: seconds, channels: Int(sound.fileFormat.channelCount), rate: Int(sound.fileFormat.sampleRate), start: seconds >= 1 ? 0.25 : 0)
+        var tone = EditProject.Tone(name: file.deletingPathExtension().lastPathComponent, file: file, seconds: seconds, channels: Int(sound.fileFormat.channelCount), rate: Int(sound.fileFormat.sampleRate), start: seconds >= 1 ? 0.25 : 0)
+        if let loud = loudness(of: sound, from: tone.start) { tone.volume = min(12, max(-40, (wanted - loud).rounded())) }
+        return tone
+    }
+
+    /// How loud a tone is in the finished video, in decibels: the average of the author's own in two vlogs, 6 to 7 under the voices.
+    /// Every file is brought there, whatever its own level is.
+    private static let wanted = -26.5
+
+    /// How loud Final Cut plays a sound with its volume at 0, over one second of it. Nil when nothing is to be heard there.
+    private static func loudness(of sound: AVAudioFile, from start: Double) -> Double? {
+        let format = sound.processingFormat, frames = AVAudioFrameCount(format.sampleRate)
+        sound.framePosition = min(sound.length, AVAudioFramePosition(start * format.sampleRate))
+        guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames), (try? sound.read(into: buffer, frameCount: frames)) != nil, buffer.frameLength > 0, let data = buffer.floatChannelData else { return nil }
+        let channels = Int(format.channelCount), count = Int(buffer.frameLength)
+        let power = (0..<channels).reduce(0.0) { sum, channel in sum + (0..<count).reduce(0.0) { $0 + Double(data[channel][$1]) * Double(data[channel][$1]) } } / Double(channels * count)
+        // One channel is played on both sides, each at half its strength.
+        return power > 1e-8 ? 10 * log10(power) - (channels == 1 ? 6.02 : 0) : nil
     }
 
     /// Ten seconds of 1,000 Hz as a sound file, half as loud as can be.

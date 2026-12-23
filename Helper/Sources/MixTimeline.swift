@@ -32,6 +32,10 @@ struct MixPlacement: Equatable {
     var height = 1.0
 }
 
+/// How a picture is fitted into the frame when somebody chose another way than Fit: Spatial Conform in the inspector, in the words of
+/// a project file.
+enum MixFit: String { case fill, unscaled = "none" }
+
 /// One clip in the timeline that carries sound.
 struct MixClip {
     enum Row: String { case main, connected, storyline }
@@ -66,10 +70,19 @@ struct MixClip {
     /// use then, because Final Cut stretches the clip's whole clock, the recording's first timecode with it. Nil when the
     /// place cannot be told.
     var played: ClosedRange<Double>?
-    /// The stretch of its media file the clip plays. Nil for a clip with a speed change whose place cannot be told.
+    /// The stretch of its recording the clip plays, by the clip's clock. Nil for a clip with a speed change whose place cannot be
+    /// told. To read the file, ask `recorded`.
     func stretch(_ frameSeconds: Double) -> (start: Double, seconds: Double)? {
         retimed ? played.map { ($0.lowerBound, $0.upperBound - $0.lowerBound) } : (sourceStart, Double(frames) * frameSeconds)
     }
+    /// A clip whose footage Final Cut has fitted to the project's frame rate plays a little slower or faster than it was recorded
+    /// (`KeyedArchive.pace`), and `sourceStart` and `played` go by its clock, which is off by as much. That does to tell the clips
+    /// of a recording apart, and it is how the records for Undo have them. A moment of theirs is `pace` times that in the file,
+    /// and `shift` later.
+    var fitted: (pace: Double, shift: Double) = (1, 0)
+    func inFile(_ moment: Double) -> Double { moment * fitted.pace + fitted.shift }
+    /// The stretch of its media file the clip plays, in the file's own seconds. This is what to read of the file.
+    func recorded(_ frameSeconds: Double) -> (start: Double, seconds: Double)? { stretch(frameSeconds).map { (inFile($0.start), $0.seconds * fitted.pace) } }
     /// A sound file with no picture: music, or a sound effect.
     var audioOnly = false
     var hasAudio = true
@@ -77,12 +90,14 @@ struct MixClip {
     var enabled = true
     /// It holds other clips (a compound, multicam or synchronized clip) and has no sound file of its own to measure.
     var nested = false
-    // The next five are for the edits, which write clips of the main storyline anew. The balance has no use for them.
-    /// For a clip without sound the file of its picture, where in it the clip begins, and whether it has a speed change.
+    // The next six are for the edits, which write clips of the main storyline anew. The balance has no use for them.
+    /// For a clip without sound the file of its picture, where in it the clip begins in the file's seconds, and whether it has a
+    /// speed change.
     var picture: (media: MediaReference, start: Double, retimed: Bool)?
     /// The roles of its sound and its picture as project files write them, with a subrole of the editor's own: "dialogue.Boom".
     var roles: (sound: String?, picture: String?) = (nil, nil)
     var placement: MixPlacement?
+    var fit: MixFit?
     /// The channels of the file it plays, counted from 1, by the parts its sound has in the inspector. Nil when Final Cut
     /// never had to lay them out.
     var channels: [[Int]]?
@@ -258,13 +273,13 @@ extension MixTimeline {
         return first <= start + 0.001 && last >= end - 0.001
     }
 
-    /// The settings of an effect that are not as they are when nobody has touched them, by the names that lead to each:
-    /// "Position/X". Without a value for one that changes over time.
-    static func changes(_ settings: Data?) -> [(name: String, value: Double?)] {
+    /// The settings an effect holds, by the names that lead to each: "Position/X". Without a value for one that changes over time.
+    /// `isUsual` says that it is as when nobody has touched it.
+    static func values(_ settings: Data?) -> [(name: String, value: Double?, isUsual: Bool)] {
         // Most effects hold no values at all until somebody sets one, and there can be four of them on each of a thousand clips.
         guard let settings, settings.range(of: Data("<curve ".utf8)) != nil,
               let root = try? XMLDocument(data: settings, options: [.nodeLoadExternalEntitiesNever]).rootElement() else { return [] }
-        var found = [(name: String, value: Double?)]()
+        var found = [(name: String, value: Double?, isUsual: Bool)]()
         func look(_ parameter: XMLElement, _ way: String) {
             for inner in parameter.elements(forName: "parameter") {
                 func text(_ element: XMLElement, _ name: String) -> String { element.attribute(forName: name)?.stringValue ?? "" }
@@ -272,8 +287,8 @@ extension MixTimeline {
                 guard !["Link Dimensions", "Can Apply Speed", "Ease In On First Keyframe"].contains(text(inner, "name")) else { continue }
                 let name = way + text(inner, "name")
                 if let curve = inner.elements(forName: "curve").first {
-                    if !curve.elements(forName: "keypoint").isEmpty { found.append((name, nil)) }
-                    else if let value = Double(text(curve, "value")), abs(value - (Double(text(curve, "default")) ?? 0)) > 1e-9 { found.append((name, value)) }
+                    if !curve.elements(forName: "keypoint").isEmpty { found.append((name, nil, false)) }
+                    else if let value = Double(text(curve, "value")) { found.append((name, value, abs(value - (Double(text(curve, "default")) ?? 0)) <= 1e-9)) }
                 }
                 look(inner, name + "/")
             }
@@ -282,6 +297,9 @@ extension MixTimeline {
         for effect in root.elements(forName: "parameter") { look(effect, "") }
         return found
     }
+
+    /// The settings of an effect that are not as they are when nobody has touched them.
+    static func changes(_ settings: Data?) -> [(name: String, value: Double?)] { values(settings).filter { !$0.isUsual }.map { ($0.name, $0.value) } }
 
     static func switchedOff(_ settings: Data?) -> Bool {
         guard let settings, let xml = String(data: settings, encoding: .utf8),
@@ -417,7 +435,7 @@ private struct Reader {
             } else if let own {
                 if kind == "FFAnchoredGeneratorComponent" {
                     title(item, at: time, duration: own.duration)
-                } else if kind == "FFAnchoredCollection" || kind == "FFAnchoredMediaComponent" {
+                } else if kind == "FFAnchoredCollection" || kind == "FFAnchoredMediaComponent" || archive.holdsClips(item) {
                     emit(item, at: time, row: .connected, pad: 0, audition: shown != nil)
                     walkConnected(item, at: time, range: own)
                 }
@@ -425,9 +443,10 @@ private struct Reader {
         }
     }
 
-    /// A clip wraps exactly one media item. A storyline holds several items, or items that are clips themselves.
+    /// A clip wraps exactly one media item. A storyline holds several items, or items that are clips themselves. So does a
+    /// synchronized clip, and what is in that does not play one after the other.
     private func isStoryline(_ index: Int) -> Bool {
-        if archive.isSoundClip(index) { return false }
+        if archive.isSoundClip(index) || archive.holdsClips(index) { return false }
         let contained = archive.members(archive.reference(index, "containedItems"))
         return contained.count > 1 || contained.contains { archive.className($0) != "FFAnchoredMediaComponent" }
     }
@@ -460,6 +479,12 @@ private struct Reader {
         clip.curveOrigin = own.start
         clip.audition = audition
         if let plays = archive.field(index, "playEnable") { clip.enabled = plays.bool ?? (plays.int != 0) }
+        // What it holds has files, volumes and settings of its own. None of them stands for the whole.
+        if archive.holdsClips(index) {
+            (clip.hasAudio, clip.nested) = (false, true)
+            clips.append(clip)
+            return
+        }
         let isRetimed = row == .main && dress(&clip, from: index)
 
         // Find the component that plays the sound, and where the clip starts inside its media file.
@@ -499,6 +524,8 @@ private struct Reader {
             }
         }
         clip.audioOnly = !hasVideo
+        let pace = archive.pace(index)
+        clip.fitted.pace = pace
         clip.roles.picture = pictured.flatMap { archive.string($0.item, "roleUID") }.flatMap { fullRoles[$0] }
         guard let component, let reference = archive.reference(component, "media"),
               let identifier = archive.string(reference, "mediaIdentifier"), var media = assets[identifier] else {
@@ -507,7 +534,7 @@ private struct Reader {
             if row == .main, component == nil, let pictured, let reference = archive.reference(pictured.item, "media"),
                let identifier = archive.string(reference, "mediaIdentifier"), var media = assets[identifier] {
                 media.libraryID = archive.string(reference, "library")
-                clip.picture = (media, pictured.time - media.origin, isRetimed)
+                clip.picture = (media, pictured.time - own.start * (1 - pace) - media.origin, isRetimed)
             }
             clips.append(clip)
             return
@@ -519,6 +546,7 @@ private struct Reader {
         // having sound, and one with a speed change was planned as dialogue.
         clip.hasAudio = archive.fields(component)["hasAudio"]?.bool != false && (assetHasAudio[identifier] ?? true)
         clip.sourceStart = componentTime - media.origin
+        clip.fitted.shift = (clip.sourceStart - own.start) * (1 - pace)
         clip.role = archive.string(component, "roleUID").flatMap { roles[$0] }
         clip.roles.sound = archive.string(component, "roleUID").flatMap { fullRoles[$0] }
 
@@ -553,7 +581,9 @@ private struct Reader {
         if clip.retimed, let map = archive.timeMaps(index).first(where: { $0.count > 1 }), let moments = Self.moments(map, from: own.start, to: own.start + own.duration) {
             // `sourceStart` takes the clip's clock for the recording's. The map says how far it is from that.
             let start = clip.sourceStart + moments.lowerBound - own.start, end = clip.sourceStart + moments.upperBound - own.start
-            if start > -0.05, end - start > 0.01 { clip.played = max(0, start)...max(0.01, end) }
+            // The beginning of the file, by the clip's clock.
+            let first = -clip.fitted.shift / clip.fitted.pace
+            if start > first - 0.05, end - start > 0.01 { clip.played = max(first, start)...max(first + 0.01, end) }
         }
         clip.loudnessAmount = loudnessFound?.amount
         clip.loudnessUniformity = loudnessFound?.uniformity
@@ -595,6 +625,11 @@ private struct Reader {
                     if placement != MixPlacement(), !changes.contains(where: { $0.value == nil }) { clip.placement = placement }
                 // Without settings, or not there at all, until somebody switches them on. Their usual values do something too.
                 case "Cinematic", "Stabilization", "Rolling Shutter", "Natural Motion Blur": clip.dressed = true
+                // Fit is 0, and is there only when somebody went back to it. Fill is 1 and None is 2.
+                case "Spatial Conform":
+                    for change in MixTimeline.changes(effect.settings) {
+                        if change.name == "Type", let fit = [1: MixFit.fill, 2: .unscaled][change.value], clip.fit ?? fit == fit { clip.fit = fit } else { clip.dressed = true }
+                    }
                 default: if isSound || !MixTimeline.changes(effect.settings).isEmpty { clip.dressed = true }
                 }
             }
@@ -616,12 +651,10 @@ private struct Reader {
         return all.min()!...all.max()!
     }
 
-    /// Whether a clip for which no sound file was found is one that holds other clips: compound, multicam or synchronized.
-    /// Until 3.4.2 such a clip was counted as one without speech, and nothing said that it has to be opened.
-    ///
-    /// No copy of a real one has been looked at yet, so this only says yes to what can hardly be anything else: a clip or
-    /// an audition inside it, or a part with sound whose media is not among the files of the copy, which is also how the
-    /// caption command knows one (`SourceClip`). Pictures, titles and gaps are neither.
+    /// Whether a clip for which no sound file was found holds other clips all the same. The three kinds Final Cut makes today are
+    /// known by their marks (`KeyedArchive.holdsClips`). These two signs are for what an older library may hold: a clip or an
+    /// audition inside it, or a part with sound whose media is not among the files of the copy. Pictures, titles and gaps are
+    /// neither.
     private func holdsClips(_ index: Int, sound component: Int?) -> Bool {
         if let component, archive.fields(component)["hasAudio"]?.bool == true,
            let reference = archive.reference(component, "media"), archive.string(reference, "mediaIdentifier") != nil { return true }

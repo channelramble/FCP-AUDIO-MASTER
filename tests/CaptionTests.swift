@@ -191,6 +191,23 @@ import Foundation
             let others = zip(plain.components(separatedBy: "\n"), first.components(separatedBy: "\n")).filter { $0 != $1 }
             expect(others.count == 3, "three lines differ, font, size and outline: \(others.count)")
         }
+        // The title is made for 16:9 and as high as any frame. In an upright one its margins lay far outside, and so did the words.
+        func inside(_ width: Int, _ height: Int, _ style: CaptionStyle = CaptionStyle()) throws -> String {
+            let frame = TimelineFormat(frameDuration: RationalTime(1001, 30000), frameBounds: "{{0, 0}, {\(width), \(height)}}", colorSpace: 65793, roleSet: Data([9]), titleRole: "role")
+            return scene(of: try TitleArchive.clipboard(template: template, titles: titles, clipFrames: 90, format: frame, templateFile: URL(fileURLWithPath: "/tmp/SF Outline.moti"), style: style)).first ?? ""
+        }
+        let upright = try inside(1080, 1920), square = try inside(1080, 1080, CaptionStyle(size: 200))
+        let numbers = [upright, square].map { scene in
+            ["Left Margin\" id=\"323", "Right Margin\" id=\"324", "Font Size", "Top Margin\" id=\"325", "Bottom Margin\" id=\"326"].map { attribute(scene, "<parameter name=\"\($0)\"", "value") ?? "?" }
+                + [attribute(scene, "<parameter name=\"Width\" ", "value", after: "<parameter name=\"Outline\" id=\"30\"") ?? "?"]
+        }
+        expect(numbers == [["-544.2188", "544.2188", "86.7188", "840", "-992", "10.3125"], ["-967.5000", "967.5000", "231.2500", "840", "-992", "27.5000"]], "in an upright and in a square frame: \(numbers)")
+        expect(zip(plain.components(separatedBy: "\n"), upright.components(separatedBy: "\n")).filter { $0 != $1 }.count == 4, "two margins, size and outline, and nothing else")
+        for (width, height) in [(1920, 1080), (3840, 2160), (1280, 720), (4096, 2160), (3840, 1600)] {
+            let same = try inside(width, height) == plain && inside(width, height, CaptionStyle(size: 125)) == TitleArchive.styled(plain, CaptionStyle(size: 125))
+            expect(same, "\(width) x \(height): as it always was")
+        }
+
         let odd = TitleArchive.styled(plain, CaptionStyle(font: "Odd&<Font>", size: 100))
         expect(odd.contains("<font>Odd&amp;&lt;Font&gt;</font>"), "a font name is written safely")
         expect(TitleArchive.styled(plain, CaptionStyle(font: nil, size: 50)).contains("value=\"77.0833\""), "a smaller size")
@@ -235,6 +252,40 @@ import Foundation
         let still = silent.clip("Mute", media: mute, from: 0, seconds: 2)
         let silentCopy = silent.timeline([still], seconds: 2)
         expect(read(silentCopy) == "“Mute” has no audio to transcribe.", "a clip without sound says so: \(read(silentCopy))")
+        // Clips that hold other clips, in the main storyline and connected to a clip. Until 3.4.2 a synchronized one was said to have
+        // "no media file to transcribe".
+        for kind in ClipFixture.Holding.allCases {
+            var group = ClipFixture()
+            let film = group.media("Original Media/talk.mov"), inside = group.clip("Inside", media: film, from: 12, seconds: 4)
+            let held = group.holding(kind, "Both", [inside], seconds: 4)
+            let copy = group.timeline([held], seconds: 4)
+            expect(read(copy) == "“Both” is a compound, multicam or synced clip. Open it and caption the clip inside.", "\(kind): \(read(copy))")
+        }
+        // An audition is captioned as the clip it shows. Until 3.4.2: “” is a compound, multicam or synced clip.
+        var several = ClipFixture()
+        let one = several.media("Original Media/talk.mov"), two = several.media("Original Media/other.mov")
+        let takes = [several.clip("Talk", media: one, from: 12, seconds: 4), several.clip("Other", media: two, from: 3, seconds: 4)]
+        let audition = several.audition(takes)
+        let auditionCopy = several.timeline([audition], seconds: 4)
+        expect(read(auditionCopy) == "Talk Original Media/talk.mov 12.00 100", "an audition: \(read(auditionCopy))")
+
+        // Footage of nearly the project's frame rate is fitted to it, and the clip's clock with it, from timecode zero on. The first is a
+        // real clip, with its numbers: it was laid in 14.99 s into its file, and Final Cut had it begin on the frame before that.
+        for (name, ticked, origin, clock, wanted) in [("60 converted to 59.94", true, 1960.05, 1977.0, "14.97"), ("59.94 converted to 60", true, 3726.79, 3724.05, "0.98"), ("25 converted to 24", true, 36000, 37501.0417, "1.00"),
+                                                      ("23.98 converted to 25", true, 12789.902, 12267, "1.00"), ("120 converted to 119.88", true, 12777.025, 12790.8083, "1.01"), ("60 umgewandelt in 59,94", true, 1960.05, 1977.0, "14.97"),
+                                                      ("60 converted to 59.94", false, 1960.05, 1977.0, "16.95"), ("", true, 1960.05, 1977.0, "16.95")] {
+            var phone = ClipFixture()
+            let film = phone.media("Original Media/talk.mov", origin: origin)
+            let fitted = phone.clip("Talk", media: film, from: clock, seconds: 4, origin: origin, extra: ["unclippedStart": .string("\(Int64((origin * 6000).rounded()))/6000"), "videoEffects": phone.converted(name, ticked: ticked)])
+            let copy = phone.timeline([fitted], seconds: 4)
+            expect(read(copy) == "Talk Original Media/talk.mov \(wanted) 100", "\(ticked ? "" : "not ")“\(name)”: \(read(copy))")
+            if name == "25 converted to 24", let clip = try? SourceClip(clipboard: copy) {
+                // 4 s of the timeline are 3.84 s of the film, and a word spoken 2.4 s into those comes 2.5 s into the clip.
+                let said = [SpokenWord(text: "So", start: clip.mediaStart + 0.48, end: clip.mediaStart + 0.72), SpokenWord(text: "there.", start: clip.mediaStart + 2.4, end: clip.mediaStart + 2.88)]
+                let played = clip.played(said).map { [$0.start - clip.mediaStart, $0.end - clip.mediaStart].map { ($0 * 1000).rounded() / 1000 } }
+                expect(abs(clip.mediaEnd - clip.mediaStart - 3.84) < 0.001 && played == [[0.5, 0.75], [2.5, 3]], "slowed down: \(played), \(clip.mediaEnd - clip.mediaStart) s of the film")
+            }
+        }
 
         // A clip at another speed. Final Cut keeps the speed as an effect with a map of times, and gives the clip's own times and
         // lengths in timeline time. Until 3.4.2 no such clip was noticed, and the caption came from another part of the recording.

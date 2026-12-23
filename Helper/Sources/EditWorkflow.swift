@@ -84,8 +84,8 @@ struct AIEdit {
         // Nobody may be at the Mac for most of it. One that goes to sleep stops listening, and loses the answer on its way.
         let awake = ProcessInfo.processInfo.beginActivity(options: .userInitiated, reason: style.title)
         defer { ProcessInfo.processInfo.endActivity(awake) }
-        let (job, copied) = try await prepare()
-        let result: Result
+        let job: Job, copied: Data, result: Result
+        do { (job, copied) = try await prepare() } catch let error as CaptionError { throw CaptionError(Self.adapted(error.message)) }
         do { result = try await make(job) } catch is CancellationError { throw CaptionError("\(style.title) stopped. Nothing was changed, and what was heard so far is kept.") }
         guard let rehearsal else { return try await deliver(result, of: job) }
         try FileManager.default.createDirectory(at: rehearsal, withIntermediateDirectories: true)
@@ -96,16 +96,19 @@ struct AIEdit {
         return "Rehearsed: \(EditReport.clock(result.report.seconds)) of \(EditReport.clock(job.shoot.seconds)) would stay"
     }
 
+    /// What Final Cut's side of the helper says, as it is right for an edit. The other commands want a click in the timeline when
+    /// something does not work. Here that would land on one clip and leave out all the others. And an edit has made no changes yet.
+    static func adapted(_ said: String) -> String {
+        [(" and click in its timeline.", " with your footage, then try again."), ("Click in the timeline and try again.", "Select the clips in the timeline and try again."), ("Changes made so far are kept.", "Nothing was changed.")]
+            .reduce(said) { $0.replacingOccurrences(of: $1.0, with: $1.1) }
+    }
+
     /// Final Cut's first turn: what is selected, where it belongs, and what the editor wants done with it.
     @MainActor
     private func prepare() async throws -> (job: Job, copied: Data) {
         borrows(.reading)
         defer { borrows(nil) }
-        let fcp: FinalCut
-        do { fcp = try FinalCut() } catch {
-            // Said for a caption, which is for one clip. Here a click on one would leave out all the others.
-            throw CaptionError(error.localizedDescription.replacingOccurrences(of: " and click a speaking clip in its timeline.", with: " with your footage, then try again."))
-        }
+        let fcp = try FinalCut()
         guard !fcp.projectName.isEmpty else { throw CaptionError("Open the project with your footage, then try again.") }
         if let onlyProject, fcp.projectName != onlyProject {
             throw CaptionError("Final Cut is showing “\(fcp.projectName)”, not “\(onlyProject)”. Nothing was changed.")
@@ -139,7 +142,7 @@ struct AIEdit {
             _ = fcp.area.set("AXFocused", kCFBooleanTrue)
             if let data = try await Self.taken(from: .general, after: { try await fcp.choose(["Edit", "Copy"]) }) { return (data, false) }
         }
-        throw CaptionError("Final Cut would not copy the selected clips. Click in the timeline and try again.")
+        throw CaptionError("Final Cut would not copy the selected clips. Select them again and try again.")
     }
 
     /// What a copy puts on the clipboard. Nil when nothing of Final Cut's comes: what was there before is never taken for it.
@@ -182,7 +185,7 @@ struct AIEdit {
         }
         let job = Job(project: project, shoot: shoot, files: files, home: home, name: EditLibrary.freeName(project, style, taken: EditLibrary.projects(in: home.folder)), options: EditOptions(),
                       form: EditLibrary.description(in: application), hasTitle: EditLibrary.hasTitle(for: edition))
-        return (job, Self.estimate(shoot, language: language))
+        return (job, Self.estimate(shoot, files: files, language: language))
     }
 
     /// "the file of IMG_1", "the files of IMG_1, IMG_2, IMG_3 and 4 more clips".
@@ -247,19 +250,28 @@ struct AIEdit {
         case nil: break
         }
         if editor.isRunning() { status("\(style.title): handing “\(result.project.name)” to Final Cut…") }
-        switch await EditLibrary.hand(file, result.project.name, to: home, through: editor) {
-        case .arrived:
-            let whole = zip(job.shoot.recordings, result.report.shoot.recordings).filter { !$0.isMute && $1.isMute }.count
-            return "“\(result.project.name)” is ready: \(length). It is in the event “\(home.event)”." + (whole > 0 ? " \(MixReport.count(whole, "clip")) could not be heard and \(whole == 1 ? "is" : "are") whole." : "")
-        case .closed: return undelivered("Final Cut is closed.", open)
-        case .refused: return undelivered("Final Cut did not take it.", open)
-        case .waiting(let window?): return undelivered("Final Cut has \(window) open.", "Close that, and the project comes in.")
-        case .waiting(nil): return undelivered("Final Cut has not taken it in yet.", "If it does not come, open the project file in \(shown).")
+        let end = await EditLibrary.hand(file, result.project.name, to: home, through: editor)
+        if let kept = Self.kept(end, shown) { return undelivered(kept.why, kept.what) }
+        let whole = zip(job.shoot.recordings, result.report.shoot.recordings).filter { !$0.isMute && $1.isMute }.count
+        return "“\(result.project.name)” is ready: \(length). It is in the event “\(home.event)”." + (whole > 0 ? " \(MixReport.count(whole, "clip")) could not be heard and \(whole == 1 ? "is" : "are") whole." : "")
+    }
+
+    /// What kept the project from coming in, and what helps. Nil when it is there. `folder` is where its file lies.
+    static func kept(_ end: EditLibrary.Handover, _ folder: String) -> (why: String, what: String)? {
+        let open = "Open the project file in \(folder) to import it."
+        switch end {
+        case .arrived: return nil
+        case .closed: return ("Final Cut is closed.", open)
+        case .refused: return ("Final Cut did not take it.", open)
+        // Its alert about a file it does not take has this title.
+        case .waiting(let window?) where window.contains("Import XML"): return ("Final Cut did not take it. Its “Import XML” window says why.", open)
+        case .waiting(let window?): return ("Final Cut has \(window) open.", "Close that, and the project comes in.")
+        case .waiting(nil): return ("Final Cut has not taken it in yet.", "If it does not come, open the project file in \(folder).")
         }
     }
 
-    /// A project file that names no library.
-    static func homeless(_ document: String) -> String { document.replacingOccurrences(of: "(?s)<import-options>.*?</import-options>", with: "", options: .regularExpression) }
+    /// A project file that names no library. How it is to be taken in stays the same.
+    static func homeless(_ document: String) -> String { document.replacingOccurrences(of: #"\n[ \t]*<option key="library location"[^>]*/>"#, with: "", options: .regularExpression) }
 
     private enum Missing { case library, footage }
 
@@ -328,13 +340,13 @@ struct AIEdit {
 
     private struct Standstill: Error {}
 
-    /// Waits for something that cannot be stopped halfway, or that may never come back: hearing a file is both. When the time is
-    /// over, or the edit is stopped, it is left to itself, and nobody waits for it any more.
+    /// Waits for something that may never come back, such as the system's reader. When the time is over, or the edit is stopped,
+    /// it is told to stop, and nobody waits for it any more.
     private static func within<Value: Sendable>(_ seconds: Double, _ work: @escaping @Sendable () async throws -> Value) async throws -> Value {
         let (results, said) = AsyncThrowingStream.makeStream(of: Value.self)
         let job = Task.detached { do { said.yield(try await work()) } catch { said.finish(throwing: error) } }
         // The clock stands still while the Mac sleeps. It goes in small steps on the main thread, and so it stands still while a
-        // window of the helper is open, too: hearing a file needs that thread for a moment, and waits as long as the window is up.
+        // window of the helper is open, too: should the system want that thread for anything, it waits as long as the window is up.
         let limit = Task { @MainActor in
             for _ in 0..<20 { try await Task.sleep(for: .seconds(seconds / 20), clock: .suspending) }
             said.finish(throwing: Standstill())
@@ -353,9 +365,10 @@ struct AIEdit {
     /// while somebody works there and Whisper has its breaks. Apple's recognizer alone needs a minute and a half.
     private static func pace(_ whisper: Bool) -> Double { 1 / (whisper ? 6 : 40) }
 
-    /// How long an edit takes, roughly, in seconds.
-    static func estimate(_ shoot: EditShoot, language: String = EditListener.language) -> Double {
-        let whisper = hasWhisper(for: language), unheard = parts(shoot).filter { known($0.key, $0.value, in: language, whisper: whisper) == nil }
+    /// How long an edit takes, roughly, in seconds. `files` are the recordings' files, one for each.
+    static func estimate(_ shoot: EditShoot, files: [URL], language: String = EditListener.language) -> Double {
+        let whisper = hasWhisper(for: language), places = Dictionary(zip(shoot.recordings.map(\.asset.identifier), files), uniquingKeysWith: { first, _ in first })
+        let unheard = parts(shoot).filter { identifier, parts in known(places[identifier].flatMap { key(identifier, $0) }, parts, in: language, whisper: whisper) == nil }
         return unheard.values.reduce(0) { $0 + $1.reduce(0) { $0 + $1.length } } * pace(whisper) + 150
     }
 
@@ -372,33 +385,42 @@ struct AIEdit {
         }
     }
 
-    /// A file's identifier as a file name.
-    static func key(_ identifier: String) -> String { String(identifier.map { $0.isLetter || $0.isNumber || $0 == "-" ? $0 : "_" }.prefix(120)) }
+    /// What was heard of a file is kept under this name: the file's identifier, its size and when it was last changed. One that was
+    /// put in the place of another can have the same identifier, and is heard again. Nil when the file cannot be looked at.
+    static func key(_ identifier: String, _ file: URL) -> String? {
+        // In a library there is often only a link to the footage. Its own size and date say nothing.
+        guard let found = try? FileManager.default.attributesOfItem(atPath: file.resolvingSymlinksInPath().path), let size = found[.size] as? NSNumber, let changed = found[.modificationDate] as? Date else { return nil }
+        return "\(String(identifier.map { $0.isLetter || $0.isNumber || $0 == "-" ? $0 : "_" }.prefix(80)))-\(size)-\(Int(changed.timeIntervalSince1970))"
+    }
 
     /// What was heard of a file before, when that is enough. What Apple heard alone while there was no Whisper is worth another
     /// listen now that there is.
-    private static func known(_ identifier: String, _ parts: [EditStretch], in language: String, whisper: Bool) -> EditHearing? {
-        EditListener.remembered(key(identifier), language: language).flatMap { $0.covers(parts) && ($0.by != "apple" || !whisper) ? $0 : nil }
+    private static func known(_ key: String?, _ parts: [EditStretch], in language: String, whisper: Bool) -> EditHearing? {
+        key.flatMap { EditListener.remembered($0, language: language) }.flatMap { $0.covers(parts) && ($0.by != "apple" || !whisper) ? $0 : nil }
     }
 
     /// Hears every file once. What was heard is kept, so another edit of the same footage starts where this one stops.
     private func listen(_ job: Job) async throws -> [String: EditHearing] {
         let needed = Self.parts(job.shoot), whisper = Self.hasWhisper(for: language)
-        var heard = [String: EditHearing](), waiting = [(identifier: String, name: String, file: URL, length: Double)]()
+        typealias Item = (identifier: String, name: String, file: URL, key: String?, length: Double)
+        var heard = [String: EditHearing](), waiting = [Item]()
         for (index, recording) in job.shoot.recordings.enumerated() where !recording.isMute {
             let identifier = recording.asset.identifier
             guard heard[identifier] == nil, !waiting.contains(where: { $0.identifier == identifier }), let parts = needed[identifier] else { continue }
-            if let known = Self.known(identifier, parts, in: language, whisper: whisper) { heard[identifier] = known; continue }
-            waiting.append((identifier, recording.name, job.files[index], parts.reduce(0) { $0 + $1.length }))
+            // Before it is heard: a file that is changed meanwhile has another name the next time.
+            let key = Self.key(identifier, job.files[index])
+            if let known = Self.known(key, parts, in: language, whisper: whisper) { heard[identifier] = known; continue }
+            waiting.append((identifier, recording.name, job.files[index], key, parts.reduce(0) { $0 + $1.length }))
         }
+        // What was heard a month ago goes, also when there is nothing new to hear.
+        EditListener.tidy()
         guard !waiting.isEmpty else { return heard }
         /// The drive can be unplugged at any time. Without it every clip that is still to come would be in the video whole.
-        func checkDrive(_ item: (identifier: String, name: String, file: URL, length: Double)) throws {
+        func checkDrive(_ item: Item) throws {
             guard !FileManager.default.fileExists(atPath: item.file.path) else { return }
             throw CaptionError("“\(item.name)” is not there any more. Connect the drive with the footage and choose \(style.title) again: what was heard so far is kept.")
         }
         try checkDrive(waiting[0])
-        EditListener.tidy()
         // Asked for here and not in the middle of the first clip, because it can take minutes the first time, which has to be
         // said, and because without it no clip can be heard.
         do {
@@ -434,11 +456,14 @@ struct AIEdit {
                         }
                     }
                 }
-                EditListener.remember(hearing, as: Self.key(item.identifier))
+                if let key = item.key { EditListener.remember(hearing, as: key) }
                 heard[item.identifier] = hearing
             } catch {
                 try Task.checkCancellation()
                 try checkDrive(item)
+                // The system hands out no more sound, and does not begin again in this program. Every file from here on would count as
+                // one that cannot be read, and would be in the video whole.
+                if SoundReader.isStuck { throw CaptionError("Listening came to a standstill at “\(item.name)”. Choose \(style.title) again: what was heard so far is kept.") }
                 // One file that cannot be read does not stop the rest. It stays whole. So does one that is never done, but after a
                 // second one of that kind nothing in this program will be heard any more.
                 why = error.localizedDescription
@@ -474,7 +499,7 @@ struct AIEdit {
             }
             let sound = hearing.sound
             sounds[index] = sound
-            phrases += EditPhrase.phrases(of: sound, words: hearing.spoken, recording: index, within: shoot.recordings[index].parts, from: phrases.count + 1)
+            phrases += EditPhrase.phrases(of: sound, words: hearing.spoken, recording: index, within: shoot.recordings[index].parts, ends: EditPhrase.ends(style), from: phrases.count + 1)
         }
         guard phrases.contains(where: { !$0.isSilent }) else { throw CaptionError("No speech was found in these clips, so there is nothing to cut by.") }
 
@@ -499,7 +524,7 @@ struct AIEdit {
             project.dissolve = project.longestDissolve(Int((0.75 * shoot.fps).rounded()))
             project.card = EditDress.card(in: job.home.library)
         }
-        Self.label(&project, phrases: phrases, decision: decision, leaveCuts: job.options.leaveCuts)
+        Self.label(&project, phrases: phrases, decision: decision)
         (project.look, project.hasTitle) = (CaptionStyle.saved, job.hasTitle)
         if !job.hasTitle, job.options.captions || (project.card == nil && !opening.isEmpty) {
             notes.append("The title “SF Outline” is not installed, so the video has \(job.options.captions ? "no captions" : "no “COMING UP...” over the teaser"). Run the installer again to get it.")
@@ -536,8 +561,8 @@ struct AIEdit {
         let hidden = Self.hidden(project, heard: heard)
         if !hidden.isEmpty { project.tone = EditDress.tone(in: job.home.library) }
         project.bleep(hidden)
-        // Fonts are looked up for it, and the list of them belongs to the main thread. It takes a few hundredths of a second, and a
-        // fifth of one for three hours of video.
+        // Fonts are looked up for it, and the list of them belongs to the main thread. It takes a few hundredths of a second, with
+        // 8,000 captions too.
         let whole = project, document = await Self.onMain { whole.document() }
         // One with a mistake stays here. The cut is not lost over it: the report still says what goes and what stays.
         var mistake: String?
@@ -546,8 +571,15 @@ struct AIEdit {
         return Result(project: project, report: report, document: document, mistake: mistake)
     }
 
-    /// Asks for what stays. A question that fails at once is asked a second time, unless nothing can change in a few seconds: a
-    /// slip of the network is over by then, and a plan that is used up is not back.
+    /// Whether a question that failed after some seconds is worth a second try. A slip of the network is over a moment later, and
+    /// a plan that is used up is not back.
+    static func asksAgain(after error: Error, _ seconds: Double) -> Bool {
+        guard let trouble = error as? EditJudge.Trouble else { return seconds < 300 }
+        // Without a network Claude Code has tried for three minutes by itself.
+        return !trouble.isLasting && seconds < (trouble.kind == .offline ? 60 : 300)
+    }
+
+    /// Asks for what stays, and once more when that can help.
     private func decide(_ mind: EditJudge.Mind, guide: String, transcript: EditTranscript, text: String) async throws -> EditDecision {
         guard mind != .own else {
             say("deciding what stays…")
@@ -565,7 +597,7 @@ struct AIEdit {
         do { return try await asked() } catch {
             try Task.checkCancellation()
             var why = error
-            if (error as? EditJudge.Trouble)?.isLasting != true, ProcessInfo.processInfo.systemUptime - began < 300 {
+            if Self.asksAgain(after: error, ProcessInfo.processInfo.systemUptime - began) {
                 try await Task.sleep(nanoseconds: 5_000_000_000)
                 do { return try await asked() } catch {
                     try Task.checkCancellation()
@@ -614,8 +646,9 @@ struct AIEdit {
         }
     }
 
-    /// Names the pieces that are switched off, and marks the places where a line went that was said only once.
-    static func label(_ project: inout EditProject, phrases: [EditPhrase], decision: EditDecision, leaveCuts: Bool) {
+    /// Names the pieces that are switched off, and marks the places where something went that is worth a second look: a line that
+    /// was said only once, or shots in which nobody speaks.
+    static func label(_ project: inout EditProject, phrases: [EditPhrase], decision: EditDecision) {
         let known = Dictionary(phrases.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         func words(_ ids: [Int], _ longest: Int) -> String {
             let all = ids.compactMap { known[$0]?.text }.joined(separator: " ").split(separator: " ")
@@ -625,16 +658,32 @@ struct AIEdit {
             let said = words(piece.phrases, 7)
             project.titles[index] = "CUT · \(said.isEmpty ? "no words" : said)"
         }
+        // What is not in the timeline any more, by its place in the footage. A line that is there switched off has its words on the
+        // clip, and only the reason on a marker.
+        var gone = [(recording: Int, frame: Double, text: String)]()
         for cut in decision.once {
-            guard let first = cut.ids.compactMap({ known[$0] }).first else { continue }
+            guard let first = EditReport.said(cut, known).first else { continue }
             let start = project.shoot.place(of: first.stretch.start, in: first.recording)
-            let text = (leaveCuts ? "" : "Cut: “\(words(cut.ids, 14))” ") + (cut.why.isEmpty ? "" : (leaveCuts ? "" : "– ") + cut.why)
-            guard !text.isEmpty else { continue }
-            if leaveCuts, let place = project.pieces.firstIndex(where: { !$0.isOn && $0.phrases.contains(first.id) }) {
-                project.marks.append(.init(piece: place, frame: project.pieces[place].first, text: text))
-            } else if let next = project.pieces.firstIndex(where: { !$0.isOpening && ($0.recording, Double($0.first)) > (first.recording, start) }) {
-                project.marks.append(.init(piece: next, frame: project.pieces[next].first, text: text))
-            } else if let end = project.pieces.indices.last { project.marks.append(.init(piece: end, frame: project.pieces[end].end - 1, text: text)) }
+            if let place = project.pieces.firstIndex(where: { !$0.isOn && $0.phrases.contains(first.id) }) {
+                // Where the line begins and not the clip, which can have ten seconds of other lines before it.
+                if !cut.why.isEmpty { project.marks.append(.init(piece: place, frame: Int(start.rounded()), text: cut.why)) }
+            } else { gone.append((first.recording, start, "Cut: “\(words(cut.ids, 14))”" + (cut.why.isEmpty ? "" : " – \(cut.why)"))) }
+        }
+        /// The piece that comes after such a place. The marker stands at its beginning.
+        func next(_ recording: Int, _ frame: Double) -> Int? { project.pieces.firstIndex { !$0.isOpening && ($0.recording, Double($0.first)) >= (recording, frame) } }
+        // The shots the report names, unless they are there switched off. Thirty of them can come in a row, and with a marker for each the
+        // last one would stand a second further on, over the next line. So those with one place have one marker.
+        let shots = EditReport.wordless(project.shoot, phrases, project.pieces).named.filter { index in !project.pieces.contains { $0.recording == index } }
+        for row in Dictionary(grouping: shots, by: { next($0, 0) }).values {
+            let names = row.prefix(20).map { EditReport.withLength(project.shoot.recordings[$0]) } + (row.count > 20 ? ["and \(row.count - 20) more"] : [])
+            gone.append((row[0], 0, "Cut: \(row.count == 1 ? "a shot" : "\(row.count) shots") in which nobody speaks – \(names.joined(separator: "; "))"))
+        }
+        guard let last = project.pieces.indices.last else { return }
+        // In the order it was shot. What was at the end has no piece after it, and stands on the last frames of the video.
+        gone.sort { ($0.recording, $0.frame) < ($1.recording, $1.frame) }
+        for (index, item) in gone.enumerated() {
+            let place = next(item.recording, item.frame)
+            project.marks.append(.init(piece: place ?? last, frame: place.map { project.pieces[$0].first } ?? project.pieces[last].end - gone.count + index, text: item.text))
         }
     }
 
@@ -719,16 +768,5 @@ struct AIEdit {
             Self.later(stands)
         }
         return (measured, unread)
-    }
-}
-
-extension EditCaptions {
-    /// A new wording for a caption, written like the others: in quotation marks, with stars in a word that gets a tone.
-    static func quoted(_ text: String, inOpening: Bool) -> String {
-        CaptionBuilder.quoted(text.split(separator: " ").map { word in
-            guard EditBleep.hides(String(word), inOpening: inOpening) else { return String(word) }
-            let middle = Set(word.indices.filter { word[$0].isLetter }.dropFirst().dropLast())
-            return String(word.indices.map { middle.contains($0) ? "*" : word[$0] })
-        }.joined(separator: " "))
     }
 }

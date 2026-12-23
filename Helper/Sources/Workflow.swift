@@ -82,19 +82,19 @@ struct CaptionWorkflow {
             if !SpeechModel.fault.isEmpty { CaptionLog.note("speech model: \(SpeechModel.fault)") }
             throw error
         }
-        var words = try await Transcriber.clipWords(in: media, from: clip.mediaStart, to: clip.mediaStart + clip.duration, language: language)
+        var words = try await Transcriber.clipWords(in: media, from: clip.mediaStart, to: clip.mediaEnd, language: language)
         // Whisper hears the clip too, when it is on this Mac, and the better of the two hearings is used (`SecondOpinion`).
         var mode = ""
         if SecondOpinion.available, SecondOpinion.hears(language), SecondOpinion.needed(words) {
             CaptionLog.note("asking Whisper (\(words.count) words heard)")
-            if let second = await SecondOpinion.words(beside: words, media: media, from: clip.mediaStart, to: clip.mediaStart + clip.duration, language: language, until: limit.whisperEnds) {
+            if let second = await SecondOpinion.words(beside: words, media: media, from: clip.mediaStart, to: clip.mediaEnd, language: language, until: limit.whisperEnds) {
                 words = second
                 mode = " (Whisper)"
             } else { CaptionLog.note("nothing from Whisper, Apple's words stand") }
         }
         // A caption that was given up on while it listened must not go on to paste over a newer one.
         try Task.checkCancellation()
-        let titles = CaptionBuilder.titles(words: words, clipStart: clip.mediaStart, clipFrames: clip.frames, frame: clip.format.frameDuration.seconds)
+        let titles = CaptionBuilder.titles(words: clip.played(words), clipStart: clip.mediaStart, clipFrames: clip.frames, frame: clip.format.frameDuration.seconds)
         CaptionLog.note("heard \(words.count) words, \(titles.count) captions")
         if let rehearsal {
             let heard = words.map { String(format: "%.2f–%.2f %.2f %@", $0.start, $0.end, $0.confidence, $0.text) }.joined(separator: "\n")

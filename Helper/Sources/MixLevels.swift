@@ -271,7 +271,7 @@ enum LevelMeter {
     /// a file several clips are cut from (`tracks(in:)`). Without it only this stretch decides.
     /// A file with a single channel is reported the way Final Cut plays it (`ClipLevels.playedFromOneChannel`).
     static func read(_ url: URL, from start: Double, duration: Double, tracks which: Tracks? = nil) async -> Reading {
-        let asset = AVURLAsset(url: url)
+        let asset = SoundReader.open(url)
         guard var tracks = try? await asset.loadTracks(withMediaType: .audio) else { return .unreadable }
         guard !tracks.isEmpty else { return .nothing }
         let range = range(from: start, duration: duration)
@@ -280,66 +280,31 @@ enum LevelMeter {
             if let which { used = which } else { used = await sounding(tracks, of: asset, in: [range]) }
             if case .one(let id) = used, let track = tracks.first(where: { $0.trackID == id }) { tracks = [track] }
         }
-        guard let reader = try? AVAssetReader(asset: asset) else { return .unreadable }
         // Mixing two channels into one adds them. Two matching channels then read 3 dB high and clip, one-sided sound
         // reads 3 dB low, and channels that are out of phase read as silence. So a stereo file is measured per channel.
         // One channel in one track: Final Cut plays it on both sides at half strength.
-        var stereo = false, single = false, many = false
-        if tracks.count == 1, let formats = try? await tracks[0].load(.formatDescriptions), formats.count == 1,
-           let description = CMAudioFormatDescriptionGetStreamBasicDescription(formats[0]) {
-            stereo = description.pointee.mChannelsPerFrame == 2
-            single = description.pointee.mChannelsPerFrame == 1
-            many = description.pointee.mChannelsPerFrame > 2
-        }
-        let count = stereo ? 2 : 1
-        var settings: [String: Any] = [
-            AVFormatIDKey: kAudioFormatLinearPCM, AVNumberOfChannelsKey: count,
-            AVLinearPCMBitDepthKey: 16, AVLinearPCMIsFloatKey: false,
-            AVLinearPCMIsBigEndianKey: false, AVLinearPCMIsNonInterleaved: false,
-        ]
         // More than two channels in one track, as a field recorder writes them: each is measured on its own, like the two
         // of a stereo file. Asked to mix them into one, the system keeps the first channel and drops the rest, unless the
         // file names a loudspeaker for each. Until 3.4.2 it was asked to, so a voice on any other channel read as silence
-        // and its clip was left alone. Without a number of channels in the settings they all come as they are.
-        if many { settings[AVNumberOfChannelsKey] = nil }
-        let output: AVAssetReaderOutput
-        if stereo || many {
-            output = AVAssetReaderTrackOutput(track: tracks[0], outputSettings: settings)
-        } else {
-            let mixed = AVAssetReaderAudioMixOutput(audioTracks: tracks, audioSettings: settings)
-            if tracks.count > 1 {
-                // Several tracks are added together. Two tracks carrying the same voice would read 6 dB high and clip,
-                // so each is turned down by the number of tracks first.
-                let mix = AVMutableAudioMix()
-                mix.inputParameters = tracks.map { track in
-                    let parameters = AVMutableAudioMixInputParameters(track: track)
-                    parameters.setVolume(1 / Float(tracks.count), at: .zero)
-                    return parameters
-                }
-                mixed.audioMix = mix
+        // and its clip was left alone. Without a number of channels asked for they all come as they are.
+        let channels = await SoundReader.channels(of: tracks)
+        // Several tracks are added together. Two tracks carrying the same voice would read 6 dB high and clip,
+        // so each is turned down by the number of tracks first.
+        let volume = 1 / Float(tracks.count), chosen = used
+        nonisolated(unsafe) let sources = tracks
+        return await SoundReader.apart { goesOn in
+            guard let sound = try? SoundReader.sound(of: sources, in: asset, range: range, channels: (channels ?? 1) > 2 ? nil : channels ?? 1, volume: volume) else { return .unreadable }
+            var meter: LevelAccumulator?
+            while goesOn(), let samples = sound.next() {
+                if meter == nil, sound.rate > 0 { meter = LevelAccumulator(rate: sound.rate, channels: sound.channels) }
+                samples.withUnsafeBufferPointer { meter?.add(interleaved: $0) }
             }
-            output = mixed
-        }
-        guard reader.canAdd(output) else { return .unreadable }
-        reader.add(output)
-        reader.timeRange = range
-        // Keep the number of reads going at once small: the caller runs eight. The system gives out 64 of these
-        // threads, and with all 64 waiting here nothing moves again.
-        // Reading waits on the system's decoder. Swift runs tasks on one thread per processor core, and when every
-        // one of those threads waits here the decoder never answers: the whole run stops. So wait on another thread.
-        nonisolated(unsafe) let source = reader, samples = output
-        let one = single, channels = many ? nil : count, chosen = used
-        return await withCheckedContinuation { continuation in
-            DispatchQueue.global(qos: .userInitiated).async {
-                var reading = drain(source, samples, channels: channels)
-                if case .measured(var levels) = reading {
-                    if one { levels = levels.playedFromOneChannel }
-                    levels.tracks = chosen
-                    reading = .measured(levels)
-                }
-                continuation.resume(returning: reading)
-            }
-        }
+            guard sound.isComplete else { return .unreadable }
+            guard var levels = meter?.finish() else { return .nothing }
+            if channels == 1 { levels = levels.playedFromOneChannel }
+            levels.tracks = chosen
+            return .measured(levels)
+        } ?? .unreadable
     }
 
     /// Which tracks count, for every file with something to measure in it. Settled once for all the stretches that are used
@@ -360,7 +325,7 @@ enum LevelMeter {
                 next += 1
                 group.addTask {
                     try Task.checkCancellation()
-                    let asset = AVURLAsset(url: file.url)
+                    let asset = SoundReader.open(file.url)
                     guard let tracks = try? await asset.loadTracks(withMediaType: .audio), tracks.count > 1 else { return (file.url, .all) }
                     let used = await sounding(tracks, of: asset, in: file.ranges)
                     // Stopped on the way, it has not looked at everything.
@@ -384,18 +349,15 @@ enum LevelMeter {
     /// ones counted when the tracks were turned down before mixing them: one microphone beside three empty inputs read
     /// 9 dB too quiet and was given far too high an Amount. Only files with several tracks come here, and as soon as a
     /// second track with sound turns up the looking stops: some 8 ms a clip for two live microphones.
-    private static func sounding(_ tracks: [AVAssetTrack], of asset: AVAsset, in ranges: [CMTimeRange]) async -> Tracks {
+    private static func sounding(_ tracks: [AVAssetTrack], of asset: AVURLAsset, in ranges: [CMTimeRange]) async -> Tracks {
         var only: AVAssetTrack?
         for track in tracks {
-            nonisolated(unsafe) let asset = asset, track = track
-            // Off Swift's own threads, as for every read (see `read`), and one stretch at a time: half an hour of recording
-            // with empty inputs takes seconds, and a run that is stopped must not wait for that.
+            nonisolated(unsafe) let track = track
             var sounds = false
             for range in ranges where !sounds {
-                if Task.isCancelled { return .all }
-                sounds = await withCheckedContinuation { continuation in
-                    DispatchQueue.global(qos: .userInitiated).async { continuation.resume(returning: holdsSound(track, of: asset, in: range)) }
-                }
+                // A run that is stopped, or that gets no more sound, does not look any further.
+                guard let found = await SoundReader.apart({ holdsSound(track, of: asset, in: range, $0) }) else { return .all }
+                sounds = found
             }
             guard sounds else { continue }
             if only != nil { return .all }
@@ -407,50 +369,16 @@ enum LevelMeter {
     /// Whether a track holds sound in a stretch: more than -70 dB on the whole, the line under which one side of a stereo
     /// clip counts as silent too. An input with nothing plugged in is not always quite empty, it can carry a faint hiss.
     /// A track that cannot be read by itself counts as sound, so the tracks are then mixed as before.
-    private static func holdsSound(_ track: AVAssetTrack, of asset: AVAsset, in range: CMTimeRange) -> Bool {
-        let output = AVAssetReaderTrackOutput(track: track, outputSettings: [
-            AVFormatIDKey: kAudioFormatLinearPCM, AVLinearPCMBitDepthKey: 16, AVLinearPCMIsFloatKey: false,
-            AVLinearPCMIsBigEndianKey: false, AVLinearPCMIsNonInterleaved: false,
-        ])
-        guard let reader = try? AVAssetReader(asset: asset), reader.canAdd(output) else { return true }
-        reader.add(output)
-        reader.timeRange = range
-        guard reader.startReading() else { return true }
-        var power = 0.0, frames = 0, whole = 0.0
-        while let buffer = output.copyNextSampleBuffer() {
-            if whole == 0, let format = CMSampleBufferGetFormatDescription(buffer), let description = CMAudioFormatDescriptionGetStreamBasicDescription(format) {
-                whole = range.duration.seconds * description.pointee.mSampleRate
-            }
-            guard let block = CMSampleBufferGetDataBuffer(buffer) else { continue }
-            var chunk = [Int16](repeating: 0, count: CMBlockBufferGetDataLength(block) / 2)
-            guard chunk.withUnsafeMutableBytes({ CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: $0.count, destination: $0.baseAddress!) }) == kCMBlockBufferNoErr else { continue }
-            for sample in chunk { power += Double(sample) * Double(sample) }
-            frames += CMSampleBufferGetNumSamples(buffer)
+    private static func holdsSound(_ track: AVAssetTrack, of asset: AVURLAsset, in range: CMTimeRange, _ goesOn: () -> Bool) -> Bool {
+        guard let sound = try? SoundTrack<Int16>(track, of: asset, in: range) else { return true }
+        var power = 0.0, frames = 0
+        while goesOn(), let samples = sound.next() {
+            for sample in samples { power += Double(sample) * Double(sample) }
+            frames += samples.count / sound.channels
             // Loud enough already, even if nothing but silence follows.
-            if whole > 0, power / (32768 * 32768) > 1e-7 * whole { reader.cancelReading(); return true }
+            if power / (32768 * 32768) > 1e-7 * range.duration.seconds * sound.rate { return true }
         }
-        return reader.status != .completed || power / (32768 * 32768) > 1e-7 * Double(frames)
-    }
-
-    /// `channels` is how many channels the samples come in. Nil goes by what the samples say themselves.
-    private static func drain(_ reader: AVAssetReader, _ output: AVAssetReaderOutput, channels count: Int?) -> Reading {
-        guard reader.startReading() else { return .unreadable }
-        var meter: LevelAccumulator?
-        var chunk = [Int16]()
-        while let buffer = output.copyNextSampleBuffer() {
-            if meter == nil, let format = CMSampleBufferGetFormatDescription(buffer), let description = CMAudioFormatDescriptionGetStreamBasicDescription(format),
-               description.pointee.mSampleRate > 0 {
-                meter = LevelAccumulator(rate: description.pointee.mSampleRate, channels: count ?? Int(description.pointee.mChannelsPerFrame))
-            }
-            guard let block = CMSampleBufferGetDataBuffer(buffer) else { continue }
-            let length = CMBlockBufferGetDataLength(block)
-            if chunk.count < length / 2 { chunk = [Int16](repeating: 0, count: length / 2) }
-            let copied = chunk.withUnsafeMutableBytes { CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: length, destination: $0.baseAddress!) }
-            guard copied == kCMBlockBufferNoErr else { continue }
-            chunk.withUnsafeBufferPointer { meter?.add(interleaved: UnsafeBufferPointer(rebasing: $0[0..<(length / 2)])) }
-        }
-        guard reader.status == .completed else { return .unreadable }
-        return meter?.finish().map { .measured($0) } ?? .nothing
+        return !sound.isComplete || power / (32768 * 32768) > 1e-7 * Double(frames)
     }
 
     static func decibels(_ value: Double) -> Double { value > 0 ? max(-120, 20 * log10(value)) : -120 }

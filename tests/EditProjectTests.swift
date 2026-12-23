@@ -1,5 +1,5 @@
+import AppKit
 import AVFoundation
-import Foundation
 
 /// Checks for the way from a copied timeline to the finished project file: what is read from the copy and taken into the cut,
 /// where the pieces begin and end, the tone over a word, the teaser, and the file itself. All on made-up footage. The last one
@@ -26,7 +26,9 @@ import Foundation
         planning()
         bleeping()
         teasers()
+        marking()
         writing()
+        many()
         try dressing()
         // More of them on demand, to look for something rare.
         random(Int(ProcessInfo.processInfo.environment["SHOOTS"] ?? "") ?? 400)
@@ -118,19 +120,31 @@ import Foundation
         copy.clip("Phone", phone, from: 14, seconds: 2, added: [("Glow", CopiedTimeline.settings("Glow", ["Amount": 3]))])
         // Switched on and left as it is. Of a clip on which it never was, a copy holds no settings for it.
         copy.clip("Phone", phone, from: 16, seconds: 2, effects: [("Stabilization", CopiedTimeline.settings("Stabilization", ["Translation Smooth": nil]))])
+        // Fitted into the frame in another way, as Final Cut 13.0 keeps it: on the clip, and on the picture in it there is nothing.
+        copy.clip("Phone", phone, from: 18, seconds: 2, effects: [("Spatial Conform", CopiedTimeline.settings("Spatial Conform", ["Type": 1])), ("Spatial Conform", CopiedTimeline.settings("Spatial Conform", [:]))])
         // A picture without sound can have a speed change too.
         copy.clip("Hands", phone, from: 20, seconds: 2, sound: false, effects: [("Retiming", CopiedTimeline.settings("Retiming", ["Time Map": 2]))])
         // Other pictures without sound lie in the storyline as they are, with nothing around them.
         copy.bare("Lake", phone, from: 30, seconds: 2, role: "B-Roll")
         let data = copy.clipboard, timeline = try MixTimeline(clipboard: data), clips = timeline.clips
-        expect(clips.count == 9 && timeline.transitions == 1 && timeline.titles.count == 1, "\(clips.count) clips, \(timeline.transitions) transitions, \(timeline.titles.count) titles")
-        guard clips.count == 9 else { return }
+        expect(clips.count == 10 && timeline.transitions == 1 && timeline.titles.count == 1, "\(clips.count) clips, \(timeline.transitions) transitions, \(timeline.titles.count) titles")
+        guard clips.count == 10 else { return }
         expect(clips[0].placement == MixPlacement(x: 12.5, y: -3, width: 1.4, height: 1.4) && clips[0].channels == [[1], [2]] && !clips[0].dressed, "moved, scaled and laid out: \(clips[0])")
         expect(abs(clips[0].sourceStart - 2) < 0.001 && clips[0].picture == nil, "where it begins: \(clips[0].sourceStart)")
-        expect(!clips[1].hasAudio && clips[1].media == nil && clips[1].picture.map { $0.media.identifier == "phone" && abs($0.start - 5) < 0.001 && !$0.retimed } == true && clips[7].picture?.retimed == true, "silent pictures: \(clips[1]) \(clips[7])")
-        expect(clips.filter(\.hasAudio).map { "\($0.role ?? "-") \($0.roles.sound ?? "-")" } == ["dialogue dialogue.Boom"] + Array(repeating: "dialogue dialogue", count: 5), "roles of the sound: \(clips.map(\.roles))")
-        expect(clips.map { $0.roles.picture ?? "-" } == ["video.Desk", "B-Roll", "video", "video", "video", "video", "video", "video", "B-Roll"], "roles of the picture: \(clips.map(\.roles))")
-        expect(clips.map(\.dressed) == [false, false, false, true, false, true, true, false, false] && clips[3].placement == nil, "what no field tells: \(clips.map(\.dressed))")
+        expect(!clips[1].hasAudio && clips[1].media == nil && clips[1].picture.map { $0.media.identifier == "phone" && abs($0.start - 5) < 0.001 && !$0.retimed } == true && clips[8].picture?.retimed == true, "silent pictures: \(clips[1]) \(clips[8])")
+        expect(clips.filter(\.hasAudio).map { "\($0.role ?? "-") \($0.roles.sound ?? "-")" } == ["dialogue dialogue.Boom"] + Array(repeating: "dialogue dialogue", count: 6), "roles of the sound: \(clips.map(\.roles))")
+        expect(clips.map { $0.roles.picture ?? "-" } == ["video.Desk", "B-Roll", "video", "video", "video", "video", "video", "video", "video", "B-Roll"], "roles of the picture: \(clips.map(\.roles))")
+        expect(clips.map(\.dressed) == [false, false, false, true, false, true, true, false, false, false] && clips[3].placement == nil, "what no field tells: \(clips.map(\.dressed))")
+        expect(clips.map(\.fit) == Array(repeating: nil, count: 7) + [.fill, nil, nil], "how they are fitted: \(clips.map(\.fit))")
+        // Fit, chosen again, is what is usual. Two that say different things, a number nobody knows and one that changes over time are not
+        // understood, and what is not understood is named.
+        for (types, fit, isNamed) in [([[:]], nil, false), ([["Type": 0.0]], nil, false), ([["Type": 2]], .unscaled, false), ([["Type": 2], ["Type": 2]], .unscaled, false), ([["Type": 1], ["Type": 2]], .fill, true), ([["Type": 3]], nil, true), ([["Size": 1]], nil, true)] as [([[String: Double?]], MixFit?, Bool)] {
+            var copy = CopiedTimeline(frame: "1/30", size: "1920, 1080", format: "FFVideoFormat1920x1080p30", color: 0x010101)
+            let file = copy.file("file", start: "0/1", length: "10/1", ["displayName": .string("File")], picture: ["pixelSpaceFrameBounds": .string("{{0, 0}, {1080, 1920}}"), "frameDuration": .string("1/30")])
+            copy.clip("File", file, from: 1, seconds: 2, effects: types.map { ("Spatial Conform", CopiedTimeline.settings("Spatial Conform", $0)) })
+            let clip = try MixTimeline(clipboard: copy.clipboard).clips.first, setting = try EditShoot(clipboard: copy.clipboard).recordings.first?.settings.first?.setting
+            expect(clip?.fit == fit && clip?.dressed == isNamed && setting?.fit == fit, "fitted as \(types): \(clip?.fit?.rawValue ?? "-"), \(clip?.dressed == true ? "" : "not ")named")
+        }
 
         let shoot = try EditShoot(clipboard: data)
         expect(shoot.format == "FFVideoFormat3840x2160p2997" && shoot.width == 3840 && shoot.height == 2160 && shoot.color == 0x091209 && shoot.frame == RationalTime(1001, 30000), "the project: \(shoot.format ?? "-") \(shoot.width) \(shoot.height)")
@@ -141,7 +155,7 @@ import Foundation
         expect(first.dropsFrames && first.color == 0x091209 && first.format == "FFVideoFormat3840x2160p2997" && first.frame == RationalTime(1001, 30000), "the desk: \(first)")
         expect(!second.dropsFrames && second.format == nil && second.frame == RationalTime(20, 1199) && second.width == 2160 && second.auxiliary == 33 && second.channels == 1 && second.rate == 44100, "the phone: \(second)")
         expect(third.format == "FFVideoFormat3840x2160p60" && third.frame == nil && third.color == nil && third.picture == RationalTime(100, 6000), "the one held upright: \(third)")
-        expect(shoot.left.map { EditShoot.count($0.count, $0.what) } == ["1 clip with a speed change", "effects on 3 clips", "1 title", "1 transition"], "what does not come along: \(shoot.left)")
+        expect(shoot.left.map { EditShoot.count($0.count, $0.what) } == ["1 clip with a speed change", "effects or picture settings on 3 clips", "1 title", "1 transition"], "what does not come along: \(shoot.left)")
 
         // A color profile stands for the numbers project files want. One without a name is left to the file.
         for (space, code) in [(CGColorSpace.itur_709, 0x010101), (CGColorSpace.sRGB, 0x010D01), (CGColorSpace.itur_2100_PQ, 0x091009), (CGColorSpace.displayP3, 0)] as [(CFString, Int64)] {
@@ -162,8 +176,8 @@ import Foundation
     }
 
     /// The same without its sound: taken off, or never there.
-    static func bare(_ file: String, _ from: Double, _ seconds: Double) -> MixClip {
-        clip(file, from, seconds) { ($0.hasAudio, $0.media, $0.sourceStart, $0.picture) = (false, nil, 0, (MediaReference(identifier: file), from, false)) }
+    static func bare(_ file: String, _ from: Double, _ seconds: Double, _ change: (inout MixClip) -> Void = { _ in }) -> MixClip {
+        clip(file, from, seconds) { ($0.hasAudio, $0.media, $0.sourceStart, $0.picture) = (false, nil, 0, (MediaReference(identifier: file), from, false)); change(&$0) }
     }
 
     /// What an edit makes of those clips, one after another. What hangs on them says itself where it is.
@@ -203,17 +217,21 @@ import Foundation
         expect(recordings(taken([clip("A", 0, 10), clip("A", 9.7, 0.2), clip("A", 10, 5)])) == ["A 0-15"], "nothing new in it")
         expect(recordings(taken([clip("A", 50, 20)])) == ["A 50-60"], "past the end of the file")
 
-        // Footage of 24 frames in a project of 25 runs 4 % faster, so 50 seconds show 52.083 of it, but no more than there is. What is
-        // added at a clip's end for that gives way to the clip that goes on there.
+        // Final Cut fits footage of 24 frames to a project of 25. It runs 4 % faster there, so 50 seconds show 52.083 of it, and its
+        // clock, which begins at timecode zero, says a place in the file that is minutes off.
         let film = file("A", start: RationalTime(3600, 1), seconds: 70, frame: RationalTime(100, 2400))
-        for (clips, wanted) in [([clip("A", 10, 50)], ["A 10-62.083"]), ([clip("A", 50, 50)], ["A 50-70"]), ([clip("A", 0, 50), clip("A", 50, 10) { $0.volume = 4 }], ["A 0-60.417"])] {
+        func faster(_ from: Double, _ seconds: Double, _ change: (inout MixClip) -> Void = { _ in }) -> MixClip {
+            clip("A", from, seconds) { ($0.sourceStart, $0.fitted) = ((3600 + from) * 0.96 - 3600, (1 / 0.96, 150)); change(&$0) }
+        }
+        for (clips, wanted, from) in [([faster(10, 50)], ["A 10-62.083"], [10.0]), ([faster(50, 50)], ["A 50-70"], [50.0]), ([faster(0, 48), faster(50, 9.6) { $0.volume = 4 }], ["A 0-60"], [0.0, 50.0])] {
             let shoot = taken(clips, from: [film], in: RationalTime(100, 2500))
-            expect(recordings(shoot) == wanted && shoot.recordings[0].settings.map(\.from) == clips.map(\.sourceStart), "24 frames in 25: \(recordings(shoot)), set from \(shoot.recordings[0].settings.map(\.from))")
+            expect(recordings(shoot) == wanted && shoot.recordings[0].settings.map { ($0.from * 1000).rounded() / 1000 } == from, "24 frames in 25: \(recordings(shoot)), set from \(shoot.recordings[0].settings.map(\.from))")
         }
-        let paces = [(24000, 1001, 2500, 100), (2400, 100, 2500, 100), (2500, 100, 2400, 100), (12000, 100, 24000, 1001), (6000, 100, 60000, 1001), (2400, 100, 3000, 100), (1199, 20, 60000, 1001), (3000, 100, 6000, 100)].map {
-            (EditShoot.pace(of: RationalTime($0.1, $0.0), in: RationalTime($0.3, $0.2)) * 100_000).rounded() / 100_000
-        }
-        expect(paces == [1.04271, 1.04167, 0.96, 0.999, 0.999, 1, 1, 1] && EditShoot.pace(of: nil, in: RationalTime(1, 30)) == 1, "how fast it runs: \(paces)")
+        // The same with the sound taken off and still there, in step with the picture.
+        let apart = taken([bare("A", 20, 10) { $0.fitted = (1 / 0.96, 150) }], hung: [faster(20, 10) { ($0.row, $0.audioOnly, $0.volume) = (.connected, true, 3) }], from: [film])
+        expect(recordings(apart) == ["A 20-30.417"] && apart.recordings[0].volume == 3 && apart.left.isEmpty, "24 frames in 25, detached: \(recordings(apart)) \(apart.left)")
+        let later = taken([bare("A", 0, 60) { $0.fitted = (1 / 0.96, 150) }], hung: [faster(5 / 0.96, 0) { ($0.row, $0.audioOnly, $0.start, $0.frames) = (.connected, true, 125, 1375) }], from: [film], in: RationalTime(100, 2500))
+        expect(recordings(later) == ["A 0-62.5"] && later.left.isEmpty, "the same with 5 seconds of the sound taken away: \(recordings(later)) \(later.left)")
 
         // How a clip is set belongs to its moments, and does not part a sentence that runs through a cut.
         let moved = MixPlacement(x: 10, y: 0, width: 1.5, height: 1.5)
@@ -262,7 +280,15 @@ import Foundation
         ], hung: [detached(0, 0, 3)], from: [file("A"), file("B"), file("Photo") { $0.isStill = true }])
         expect(recordings(shoot) == ["B 0-5 10-15"] && shoot.recordings[0].volume == 0 && shoot.seconds == 60, "what is left to cut of \(shoot.seconds) s: \(recordings(shoot)) at \(shoot.recordings[0].volume) dB")
         expect(left(shoot) == ["1 clip that could not be read", "2 clips that are switched off", "1 clip with a speed change", "1 compound, multicam or synchronized clip", "1 connected clip",
-                               "effects on 1 clip", "other takes of 1 audition", "1 still image", "2 titles or generators", "volume keyframes on 1 clip"], "named: \(left(shoot))")
+                               "effects or picture settings on 1 clip", "other takes of 1 audition", "1 still image", "2 titles or generators", "volume keyframes on 1 clip"], "named: \(left(shoot))")
+        // The three kinds of clips that hold clips, as they lie in a copy, one in the main storyline and one connected to a clip.
+        for kind in ClipFixture.Holding.allCases {
+            var copy = ClipFixture()
+            let film = copy.media("Original Media/talk.mov"), one = copy.clip("Inside", media: film, from: 0, seconds: 4), two = copy.clip("Inside too", media: film, from: 9, seconds: 4)
+            let main = copy.holding(kind, "Main", [one], seconds: 5), hung = copy.holding(kind, "Hung", [two], seconds: 3, at: (0, 52))
+            let shoot = try? EditShoot(clipboard: copy.timeline([main, copy.clip("Talk", media: film, from: 50, seconds: 8, hung: [hung])], seconds: 13)), named = shoot.map(left) ?? []
+            expect(named.contains("1 compound, multicam or synchronized clip") && named.contains("1 connected clip") && shoot?.recordings.contains { $0.name.hasPrefix("Inside") } == false, "\(kind): \(named)")
+        }
         // A clip is called what the editor called it. What an earlier edit had switched off has its words for a name.
         expect(taken([clip("A", 0, 5) { $0.name = "Best take" }, clip("B", 0, 5) { $0.name = "CUT · So this is" }]).recordings.map(\.name) == ["Best take", "B"], "names")
     }
@@ -288,7 +314,7 @@ import Foundation
         ]
         for test in cases {
             let shoot = shoot(test.project, [file("A", start: test.start, frame: test.frame)])
-            let pieces = EditPlanner.pieces(shoot, phrases: said([("Hello", test.line.0, test.line.1)]), decision: keep(1), rhythm: EditRhythm(pause: 0.85, ending: 0))
+            let pieces = EditPlanner.pieces(shoot, phrases: said([("Hello", test.line.0, test.line.1)]), decision: keep(1), rhythm: EditRhythm(pause: 0.85, glimpse: 0, ending: 0))
             expect(told(pieces) == [test.piece], "\(test.project) gives \(told(pieces))")
             let clip = file(of: project(shoot, pieces)).clips[0].element, conform = clip.elements(forName: "conform-rate").first
             expect(clip["start"] == test.clip && clip["duration"] == test.length, "\(test.project): it begins at \(clip["start"] ?? "-") and lasts \(clip["duration"] ?? "-")")
@@ -322,11 +348,11 @@ import Foundation
 
     /// At 25 frames a second, with 5 frames before a line and 10 after it, no piece under 10 frames, and 50 more after the last line.
     static func planning() {
-        let slow = EditRhythm(pause: 1, lead: 0.2, tail: 0.4, shortest: 0.4, ending: 2), frame = RationalTime(100, 2500), one = shoot(frame, [file("A")])
-        func check(_ wanted: [String], _ phrases: [EditPhrase], _ decision: EditDecision, in shoot: EditShoot? = nil, leaveCuts: Bool = false, _ what: String, line: Int = #line) {
-            let shoot = shoot ?? one, pieces = EditPlanner.pieces(shoot, phrases: phrases, decision: decision, rhythm: slow, leaveCuts: leaveCuts)
+        let slow = EditRhythm(pause: 1, held: 2, filled: 2, lead: 0.2, tail: 0.4, glimpse: 0, shortest: 0.4, ending: 2), frame = RationalTime(100, 2500), one = shoot(frame, [file("A")])
+        func check(_ wanted: [String], _ phrases: [EditPhrase], _ decision: EditDecision, in shoot: EditShoot? = nil, by rhythm: EditRhythm? = nil, leaveCuts: Bool = false, _ what: String, line: Int = #line) {
+            let shoot = shoot ?? one, rhythm = rhythm ?? slow, pieces = EditPlanner.pieces(shoot, phrases: phrases, decision: decision, rhythm: rhythm, leaveCuts: leaveCuts)
             expect(told(pieces) == wanted, "\(what): \(told(pieces))", line: line)
-            let wrong = broken(pieces, shoot, phrases, decision, slow, leaveCuts: leaveCuts)
+            let wrong = broken(pieces, shoot, phrases, decision, rhythm, leaveCuts: leaveCuts)
             expect(wrong.isEmpty, "\(what): \(wrong)", line: line)
         }
         let three = said([("One", 10, 12), ("Two", 12.5, 14), ("Three", 17, 18)])
@@ -344,8 +370,25 @@ import Foundation
         check(["0: 245-303", "0: 350-460"], said([("One", 10, 12), ("Two", 12.1, 14), ("Three", 14.04, 16)]), keep(1, 3), "close beside a line that goes")
         check(["0: 495-565"], said([("That is it", 20, 22), ("Was that good", 22.6, 25)]), keep(1), "after the last line")
         check(["0: 495-590"], said([("That is it", 20, 22), ("a laugh", 23.2, 23.4), ("Was that good", 23.6, 25)]), keep(1, 2), "after the last line and a laugh")
-        // The picture runs on after a line for as long as was asked, but not into what comes next.
-        check(["0: 245-385", "0: 495-1085"], said([("One", 10, 12), ("Two", 20, 21), ("Three", 40, 41)]), keep(1, 2, 3, hold: [1: 3, 2: 100]), "held")
+        // A pause in which something is to be seen may be up to two seconds long. Longer ones go, and nothing runs on into them.
+        let near = said([("One", 10, 12), ("Two", 13.8, 15)])
+        check(["0: 245-435"], near, keep(1, 2, hold: [1: 3]), "held")
+        check(["0: 245-310", "0: 340-435"], near, keep(1, 2, hold: [2: 3]), "not held")
+        check(["0: 245-310", "0: 348-435"], said([("One", 10, 12), ("Two", 14.12, 15)]), keep(1, 2, hold: [1: 8]), "too long to be held")
+        check(["0: 245-310", "0: 340-435"], said([("One", 10, 12), ("But", 12.95, 13.05), ("Two", 13.8, 15)]), keep(1, 3, hold: [1: 8]), "held, with a line in it that goes")
+        // So may one with a noise in it, when it is never quiet for longer than a pause may be.
+        check(["0: 245-435"], said([("One", 10, 12), ("a click", 12.9, 13), ("Two", 13.8, 15)]), keep(1, 3), "a click in the middle")
+        check(["0: 245-310", "0: 340-435"], said([("One", 10, 12), ("a click", 12.1, 12.2), ("Two", 13.8, 15)]), keep(1, 3), "a click at the beginning")
+        check(["0: 45-85", "0: 245-435"], said([("One", 2, 3), ("Two", 10, 12), ("a click", 12.9, 13), ("Three", 13.8, 15)]), keep(1, 2, 4), "a click after a long silence")
+        check(["0: 245-310", "0: 348-435"], said([("One", 10, 12), ("a click", 13, 13.2), ("Two", 14.12, 15)]), keep(1, 3), "too long, with a click")
+        // A short line gets more of the silence around it, up to the next sound: the same on both sides, or more where there is some.
+        var long = slow
+        long.glimpse = 2
+        let far = ("Later", 40.0, 41.0)
+        check(["0: 230-280", "0: 995-1085"], said([("Yes", 10, 10.2), far]), keep(1, 2), by: long, "a glimpse")
+        check(["0: 240-290", "0: 995-1085"], said([("a knock", 9.4, 9.6), ("Yes", 10, 10.2), far]), keep(2, 3), by: long, "a glimpse after a knock")
+        check(["0: 210-260", "0: 995-1085"], said([("Yes", 10, 10.2), ("No", 10.4, 12), far]), keep(1, 3), by: long, "a glimpse before a line that goes")
+        check(["0: 245-265", "0: 995-1085"], said([("a knock", 9, 9.8), ("Yes", 10, 10.2), ("a knock", 10.6, 12), far]), keep(2, 4), by: long, "a glimpse between two sounds")
         // A word between two lines that go, with no pause at all, is a piece of 10 frames all the same.
         check(["0: 300-310"], said([("One", 10, 12), ("Yes", 12, 12.04), ("Two", 12.04, 14)]), keep(2), "a short word")
         // Nothing beyond the ends of the file, or of what was selected.
@@ -414,7 +457,8 @@ import Foundation
             let tones = clip.element.elements(forName: "asset-clip"), isBleeped = [1, 4, 6, 9].contains(index)
             expect(tones.isEmpty != isBleeped && (clip.element.elements(forName: "adjust-volume").first?["amount"] == "-96dB") == isBleeped, "clip \(index): \(tones.count) tones")
             guard isBleeped else { continue }
-            expect(clip.element.elements(forName: "audio-channel-source").isEmpty, "no other setting on a silent clip")
+            // The rest of its settings stays, for whoever wants the word back.
+            expect(clip.element.elements(forName: "audio-channel-source").map { $0.all("*").map { $0["amount"] } } == (index == 9 ? [] : [[index == 1 ? "30" : "40"]]), "clip \(index): what else is set on a silent clip")
             expect(tones.count == (clip.frames + 4) / 5 && tones.allSatisfy { ($0["enabled"] == "0") == (index == 9) }, "\(tones.count) tones for \(clip.frames) frames")
             let long = tones.reduce(0) { $0 + ((ProjectFile.time($1["duration"])?.seconds ?? 0) * 25).rounded() }
             expect(Int(long) == clip.frames, "tones of \(long) frames for \(clip.frames)")
@@ -470,6 +514,16 @@ import Foundation
         lamps.look = CaptionStyle(size: 200)
         let sizes = file(of: lamps).all("//text-style-def/text-style").map { $0["fontSize"] }
         expect(sizes == ["154.167", "308.333"], "a title of the same size beside large captions, or it would reach over the edge: \(sizes)")
+        // In an upright frame the words are fitted between its sides (`CaptionStyle.share`), and a card keeps its distance from them.
+        var tall = lamps
+        (tall.shoot.width, tall.shoot.height, tall.look) = (1080, 1920, CaptionStyle())
+        written = file(of: tall)
+        let looks = written.all("//text-style-def/text-style").map { "\($0["fontSize"] ?? "?") \($0["strokeWidth"] ?? "?")" }
+        let sides = written.all("//title/param").filter { ["Left Margin", "Right Margin", "Bottom Margin"].contains($0["name"] ?? "") }.map { $0["value"] ?? "?" }
+        expect(looks == ["86.7188 -10.3125", "86.7188 -10.3125"] && sides == ["-544.219", "544.219", "-992", "-544.219", "544.219", "-992"], "upright: \(looks), between \(sides)")
+        tall.card = EditProject.Card(name: "coming up", file: URL(fileURLWithPath: "/tmp/coming up.png"), width: 3840, height: 2160)
+        tall.card?.position = "-42.8 40.9"
+        expect(file(of: tall).all("//adjust-transform").map { $0["position"] } == ["-13.5422 40.9"], "a card in an upright frame: \(file(of: tall).all("//adjust-transform").map { $0["position"] ?? "?" })")
         // Neither card nor title: the teaser alone, and nothing in the file that points to a title.
         (lamps.captions, lamps.hasTitle) = ([], false)
         written = file(of: lamps)
@@ -478,6 +532,66 @@ import Foundation
         lamps.tone = .init(name: "Bleep", file: URL(fileURLWithPath: "/tmp/Bleep.wav"), seconds: 10, channels: 1, rate: 48000)
         lamps.bleep([2: [EditStretch(start: 15.5, end: 16.4)]])
         expect(told(lamps.pieces)[2...4] == ["0: 450-465 teaser", "0: 465-492 teaser tone", "0: 492-500 teaser"] && file(of: lamps).all("//sequence/spine/transition").first?["duration"] == "4/15s", "after a tone: \(told(lamps.pieces))")
+    }
+
+    // MARK: Marks where something went
+
+    /// What is not in the timeline any more leaves a mark at the beginning of what comes after it: a line that was said only once, and
+    /// shots in which nobody speaks. The report names the same ones, at the same places.
+    static func marking() {
+        typealias Clip = (name: String, seconds: Double, lines: [(text: String, start: Double, end: Double)])
+        /// The marks of a cut in which every line stays but those of `once`: "65: Cut: …", with the frame of the new project.
+        func check(_ wanted: [String], _ clips: [Clip], once: [[Int]: String] = [:], opening: [Int] = [], leaveCuts: Bool = false, _ what: String, line: Int = #line) {
+            let shoot = shoot(RationalTime(100, 2500), clips.map { file($0.name, seconds: $0.seconds) })
+            var phrases = [EditPhrase](), decision = EditDecision()
+            for (index, clip) in clips.enumerated() { phrases += said(clip.lines, in: index, from: phrases.count + 1, until: clip.seconds) }
+            decision.keep = Set(phrases.filter { !$0.isSilent }.map(\.id)).subtracting(once.keys.joined())
+            (decision.opening, decision.once) = (opening, once.sorted { $0.key[0] < $1.key[0] }.map { .init(ids: $0.key, why: $0.value) })
+            let rhythm = EditRhythm(pause: 1, lead: 0.2, tail: 0.4, glimpse: 0, shortest: 0.4, ending: 0)
+            let pieces = EditPlanner.joined(EditPlanner.opening(shoot, phrases: phrases, decision: decision, rhythm: rhythm), EditPlanner.pieces(shoot, phrases: phrases, decision: decision, rhythm: rhythm, leaveCuts: leaveCuts))
+            var project = Self.project(shoot, pieces)
+            AIEdit.label(&project, phrases: phrases, decision: decision)
+            let marks = file(of: project, line: line).clips.flatMap { clip in
+                clip.element.elements(forName: "marker").map { "\(clip.offset - clip.start + Int(((ProjectFile.time($0["start"])?.seconds ?? 0) * 25).rounded())): \($0["value"] ?? "-")" }
+            }
+            expect(marks == wanted, "\(what): \(marks)", line: line)
+            // The report has the same shots in its list. Of a long row a mark names the first twenty.
+            let report = EditReport(project: "Lamps", name: "Lamps", event: "Desk", style: .tech, mind: "Claude", shoot: shoot, phrases: phrases, decision: decision, pieces: pieces, leaveCuts: leaveCuts).text
+            let listed = report.components(separatedBy: "\nSHOTS IN WHICH NOBODY SPEAKS").dropFirst().first?.components(separatedBy: "\n\n")[0].components(separatedBy: "\n").dropFirst().filter { $0.hasSuffix(" long") }.map { $0.trimmingCharacters(in: .whitespaces).components(separatedBy: "  ").last! } ?? []
+            let named = marks.compactMap { $0.components(separatedBy: "in which nobody speaks – ").dropFirst().first }.flatMap { $0.components(separatedBy: "; ").filter { $0.hasSuffix(" long") } }
+            expect(leaveCuts ? named.isEmpty : named == Array(listed.prefix(20)), "\(what): the report names \(listed), the marks \(named)", line: line)
+            // So it has the lines, each where its mark is, with the second of the clip in which it begins.
+            for cut in decision.once {
+                let said = phrases.filter { cut.ids.contains($0.id) && !$0.isSilent }, words = said.map(\.text).joined(separator: " ")
+                let mark = marks.first { $0.hasSuffix(cut.why.isEmpty ? "“\(words)”" : cut.why) }.flatMap { Int($0.prefix { $0 != ":" }) } ?? -1
+                let entry = "\n  \(EditReport.clock(Double(mark) / 25))  “\(words)”\(cut.why.isEmpty ? "" : "\n        \(cut.why)") (\(clips[said[0].recording].name) \(EditReport.clock(said[0].stretch.start)))\n"
+                expect(mark >= 0 && report.contains(entry), "\(what): the mark at \(mark), but not \(entry) in \(report)", line: line)
+            }
+        }
+        // A line of two seconds makes a piece of 65 frames.
+        let one = ("A", 10.0, [("One", 1.0, 3.0)]) as Clip, two = ("E", 10.0, [("Two", 5.0, 7.0)]) as Clip, bench = ("bench", 20.0, []) as Clip, hands = ("hands", 7.0, [("a knock", 3.0, 4.0)]) as Clip, scrap = ("scrap", 0.5, []) as Clip
+        check([], [one, two], "nothing went")
+        check(["65: Cut: a shot in which nobody speaks – bench, 0:20 long"], [one, bench, two], "one shot")
+        check(["65: Cut: 2 shots in which nobody speaks – bench, 0:20 long; hands, 0:07 long"], [one, bench, scrap, hands, two], "two in a row, and a scrap nobody looks for")
+        check(["0: Cut: a shot in which nobody speaks – bench, 0:20 long", "65: Cut: a shot in which nobody speaks – hands, 0:07 long"], [bench, one, hands, two], "at the beginning and in the middle")
+        check(["65: Cut: a shot in which nobody speaks – bench, 0:20 long"], [bench, one, two], opening: [2], "at the beginning, after a teaser")
+        check(["129: Cut: 2 shots in which nobody speaks – bench, 0:20 long; hands, 0:07 long"], [one, two, bench, hands], "at the end")
+        // Lines that went at the same place have marks of their own, in the order in which it was shot, each on a frame of its own.
+        let gone = ("A", 10.0, [("One", 1.0, 3.0), ("Gone", 6.0, 8.0)]) as Clip, late = ("E", 10.0, [("Late", 1.0, 2.0), ("Two", 5.0, 7.0)]) as Clip
+        check(["65: Cut: “Gone” – said better later", "66: Cut: a shot in which nobody speaks – bench, 0:20 long", "67: Cut: “Late”"], [gone, bench, late], once: [[2]: "said better later", [3]: ""], "beside lines that went")
+        check(["62: Cut: “Gone” – no", "63: Cut: a shot in which nobody speaks – bench, 0:20 long", "64: Cut: “Two” – no"], [gone, bench, two], once: [[2]: "no", [3]: "no"], "at the end, beside lines that went")
+        // A whole afternoon without a word is one mark, and not one that takes all evening to read.
+        let shots = (1...23).map { ("shot \($0)", 5.0, []) as Clip }
+        check(["65: Cut: 23 shots in which nobody speaks – \((1...20).map { "shot \($0), 0:05 long; " }.joined())and 3 more"], [one] + shots + [two], "23 in a row")
+        // A cut can begin with a noise, seconds before its first line. It is about the line.
+        let cough = ("A", 30.0, [("One", 1.0, 3.0), ("a cough", 8.0, 9.0), ("Gone", 14.0, 16.0), ("Far", 16.4, 19.0), ("Two", 25.0, 27.0)]) as Clip
+        check(["65: Cut: “Gone Far” – no"], [cough], once: [[2, 3, 4]: "no"], "after a noise")
+        // A scrap can be over within the frame in which the line after it begins. It was before that line all the same.
+        for start in [4.99, 5] { check(["65: Cut: “Uh” – no"], [("A", 10, [("One", 1, 3), ("Uh", start, 5.03), ("Two", 5.03, 7)])], once: [[2]: "no"], "a scrap from \(start) s, right before a line") }
+        // Left in the timeline they are there themselves, and a line has its reason on it, right where it begins: the clip can hold
+        // several.
+        check(["252: a side story"], [("A", 10, [("One", 0.2, 9.8)]), ("E", 10, [("Late", 0.2, 9.8)]), bench], once: [[2]: "a side story"], leaveCuts: true, "with the cuts left in")
+        check(["67: a side story", "127: no"], [cough], once: [[2, 3]: "a side story", [4]: "no"], leaveCuts: true, "two lines on one clip, after a noise")
     }
 
     // MARK: The file
@@ -516,7 +630,7 @@ import Foundation
         // How the clips were set. A piece over a cut between two that were set differently is cut there again, unless a balance has
         // made that difference go away.
         let moved = MixPlacement(x: 12.5, y: -3, width: 1.4, height: 1.4)
-        var shoot = taken([clip("A", 0, 10) { ($0.volume, $0.role, $0.audioOnly) = (-3.004, "Müller", true) }, clip("A", 10, 10) { ($0.loudness, $0.loudnessAmount, $0.placement, $0.channels) = (true, 30, moved, [[1], [2]]); $0.roles = ("dialogue.Boom & co", "B-Roll") }, clip("A", 20, 10) { ($0.volume, $0.loudness, $0.loudnessAmount, $0.channels) = (-96, true, 30, [[2]]) }])
+        var shoot = taken([clip("A", 0, 10) { ($0.volume, $0.role, $0.audioOnly) = (-3.004, "Müller", true) }, clip("A", 10, 10) { ($0.loudness, $0.loudnessAmount, $0.placement, $0.fit, $0.channels) = (true, 30, moved, .fill, [[1], [2]]); $0.roles = ("dialogue.Boom & co", "B-Roll") }, clip("A", 20, 10) { ($0.volume, $0.loudness, $0.loudnessAmount, $0.channels) = (-96, true, 30, [[2]]) }])
         var project = Self.project(shoot, [EditPiece(recording: 0, first: 240, end: 360, phrases: [1]), EditPiece(recording: 1, first: 600, end: 900, phrases: [])])
         project.captions = [EditCaption(piece: 0, first: 310, end: 340, text: "\"One\"")]
         /// "240+60 -3dB Müller": where in its file a clip begins, its frames, and everything that is set.
@@ -525,21 +639,30 @@ import Foundation
                 var words = ["\(clip.start)+\(clip.frames)"]
                 if clip.element.elements(forName: "adjust-blend").first?["amount"] == "0" { words.append("unseen") }
                 if let volume = clip.element.elements(forName: "adjust-volume").first { words.append(volume["amount"] ?? "-") }
+                if let fit = clip.element.elements(forName: "adjust-conform").first { words.append(fit["type"] ?? "-") }
                 if let place = clip.element.elements(forName: "adjust-transform").first { words.append("at \(place["position"] ?? "-") x \(place["scale"] ?? "-")") }
                 for source in clip.element.elements(forName: "audio-channel-source") { words.append("[\(source["srcCh"] ?? "-"):" + source.all("*").map { " " + ($0["amount"] ?? "-") }.joined() + "]") }
                 return (words + ["audioRole", "videoRole"].compactMap { clip.element[$0] }).joined(separator: " ")
             }
             expect(found == wanted, "\(what): \(found)", line: line)
         }
-        check(["240+60 unseen -3dB Müller", "300+60 at 12.5 -3 x 1.4 1.4 [1: 30] [2: 30] dialogue.Boom & co B-Roll", "600+300 -96dB dialogue"], "as they were set")
+        check(["240+60 unseen -3dB Müller", "300+60 fill at 12.5 -3 x 1.4 1.4 [1: 30] [2: 30] dialogue.Boom & co B-Roll", "600+300 -96dB [2: 30] dialogue"], "as they were set")
         expect(file(of: project).clips[1].element.elements(forName: "title").count == 1, "the caption is on the part it begins in")
         project.sounds = [0: .init(volume: 6.1, loudness: 45, uniformity: 100)]
-        check(["240+60 unseen [1, 2: 45 6.1dB] Müller", "300+60 at 12.5 -3 x 1.4 1.4 [1: 45 6.1dB] [2: 45 6.1dB] dialogue.Boom & co B-Roll", "600+300 -96dB dialogue"], "balanced")
+        // The volume is on the clip, where the inspector and the balance commands look for it, and on no channel.
+        check(["240+60 unseen 6.1dB [1, 2: 45] Müller", "300+60 6.1dB fill at 12.5 -3 x 1.4 1.4 [1: 45] [2: 45] dialogue.Boom & co B-Roll", "600+300 -96dB [2: 30] dialogue"], "balanced")
         shoot = taken([clip("A", 0, 10) { $0.volume = -3 }, clip("A", 10, 10) { $0.volume = 5 }])
         project = Self.project(shoot, [EditPiece(recording: 0, first: 240, end: 360, phrases: []), EditPiece(recording: 0, first: 200, end: 302, phrases: [])])
         check(["240+60 -3dB dialogue", "300+60 5dB dialogue", "200+102 -3dB dialogue"], "no clip of two frames")
         project.sounds = [0: .init(volume: 0, loudness: 20), 1: .init(volume: -0.001)]
         check(["240+120 [1, 2: 20] dialogue", "200+102 dialogue"], "one clip again after a balance")
+        // No cut goes through a tone because the sound was set differently from there on. What is set is that of its beginning.
+        shoot = taken([clip("A", 0, 10) { ($0.loudness, $0.loudnessAmount, $0.voiceIsolation, $0.isolationAmount) = (true, 30, true, 40) }, clip("A", 10, 10) { ($0.volume, $0.channels) = (5, [[2]]) }])
+        project = Self.project(shoot, [EditPiece(recording: 0, first: 240, end: 360, phrases: [], isBleeped: true)])
+        project.tone = .init(name: "Bleep", file: URL(fileURLWithPath: "/tmp/Bleep.wav"), seconds: 9, channels: 1, rate: 48000, start: 0)
+        check(["240+120 -96dB [1, 2: 30 40] dialogue"], "one clip under a tone")
+        project.sounds = [0: .init(volume: 2, loudness: 45, isolation: 60)]
+        check(["240+120 -96dB [1, 2: 45 60] dialogue"], "one clip under a tone, balanced")
 
         // Files of other kinds. A picture has to have a frame rate, or Final Cut refuses the whole project.
         shoot = Self.shoot(RationalTime(100, 2500), [
@@ -566,6 +689,42 @@ import Foundation
         project.marks = [("a", 0, 5), ("b", 0, 5), ("c", 0, 10), ("d", 0, 500), ("1", 1, 200), ("2", 1, 200), ("3", 1, 200), ("4", 1, 200)].map { .init(piece: $0.1, frame: $0.2, text: $0.0) }
         let marks = file(of: project).clips.map { clip in clip.element.elements(forName: "marker").map { "\($0["value"] ?? "-") \(Int(((ProjectFile.time($0["start"])?.seconds ?? 0) * 25).rounded()))" } }
         expect(marks == [["a 5", "b 6", "c 12", "d 104"], ["1 200", "2 201", "3 / 4 202"]], "marks: \(marks)")
+
+        // How Final Cut takes the file in: into the library it names, the footage left where it is, and without a window for every warning.
+        let options = file(of: project).all("/fcpxml/import-options/option").map { "\($0["key"] ?? "-"): \($0["value"] ?? "-")" }
+        expect(options == ["library location: \(project.library.absoluteString)", "copy assets: 0", "suppress warnings: 1"], "how it is taken in: \(options)")
+    }
+
+    /// How often a font is looked up meanwhile.
+    static func lookups(_ work: () -> Void) -> Int {
+        typealias Lookup = @convention(c) (AnyObject, Selector, NSString, CGFloat) -> NSFont?
+        guard let method = class_getClassMethod(NSFont.self, NSSelectorFromString("fontWithName:size:")) else { return -1 }
+        let usual = method_getImplementation(method), selector = method_getName(method)
+        var count = 0
+        let counted: @convention(block) (AnyObject, NSString, CGFloat) -> NSFont? = { kind, name, size in count += 1; return unsafeBitCast(usual, to: Lookup.self)(kind, selector, name, size) }
+        method_setImplementation(method, imp_implementationWithBlock(counted))
+        defer { method_setImplementation(method, usual) }
+        work()
+        return count
+    }
+
+    /// Three hours of talk, with 8,000 captions. Only the main thread can look up fonts, and writing the file holds it up meanwhile.
+    static func many() {
+        func long(_ pieces: Int, captions: Int) -> EditProject {
+            let shoot = shoot(RationalTime(100, 3000), [file("A", seconds: Double(pieces) * 4)])
+            var project = Self.project(shoot, (0..<pieces).map { EditPiece(recording: 0, first: $0 * 120, end: $0 * 120 + 90, phrases: [], isOpening: $0 == 0) })
+            project.captions = (0..<captions).map { number in EditCaption(piece: number * pieces / captions, first: number * pieces / captions * 120 + number % 3 * 30, end: number * pieces / captions * 120 + number % 3 * 30 + 25, text: "\"Line \(number)\"") }
+            return project
+        }
+        let few = lookups { _ = long(10, captions: 1).document() }, some = lookups { _ = long(10, captions: 25).document() }
+        expect(few > 0 && some == few, "the font is looked up \(few) times for one caption, \(some) times for 25")
+        // Measured against looking for something through all of the text once: that is what must not be done for every piece, and nothing
+        // like it for every caption either. It takes a fifth of that. The best of three, because the Mac can be busy with something else.
+        let project = long(3_000, captions: 8_000), clock = ContinuousClock()
+        var text = "", took = Duration.seconds(60)
+        for _ in 0..<3 { took = min(took, clock.measure { text = project.document() }) }
+        let search = clock.measure { expect(!text.contains("nowhere to be found"), "") }
+        expect(text.components(separatedBy: "<title ").count > 8_000 && took < search, "8,000 captions take \(took), looking through their text once \(search)")
     }
 
     // MARK: What is laid over a cut
@@ -631,6 +790,7 @@ import Foundation
         let samples = Array(UnsafeBufferPointer(start: buffer.floatChannelData![0], count: Int(buffer.frameLength))), waves = zip(samples, samples.dropFirst()).filter { $0 < 0 && $1 >= 0 }.count
         expect(samples.count == 480_000 && abs((samples.max() ?? 0) - 0.488) < 0.002 && waves == 9_999, "\(samples.count) samples up to \(samples.max() ?? 0), \(waves) waves")
         expect((try? Data(contentsOf: tone.file).count) == 960_044, "nothing before or behind the sound")
+        expect(tone.volume == -11, "the made one is laid down at \(tone.volume) dB")
         // It is made once. One that cannot be played is made again.
         func number() -> Int? { (try? files.attributesOfItem(atPath: tone.file.path)[.systemFileNumber]) as? Int }
         let made = number()
@@ -647,6 +807,20 @@ import Foundation
             defaults.own["bleepSound"] = name
             let found = EditDress.tone(in: library, defaults: defaults, folder: own)
             expect(found?.name == wanted && (wanted == "Bleep" || (found?.rate == 44100 && found?.seconds == 1)), "the sound “\(name)” is \(found?.name ?? "none")")
+        }
+        // Every tone is as loud in the video, whatever its file is like. One channel is played at half its strength on each side.
+        defaults.own["bleepSound"] = "level"
+        for (channels, loud, wanted) in [(1, 0.5, -11.0), (2, 0.5, -17), (1, 0.25, -5), (2, 0.05, 3), (2, 0.005, 12), (2, 0, -11)] {
+            let file = media[0].appendingPathComponent("level.wav"), format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 48000, channels: AVAudioChannelCount(channels), interleaved: false)!
+            let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 96_000)!
+            buffer.frameLength = 96_000
+            for channel in 0..<channels { for frame in 0..<96_000 { buffer.floatChannelData![channel][frame] = Float(loud * sin(2 * .pi * 1000 * Double(frame) / 48000)) } }
+            do {
+                let sound = try AVAudioFile(forWriting: file, settings: [AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: 48000, AVNumberOfChannelsKey: channels, AVLinearPCMBitDepthKey: 32, AVLinearPCMIsFloatKey: true])
+                try sound.write(from: buffer)
+            }
+            let found = EditDress.tone(in: library, defaults: defaults, folder: own)
+            expect(found?.name == "level" && found?.volume == wanted, "a tone of \(channels) channels as loud as \(loud) is laid down at \(found?.volume ?? -99) dB, not \(wanted)")
         }
     }
 }
@@ -704,8 +878,9 @@ struct ProjectFile {
 
     /// Children in the order Final Cut's description gives, as far as this app writes them.
     private static let order: [String: [String]] = [
-        "asset-clip": ["conform-rate", "adjust-transform", "adjust-blend", "adjust-volume", "spine asset-clip title", "marker", "audio-channel-source", "filter-video"],
-        "audio-channel-source": ["adjust-loudness", "adjust-voiceIsolation", "adjust-volume"],
+        "asset-clip": ["conform-rate", "adjust-conform", "adjust-transform", "adjust-blend", "adjust-volume", "spine asset-clip title", "marker", "audio-channel-source", "filter-video"],
+        // A volume would be allowed in here, but it is not the clip's.
+        "audio-channel-source": ["adjust-loudness", "adjust-voiceIsolation"],
         "title": ["param", "text", "text-style-def", "adjust-transform"],
         "transition": ["filter-video", "filter-audio"],
         "resources": ["format asset effect"],
@@ -875,15 +1050,18 @@ extension EditProjectTests {
                 if dice.chance(0.1) { asset.hasVideo = false } else if dice.chance(0.05) { asset.hasAudio = false }
                 assets[identifier] = asset
             }
-            let asset = assets[identifier]!, whole = Int((asset.length.seconds / timeline.frameSeconds).rounded(.down)), pace = EditShoot.pace(of: asset.picture, in: timeline.frame)
+            // Now and then Final Cut has fitted the footage to the project's frame rate. Then a clip shows a little more or less of it
+            // than it is long, and has a clock of its own.
+            let asset = assets[identifier]!, pace = dice.chance(0.3) ? dice.one(of: [1 / 1.001, 1.001, 24.0 / 25, 25.0 / 24]) : 1
+            let whole = Int((asset.length.seconds / timeline.frameSeconds / pace).rounded(.down))
             var at = dice.chance(0.5) ? 0 : dice.below(max(1, whole / 3)), setting = EditSetting(role: "dialogue")
             let isSilent = dice.chance(0.1) || !asset.hasAudio
             for _ in 0..<(dice.chance(0.4) ? 1 : 1 + dice.below(6)) where at < whole {
                 let long = dice.chance(0.3) ? whole - at : min(whole - at, 1 + dice.below(max(1, whole / 2)))
                 var clip = MixClip(id: "\(timeline.clips.count)", name: asset.name, row: .main, start: timeline.totalFrames, frames: long)
                 clip.media = MediaReference(identifier: identifier, relativePath: "Original Media/\(identifier).mov")
-                let from = Double(at) * timeline.frameSeconds
-                clip.sourceStart = from
+                let from = Double(at) * timeline.frameSeconds * pace, first = asset.start.seconds
+                (clip.sourceStart, clip.fitted) = ((first + from) / pace - first, (pace, first * (pace - 1)))
                 at += long + (dice.chance(0.5) ? 0 : dice.below(60))
 
                 // One that cannot be cut, whatever file it shows.
@@ -903,6 +1081,7 @@ extension EditProjectTests {
                 if dice.chance(0.2) { (setting.loudness, setting.uniformity) = dice.one(of: [(nil, 50), (30, 50), (45, 100)]) }
                 if dice.chance(0.2) { setting.isolation = dice.one(of: [nil, 60]) }
                 if dice.chance(0.2) { setting.placement = dice.one(of: [nil, MixPlacement(x: 12.5, y: -3, width: 1.4, height: 1.4), MixPlacement(x: 0, y: 0, width: 1.1, height: 1.1)]) }
+                if dice.chance(0.1) { setting.fit = dice.one(of: [nil, .fill, .unscaled]) }
                 if dice.chance(0.1) { setting.isUnseen = asset.hasVideo && dice.chance(0.5) }
                 if dice.chance(0.2), asset.channels > 1 { setting.channels = dice.one(of: [nil, [[2]], (1...asset.channels).map { [$0] }]) }
                 if dice.chance(0.2) { (setting.role, setting.videoRole) = dice.one(of: [("dialogue", nil), ("dialogue.Müller & Co", "video"), ("Interview", "B-Roll")]) }
@@ -912,20 +1091,20 @@ extension EditProjectTests {
                     (clip.loudness, clip.loudnessAmount, clip.loudnessUniformity) = (setting.loudness != nil, setting.loudness ?? (dice.chance(0.3) ? 20 : nil), setting.uniformity)
                     (clip.voiceIsolation, clip.isolationAmount) = (setting.isolation != nil, setting.isolation)
                 }
-                (clip.placement, clip.roles.picture) = (setting.placement, setting.videoRole)
-                let to = min(asset.length.seconds, from + Double(long) * timeline.frameSeconds * max(1, pace))
+                (clip.placement, clip.fit, clip.roles.picture) = (setting.placement, setting.fit, setting.videoRole)
+                let to = min(asset.length.seconds, from + Double(long) * timeline.frameSeconds * pace)
                 var source = Source(file: identifier, shows: EditStretch(start: from, end: to), setting: setting)
                 if isSilent || dice.chance(0.1) {
                     // Only a picture. Its sound can be there as a clip of its own.
                     let reference = clip.media!, start = clip.sourceStart
-                    (clip.hasAudio, clip.media, clip.sourceStart, clip.picture) = (false, nil, 0, (reference, start, false))
+                    (clip.hasAudio, clip.media, clip.sourceStart, clip.picture) = (false, nil, 0, (reference, from, false))
                     source.setting.isUnseen = false
                     if asset.hasAudio, dice.chance(0.5) {
                         var own = MixClip(id: "sound \(clip.id)", name: asset.name, row: .connected, start: clip.start, frames: long)
-                        (own.media, own.sourceStart, own.audioOnly) = (reference, start, true)
+                        (own.media, own.sourceStart, own.audioOnly, own.fitted) = (reference, start, true, clip.fitted)
                         sound(&own)
                         add(own)
-                    } else { source.setting = EditSetting(videoRole: setting.videoRole, volume: asset.hasAudio ? EditSetting.silence : 0, placement: setting.placement) }
+                    } else { source.setting = EditSetting(videoRole: setting.videoRole, volume: asset.hasAudio ? EditSetting.silence : 0, placement: setting.placement, fit: setting.fit) }
                 } else {
                     sound(&clip)
                     clip.audioOnly = setting.isUnseen || !asset.hasVideo
@@ -939,8 +1118,10 @@ extension EditProjectTests {
 
     /// What was said in it: phrases with pauses between them, some of them wordless.
     static func phrases(_ shoot: EditShoot, _ dice: inout Dice) -> [EditPhrase] {
-        var out = [EditPhrase]()
+        var out = [EditPhrase](), isWordless = false
         for (index, recording) in shoot.recordings.enumerated() where !recording.isMute {
+            // Shots in which nobody speaks come in a row.
+            if dice.chance(0.6) { isWordless = dice.chance(0.4) }
             var own = [EditStretch]()
             let end = recording.asset.length.seconds
             var at = dice.between(0, 1.5)
@@ -953,7 +1134,7 @@ extension EditProjectTests {
                 }
                 at += long + (dice.chance(0.2) ? 0 : dice.chance(0.5) ? dice.between(0.3, 1) : dice.between(0.3, 4))
             }
-            out += said(own.map { (dice.chance(0.2) ? "noise" : "Word", $0.start, $0.end) }, in: index, from: out.count + 1, until: end)
+            out += said(own.map { (isWordless || dice.chance(0.2) ? "noise" : "Word", $0.start, $0.end) }, in: index, from: out.count + 1, until: end)
         }
         return out
     }
@@ -966,7 +1147,11 @@ extension EditProjectTests {
             if dice.chance(0.1) { decision.hold[phrase.id] = dice.between(0, 8) }
         }
         if dice.chance(0.6), !spoken.isEmpty { decision.opening = (0..<(1 + dice.below(3))).map { _ in dice.one(of: spoken) } }
-        for id in spoken where !decision.keep.contains(id) && dice.chance(0.3) { decision.once.append(.init(ids: [id], why: dice.one(of: ["", "he laughs & leaves", "\"no\""]))) }
+        for id in spoken where !decision.keep.contains(id) && dice.chance(0.3) {
+            // Now and then with the noises before it.
+            let noises = dice.chance(0.3) ? phrases.filter { $0.id < id && $0.id > spoken.last { $0 < id } ?? 0 && !decision.keep.contains($0.id) }.map(\.id) : []
+            decision.once.append(.init(ids: noises + [id], why: dice.one(of: ["", "he laughs & leaves", "\"no\""]) + (dice.chance(0.8) ? " \(id)" : "")))
+        }
         return decision
     }
 
@@ -1031,6 +1216,13 @@ extension EditProjectTests {
             func isShutIn(_ frame: Int, _ second: Double, _ end: Double) -> Bool {
                 abs(second - end) < step || pieces.contains { $0 != piece && $0.recording == piece.recording && $0.isOpening == piece.isOpening && ($0.first == frame || $0.end == frame) }
             }
+            // Nothing is shown but the lines, the air around them and the pauses that may stay. A short one may have its silence on one side.
+            let lines = phrases.filter { piece.phrases.contains($0.id) }
+            if let opens = lines.map(\.stretch.start).min(), let closes = lines.map(\.stretch.end).max() {
+                let room = max(0, rhythm.glimpse - (closes - opens)) + step * 2, ending = !piece.isOpening && lines.contains { $0.id == phrases.last { decision.keep.contains($0.id) && !$0.isSilent }?.id } ? rhythm.ending : 0
+                if piece.isOn, opens - shows.start > max(rhythm.lead, room) + step || shows.end - closes > max(rhythm.tail + ending, room) + step { out.append("a piece that begins \(opens - shows.start) s before its lines and ends \(shows.end - closes) s after them") }
+                for (line, next) in zip(lines, lines.dropFirst()) where piece.isOn && next.stretch.start - line.stretch.end > max(rhythm.pause, rhythm.held, rhythm.filled, ending + rhythm.tail + rhythm.lead) + step { out.append("a pause of \(next.stretch.start - line.stretch.end) s that stays") }
+            }
             if Double(piece.frames) * step < rhythm.shortest - step, !(isShutIn(piece.first, shows.start, part.start) && isShutIn(piece.end, shows.end, part.end)) { out.append("a piece of \(piece.frames) frames: \(piece)") }
         }
         for (index, recording) in shoot.recordings.enumerated() where recording.isMute {
@@ -1059,9 +1251,8 @@ extension EditProjectTests {
         return "\(loud)\(alone)\(String(format: "%g dB", setting.volume + 0)), channels \(setting.channels ?? [Array(1...channels)])"
     }
     private static func told(_ clip: XMLElement, channels: Int) -> String {
-        let parts = clip.elements(forName: "audio-channel-source"), volume = ((parts.first ?? clip).elements(forName: "adjust-volume").first?["amount"] ?? "0dB").replacingOccurrences(of: "dB", with: " dB")
-        // Silence works on the clip. On a part of its sound it does nothing.
-        if volume == "-96 dB", parts.isEmpty { return "silent" }
+        let parts = clip.elements(forName: "audio-channel-source"), volume = (clip.elements(forName: "adjust-volume").first?["amount"] ?? "0dB").replacingOccurrences(of: "dB", with: " dB")
+        if volume == "-96 dB" { return "silent" }
         let loud = parts.first?.elements(forName: "adjust-loudness").first.map { "Loudness \($0["amount"] ?? "-") \($0["uniformity"] ?? "-"), " } ?? "", alone = parts.first?.elements(forName: "adjust-voiceIsolation").first.map { "isolation \($0["amount"] ?? "-"), " } ?? ""
         let laid = parts.map { ($0["srcCh"] ?? "").split(separator: ",").compactMap { Int($0.trimmingCharacters(in: .whitespaces)) } }
         return "\(loud)\(alone)\(volume), channels \(laid.isEmpty ? [Array(1...channels)] : laid)"
@@ -1093,6 +1284,7 @@ extension EditProjectTests {
                 guard clip.frames > 12, !meant.isEmpty else { continue }
                 let place = clip.element.elements(forName: "adjust-transform").first.map { "\($0["position"] ?? "-") \($0["scale"] ?? "-")" } ?? ""
                 if recording.asset.hasVideo, !meant.contains(where: { $0.placement.map { String(format: "%g %g %g %g", $0.x, $0.y, $0.width, $0.height) } ?? "" == place }) { out.append("a clip that is moved or scaled differently: \(place)") }
+                if recording.asset.hasVideo, !meant.contains(where: { $0.fit?.rawValue == clip.element.elements(forName: "adjust-conform").first?["type"] }) { out.append("a clip that is fitted differently") }
                 if recording.asset.hasVideo, !meant.contains(where: { ($0.videoRole ?? "video") == clip.element["videoRole"] ?? "video" }) { out.append("a clip whose picture has another role: \(clip.element["videoRole"] ?? "video")") }
                 if !meant.contains(where: { $0.isUnseen == (clip.element.elements(forName: "adjust-blend").first?["amount"] == "0") }) { out.append("a picture that was taken off and is back, or the other way round") }
                 guard recording.asset.hasAudio else { continue }
@@ -1161,13 +1353,29 @@ extension EditProjectTests {
             let pieces = EditPlanner.joined(opening, EditPlanner.pieces(shoot, phrases: phrases, decision: decision, rhythm: rhythm, leaveCuts: leaveCuts))
             guard !pieces.isEmpty else { return }
             note(broken(pieces, shoot, phrases, decision, rhythm, leaveCuts: leaveCuts))
+            // An edit of which nothing would be left makes no project.
+            guard pieces.contains(where: { $0.isOn && !$0.isOpening }) else { return }
 
             let files = shoot.recordings.map { URL(fileURLWithPath: "/tmp/Größe & Co/100% #1/\($0.asset.identifier).mov") }
             var project = EditProject(name: dice.one(of: names), event: dice.one(of: names), library: URL(fileURLWithPath: "/tmp/My Library.fcpbundle", isDirectory: true), shoot: shoot, pieces: pieces, files: files)
             project.dissolve = opening.isEmpty ? 0 : project.longestDissolve(Int((dice.between(0.2, 2) * shoot.fps).rounded()))
             if dice.chance(0.5) { project.card = .init(name: dice.one(of: names), file: URL(fileURLWithPath: "/tmp/coming up.png"), width: 1000, height: 300) }
             project.hasTitle = dice.chance(0.8)
-            AIEdit.label(&project, phrases: phrases, decision: decision, leaveCuts: leaveCuts)
+            AIEdit.label(&project, phrases: phrases, decision: decision)
+            // Every shot the report names and the timeline does not have is on a mark, those in a row on the same one. Those after the last
+            // piece are at its end, which can be its only frame.
+            func next(_ shot: Int) -> Int { pieces.firstIndex { !$0.isOpening && $0.recording > shot } ?? pieces.count }
+            let shots = EditReport.wordless(shoot, phrases, pieces).named.filter { shot in !pieces.contains { $0.recording == shot } }, marked = project.marks.filter { $0.text.hasPrefix("Cut: ") && $0.text.contains(" in which nobody speaks – ") }
+            if marked.count != Set(shots.map(next)).count || !shots.allSatisfy({ shot in marked.contains { (next(shot) == pieces.count ? $0.piece == pieces.count - 1 : $0.piece == next(shot) && $0.frame == pieces[$0.piece].first) && $0.text.contains(EditReport.withLength(shoot.recordings[shot])) } }) { note(["shots in which nobody speaks, and their marks: \(shots.count), \(marked.map(\.text))"]) }
+            // So is every line, where the report has it. One that is there switched off has its words on the clip, and only its reason on a mark.
+            let report = EditReport(project: "", name: "", event: "", style: .tech, mind: "", shoot: shoot, phrases: phrases, decision: decision, pieces: pieces, leaveCuts: leaveCuts)
+            for cut in decision.once {
+                let line = phrases[cut.ids.last! - 1], isThere = pieces.contains { !$0.isOn && $0.phrases.contains(line.id) }, text = isThere ? cut.why : "Cut: “Word”" + (cut.why.isEmpty ? "" : " – \(cut.why)")
+                guard !text.isEmpty else { continue }
+                // At the end of the video it stands on one of the last frames.
+                let places = project.marks.filter { $0.text == text }.map { mark in Double(pieces[..<mark.piece].reduce(max(0, mark.frame - pieces[mark.piece].first)) { $0 + $1.frames }) / shoot.fps.rounded() }
+                if !places.contains(where: { [EditReport.clock($0), EditReport.clock($0 + 0.5)].contains(report.place(of: line)) }) { note(["a line that went is marked at another place than in the report: \(places), \(report.place(of: line))"]) }
+            }
             let isBalanced = dice.chance(0.5)
             for (index, piece) in pieces.enumerated() {
                 if isBalanced, !shoot.recordings[piece.recording].isMute, dice.chance(0.9) { project.sounds[index] = .init(volume: dice.chance(0.5) ? 0 : dice.between(-12, 12).rounded(), loudness: dice.chance(0.7) ? dice.below(100) : nil) }

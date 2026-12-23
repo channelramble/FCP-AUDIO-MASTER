@@ -29,7 +29,7 @@ O=$(mktemp -d /tmp/fcp-audio-master-tests.XXXXXX) || exit 1
 trap 'rm -rf "$O"' EXIT
 
 caption=($S/{BinaryPlist,KeyedArchive,ClipArchive,MediaLocator,TitleArchive,Captions}.swift)
-common=($S/{Accessibility,BinaryPlist,KeyedArchive,ClipArchive,MediaLocator,TitleArchive,Captions,MixTimeline,MixLevels,MixPlan,MixReport,MixUndo,MixCurve,MixRides,MixLoudness,MixEcho,MixWorkflow,EchoWorkflow,Speech,SecondOpinion,LevelsDialog,CaptionStyleDialog}.swift)
+common=($S/{Accessibility,BinaryPlist,KeyedArchive,ClipArchive,MediaLocator,TitleArchive,Captions,MixTimeline,SoundReader,MixLevels,MixPlan,MixReport,MixUndo,MixCurve,MixRides,MixLoudness,MixEcho,MixWorkflow,EchoWorkflow,Speech,SecondOpinion,LevelsDialog,CaptionStyleDialog}.swift)
 # The run checks bring a stand-in for these three.
 mix=($common $S/{FinalCut,MixDriver,Clipboard}.swift)
 # Everything but the part that starts the helper, for the checks of the edits.
@@ -47,7 +47,10 @@ check() {
   if HOME="$O/$name.home" CFFIXED_USER_HOME="$O/$name.home" "$O/$name" ${argument:+"$argument"} > "$O/$name.log" 2>&1; then
     print "$name: $(tail -1 "$O/$name.log")"
   else
+    local code=$?
     print "$name: FAILED"; grep -E "FAILED|failed|rror" "$O/$name.log" | head -20; : > "$O/$name.failed"
+    # The system's sound reader ends a program about once in 650,000 reads (AGENTS.md). That says nothing about the change at hand.
+    (( code > 128 )) && print "  It crashed. If the report in ~/Library/Logs/DiagnosticReports says “queue already owned by current thread”, run it again."
   fi
 }
 
@@ -59,7 +62,7 @@ done
 for name in $wanted; do
   case $name in
     caption)   check caption Helper/Resources/ConnectedTitle.plist $caption tests/{ClipFixture,CaptionTests}.swift & ;;
-    listening) check listening "" $caption $S/{Speech,SecondOpinion,Clipboard}.swift tests/ListeningTests.swift & ;;
+    listening) check listening "" $caption $S/{SoundReader,Speech,SecondOpinion,Clipboard}.swift tests/ListeningTests.swift & ;;
     service)   check service "" -swift-version 5 ${whole:#*/(Notice|Workflow).swift} "$O/App.swift" tests/CaptionServiceTests.swift & ;;
     balance)   check balance "" $mix tests/{ClipFixture,MixTests}.swift & ;;
     plan)      check plan "" $mix tests/PlanTests.swift & ;;
@@ -68,7 +71,7 @@ for name in $wanted; do
     updater)   check updater "" $S/{Updater,CaptionLog}.swift tests/UpdaterTests.swift & ;;
     window)    check window "" $S/LevelsDialog.swift tests/WindowTests.swift & ;;
     phrases)   check phrases "" -swift-version 5 $whole tests/EditListenTests.swift & ;;
-    cut)       check cut "" -swift-version 5 $whole tests/EditProjectTests.swift & ;;
+    cut)       check cut "" -swift-version 5 $whole tests/{ClipFixture,EditProjectTests}.swift & ;;
     judge)     check judge "" -swift-version 5 $whole tests/EditJudgeTests.swift & ;;
     lines)     check lines Helper/Resources/edit-model.json -swift-version 5 $whole tests/EditCaptionTests.swift & ;;
     edit)      check edit "" -swift-version 5 ${whole:#*/(Notice|Workflow|FinalCut|MixDriver|Clipboard).swift} "$O/App.swift" tests/{ClipFixture,StandIn,EditFlowTests}.swift & ;;

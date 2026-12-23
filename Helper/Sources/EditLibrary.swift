@@ -3,17 +3,18 @@ import AppKit
 /// Where the new project goes: a library, and an event in it.
 struct EditHome: Equatable {
     var library: URL
-    /// The event's name as Final Cut shows it.
+    /// The event's name, which is that of its folder too.
     var event: String
 
-    var folder: URL { library.appendingPathComponent(EditLibrary.stored(event), isDirectory: true) }
+    var folder: URL { library.appendingPathComponent(event, isDirectory: true) }
 }
 
 /// The library on disk: finding the event a project is in, and handing Final Cut a project file.
 ///
 /// Nothing in here writes to a library. Final Cut does that itself when it takes the file in.
 enum EditLibrary {
-    /// A name as it is on disk, where a slash is written as a colon.
+    /// A name as Final Cut and the drive take it. Final Cut allows no slash in the name of a project or an event: handed one, it
+    /// puts up an alert and leaves the file. A colon is allowed, and stays one in the folder's name.
     static func stored(_ name: String) -> String { name.replacingOccurrences(of: "/", with: ":") }
 
     /// A name as it can be compared: accents can be spelled in two ways.
@@ -54,7 +55,7 @@ enum EditLibrary {
     /// event has it, for example because it was only just made, the event that holds most of the footage is taken.
     static func home(of project: String, footage: [String], ids: Set<String> = [], in libraries: [URL]) -> EditHome? {
         let wanted = plain(project), own = libraries.filter { library in identifier(of: library).map(ids.contains) ?? false }
-        let homes = (own.isEmpty ? libraries : own).flatMap { library in events(in: library).map { EditHome(library: library, event: $0.lastPathComponent.replacingOccurrences(of: ":", with: "/")) } }
+        let homes = (own.isEmpty ? libraries : own).flatMap { library in events(in: library).map { EditHome(library: library, event: $0.lastPathComponent) } }
         let found = homes.flatMap { home in folders(in: home.folder).filter { plain($0.lastPathComponent) == wanted && isStored($0) }.map { (home: home, saved: saved($0)) } }
         if let last = found.max(by: { $0.saved < $1.saved }) { return last.home }
         // Only now: every clip is looked for in every event, which are thousands of questions to the drive.
@@ -71,7 +72,7 @@ enum EditLibrary {
         let known = Set(taken.map { plain($0).lowercased() })
         // An edit of an edit is still named after the first project.
         let added = " – (\(EditStyle.allCases.map(\.title).joined(separator: "|")))( [0-9]+)?$"
-        var base = project.components(separatedBy: .controlCharacters).joined(separator: " ")
+        var base = stored(project).components(separatedBy: .controlCharacters).joined(separator: " ")
         while let range = base.range(of: added, options: .regularExpression), range.lowerBound > base.startIndex { base = String(base[..<range.lowerBound]) }
         // A file name holds 255 bytes, and this one gets a date behind it.
         while base.utf8.count > 180 { base.removeLast() }
@@ -150,6 +151,8 @@ enum EditLibrary {
         look(root)
         if let problem { return problem }
         if let lost = pointers.first(where: { kinds[$0.to] == nil || ($0.wanted != nil && kinds[$0.to] != $0.wanted) }) { return "\(lost.from) points to \(lost.to), which is not there" }
+        for name in ((try? root.nodes(forXPath: "event/@name | event/project/@name")) ?? []).compactMap(\.stringValue)
+        where name.contains(where: { $0 == "/" || $0.isNewline }) { return "a name Final Cut does not allow, “\(name)”" }
         guard let clips = (try? root.nodes(forXPath: "event/project/sequence/spine/*")) as? [XMLElement], !clips.isEmpty else { return "no clips in it" }
         var next: Double?
         for clip in clips where clip.name != "transition" {

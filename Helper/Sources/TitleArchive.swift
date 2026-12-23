@@ -23,6 +23,14 @@ struct CaptionStyle: Equatable {
 
     var isStandard: Bool { (font == nil || font == Self.titleFont) && size == 100 }
 
+    /// How much of the title's width there is to see. The title is made for a frame of 16:9 and as high as any frame, so in an upright one
+    /// it reaches far out on both sides. Until 3.4.2 fourteen letters filled such a frame, and the rest of a caption lay outside.
+    /// Its margins are moved in by this much. Its letters shrink by the root of it, which leaves an upright video lines of half the usual
+    /// length, in letters a little over half the usual size.
+    static func share(width: Double, height: Double) -> Double {
+        width > 0 && height > 0 ? min(1, width / height / (16.0 / 9)) : 1
+    }
+
     static var saved: CaptionStyle {
         let defaults = UserDefaults.standard
         let font = defaults.string(forKey: "captionFont").flatMap { $0.isEmpty ? nil : $0 }
@@ -86,7 +94,7 @@ enum TitleArchive {
             }
             let filled = styled(xml
                 .replacingOccurrences(of: textToken, with: xmlEscaped(title.text))
-                .replacingOccurrences(of: lengthToken, with: String(title.text.utf16.count)), style)
+                .replacingOccurrences(of: lengthToken, with: String(title.text.utf16.count)), style, share: format.frameSize.map(CaptionStyle.share) ?? 1)
             archive.set(value, "data", archive.add(.data(Data(filled.utf8))))
             if let size = format.frameSize {
                 archive.set(effect, "cachedVideoWidth", .real(size.width))
@@ -147,8 +155,8 @@ enum TitleArchive {
 
     /// A title's scene with a style's font and size, written the way Final Cut writes a font or size changed in its
     /// inspector: the title's own value is replaced, and its default, the template's, stays as it was. The outline
-    /// grows and shrinks with the size, so the look stays the same. A standard style changes nothing.
-    static func styled(_ scene: String, _ style: CaptionStyle) -> String {
+    /// grows and shrinks with the size, so the look stays the same. A standard style changes nothing in a frame of 16:9.
+    static func styled(_ scene: String, _ style: CaptionStyle, share: Double = 1) -> String {
         var xml = scene
         if let font = style.font, font != CaptionStyle.titleFont, !font.isEmpty,
            let parameter = xml.range(of: "<parameter name=\"Font\" "),
@@ -156,8 +164,11 @@ enum TitleArchive {
            let close = xml.range(of: "</font>", range: open.upperBound..<xml.endIndex) {
             xml.replaceSubrange(open.upperBound..<close.lowerBound, with: xmlEscaped(font))
         }
-        if style.size != 100 {
-            let factor = Double(style.size) / 100
+        if share < 1 {
+            for margin in ["<parameter name=\"Left Margin\" id=\"323\"", "<parameter name=\"Right Margin\" id=\"324\""] { xml = scaled(xml, margin, by: share) }
+        }
+        if style.size != 100 || share < 1 {
+            let factor = Double(style.size) / 100 * share.squareRoot()
             xml = scaled(xml, "<parameter name=\"Font Size\" ", by: factor)
             if let outline = xml.range(of: "<parameter name=\"Outline\" id=\"30\"") {
                 xml = scaled(xml, "<parameter name=\"Width\" ", by: factor, after: outline.upperBound)

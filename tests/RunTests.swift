@@ -1,9 +1,10 @@
 import AppKit
+import AVFoundation
 
 /// Checks whole runs of the balance, the echo command and Undo against a stand-in for Final Cut Pro (tests/StandIn.swift).
 /// The command that builds and runs them is in AGENTS.md, under "Checks":
 ///
-///     swiftc -O -parse-as-library Helper/Sources/{Accessibility,BinaryPlist,KeyedArchive,ClipArchive,MediaLocator,TitleArchive,Captions,MixTimeline,MixLevels,MixPlan,MixReport,MixUndo,MixCurve,MixRides,MixLoudness,MixEcho,MixWorkflow,EchoWorkflow,Speech,SecondOpinion,LevelsDialog,CaptionStyleDialog}.swift tests/{ClipFixture,StandIn,RunTests}.swift -o /tmp/run-tests && /tmp/run-tests
+///     swiftc -O -parse-as-library Helper/Sources/{Accessibility,BinaryPlist,KeyedArchive,ClipArchive,MediaLocator,TitleArchive,Captions,MixTimeline,SoundReader,MixLevels,MixPlan,MixReport,MixUndo,MixCurve,MixRides,MixLoudness,MixEcho,MixWorkflow,EchoWorkflow,Speech,SecondOpinion,LevelsDialog,CaptionStyleDialog}.swift tests/{ClipFixture,StandIn,RunTests}.swift -o /tmp/run-tests && /tmp/run-tests
 ///
 /// Reports and undo records land in a temporary home folder that is deleted at the end. `--random <seed> <count>` runs
 /// only the random sequences, and `--trace` prints every step of them.
@@ -2392,6 +2393,142 @@ import AppKit
         }
     }
 
+    // MARK: A system that stops handing out sound
+
+    /// Takes the place of the system's reader. After so many pieces it does not come back any more, until it is let go.
+    final class Stopping: @unchecked Sendable {
+        private let gate = NSCondition()
+        private var left: Int, isOpen = false, held = 0, given = 0
+        init(after pieces: Int = .max) { left = pieces }
+
+        func next(_ output: AVAssetReaderTrackOutput) -> CMSampleBuffer? {
+            gate.lock()
+            left -= 1
+            given += 1
+            if left < 0 {
+                held += 1
+                while !isOpen { gate.wait() }
+                held -= 1
+            }
+            gate.unlock()
+            return output.copyNextSampleBuffer()
+        }
+        /// How many reads wait in here, and how often anything was asked for.
+        var waiting: Int { gate.withLock { held } }
+        var asked: Int { gate.withLock { given } }
+        func letGo() { gate.withLock { isOpen = true; gate.broadcast() } }
+    }
+
+    /// On macOS 27.2 the system now and then stops handing out sound, and never begins again in the same program. Until 3.4.2 a
+    /// balance waited for it until the helper was killed. Now a run says so and ends before it has changed anything, whatever it
+    /// was measuring or listening to, and the same command in a new helper finds everything as it was.
+    @MainActor static func standstill(in home: URL) async {
+        let usual = SoundReader.next, patience = SoundReader.patience, told = "macOS stopped handing out sound, so nothing was changed. Choose the command again."
+        // Without an answer these checks would wait for good too.
+        let limit = Task.detached {
+            try await Task.sleep(for: .seconds(120))
+            print("FAILED: a run waits for sound that does not come")
+            try? FileManager.default.removeItem(at: home)
+            exit(1)
+        }
+        defer { limit.cancel() }
+        /// What a new helper starts with. The reads of before are gone by then. One that is still under way would keep the clock at the
+        /// pace it began with.
+        func anew(_ reader: Stopping? = nil) async {
+            reader?.letGo()
+            while (reader?.waiting ?? 0) + SoundReader.underWay > 0 { try? await Task.sleep(for: .milliseconds(5)) }
+            (SoundReader.next, SoundReader.patience, SoundReader.isStuck) = (usual, patience, false)
+        }
+        /// The way before 3.0 measures the parts of each clip, too, and listens to the quiet ones when the volumes are set. That
+        /// needs a speech model, and nobody has one for this language.
+        func older(_ status: @escaping (String) -> Void = { _ in }) async -> String {
+            UserDefaults.standard.register(defaults: ["classicBalance": true])
+            defer { UserDefaults.standard.register(defaults: ["classicBalance": false]) }
+            var balance = AudioBalance()
+            (balance.language, balance.status, balance.began) = ("xx", status, { begun.append(StandIn.log.count) })
+            return await Self.said { try await balance.run() }
+        }
+        let clips = talk() + [music("M", at: 100, 330)], voice = clip("V", "near.wav", 0, 300) { $0.name = "vo1"; $0.row = .connected; $0.start = 10; $0.audioOnly = true }
+        // A voice by the editor's own hand. No words are listened for in it, and so no later look finds out.
+        var marked = voice
+        (marked.loudness, marked.loudnessAmount, marked.loudnessUniformity) = (true, 36, 100)
+        for (name, clips, command) in [("voices", clips, { await balance() }), ("voices the older way", clips, { await older() }), ("music", clips, { await balance(.music) }), ("echo", clips, { await echo(45) }),
+                                       ("echo of a voice-over", [clip("H", "music.wav", 0, 300), marked], { await echo(45) })] as [(String, [MixClip], @MainActor () async -> String)] {
+            // The whole of it once, to know how much is read.
+            fresh(clips)
+            let whole = Stopping()
+            SoundReader.next = whole.next
+            let usually = await command(), after = StandIn.clips.map(describe)
+            expect(StandIn.changes > 0 && whole.asked > 20, "\(name): \(usually), \(whole.asked) pieces read")
+            // Its first piece, one in the middle and one near the end. How many there are is not quite the same every time.
+            for pieces in [0, whole.asked / 2, whole.asked * 9 / 10] {
+                fresh(clips)
+                let before = StandIn.clips.map(describe), reader = Stopping(after: pieces)
+                (SoundReader.next, SoundReader.patience) = (reader.next, 0.3)
+                var said = await command()
+                expect(said == told && begun.isEmpty && StandIn.log.isEmpty && StandIn.clips.map(describe) == before && record == nil, "\(name), nothing comes after \(pieces) pieces: \(said) \(begun) \(StandIn.log)")
+                // In the same helper nothing is tried again.
+                let asked = reader.asked
+                said = await command()
+                expect(said == told && reader.asked == asked && StandIn.log.isEmpty, "\(name), again in the same helper: \(said)")
+                await anew(reader)
+                said = await command()
+                expect(said == usually && StandIn.clips.map(describe) == after, "\(name), in a new helper: \(said), not \(usually)")
+            }
+            // Stopped by the editor, it does not wait until the minute is over.
+            fresh(clips)
+            let reader = Stopping(after: whole.asked / 2)
+            SoundReader.next = reader.next
+            let run = Task { @MainActor in await command() }
+            while reader.waiting == 0 { try? await Task.sleep(for: .milliseconds(5)) }
+            let pressed = Date()
+            run.cancel()
+            let said = await run.value
+            expect(said == "Stopped." && Date().timeIntervalSince(pressed) < 5 && StandIn.log.isEmpty && record == nil, "\(name), stopped while nothing comes: \(said)")
+            await anew(reader)
+        }
+
+        // What an earlier run has on record stays, and Undo needs no sound.
+        fresh(clips)
+        let start = originals()
+        await balance()
+        await echo(45)
+        let noted = try? Data(contentsOf: MixUndoRecord.file(for: StandIn.project, in: MixUndoRecord.folder)), reader = Stopping(after: 3)
+        (SoundReader.next, SoundReader.patience) = (reader.next, 0.3)
+        var said = await balance(.music)
+        expect(said == told && noted != nil && (try? Data(contentsOf: MixUndoRecord.file(for: StandIn.project, in: MixUndoRecord.folder))) == noted, "nothing comes after two runs: \(said)")
+        said = await undo()
+        expect(said == "Put back 3 clips", "Undo while nothing comes: \(said)")
+        expectBack(start, "two runs, a third without sound, Undo")
+        await anew(reader)
+
+        // It can also happen while a sound file or a shot is listened to. Taken for one in which nobody talks, a voice-over would
+        // be set as low as music. Listening needs a speech model, so here the word comes from the message on the screen.
+        for (name, extra, message) in [("a voice-over", voice, "listening to “vo1”"), ("a shot", clip("P", "shot.wav", 0, 90) { $0.name = "Product" }, "listening for words")] {
+            for isEcho in [false, true] where isEcho || extra.audioOnly {
+                fresh(talk() + [extra])
+                var isTold = false
+                func status(_ text: String) { if text.contains(message) { (isTold, SoundReader.isStuck) = (true, true) } }
+                var balance = AudioBalance(), echo = EchoReduction()
+                (balance.language, echo.language, echo.amount, balance.status, echo.status) = ("xx", "xx", 45, status, status)
+                let (levels, room) = (balance, echo), said = await Self.said { try await isEcho ? room.run() : levels.run() }
+                expect(isTold && said == told && StandIn.changes == 0 && record == nil, "nothing comes while \(name) is listened to, \(isEcho ? "echo" : "voices"): \(said)")
+                await anew()
+            }
+        }
+        // The older way listens once more when the volumes are set. They stay, and the report says what is missing.
+        for isStuck in [false, true] {
+            fresh(talk())
+            let folder = FileManager.default.urls(for: .moviesDirectory, in: .userDomainMask)[0].appendingPathComponent("Audio Balance Reports")
+            try? FileManager.default.removeItem(at: folder)
+            var isTold = false
+            let said = await older { if $0.contains("listening for words") { (isTold, SoundReader.isStuck) = (true, isStuck) } }
+            let report = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil))?.first.flatMap { try? String(contentsOf: $0, encoding: .utf8) } ?? "no report"
+            expect(isTold && StandIn["B"]!.volume > 11 && report.contains("macOS stopped handing out sound, so not every quiet clip could be listened to") == isStuck, "the older way\(isStuck ? ", nothing comes after the volumes are set" : ""): \(said) \(report)")
+            await anew()
+        }
+    }
+
     // MARK: Random sequences
 
     /// Runs of every kind, stopped at random and with clips out of reach, with cuts, trims, slips, speed changes, deletions,
@@ -2638,7 +2775,10 @@ import AppKit
         await edits()
         await messages()
         await announced()
+        await standstill(in: home)
         for seed in 1...120 as ClosedRange<UInt64> { await random(seed, trace: false) }
+        // From there on every run ended without a change, and many of these checks have nothing to say about that.
+        expect(!SoundReader.isStuck, "the system stopped handing out sound on the way. That happens on macOS 27.2: run these checks again.")
         print(failures == 0 ? "All run checks passed in \(String(format: "%.1f", Date().timeIntervalSince(began))) s." : "\(failures) run checks failed.")
         if failures > 0 { try? FileManager.default.removeItem(at: home); exit(1) }
     }

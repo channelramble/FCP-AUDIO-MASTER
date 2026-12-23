@@ -135,6 +135,9 @@ struct EchoReduction {
                 if !waiting.isEmpty { add() }
             }
         }
+        // A recording that was not read counts as one in which nobody talks.
+        try Task.checkCancellation()
+        try SoundReader.check()
 
         // Which clips are talk. A recording that is mostly speech is. One with little or none may be a product shot
         // with its own sounds, which Voice Isolation would take away: there the words decide.
@@ -151,7 +154,7 @@ struct EchoReduction {
                 try Task.checkCancellation()
                 listened += 1
                 if listened % 5 == 1 { status("Reducing echo: listening for words…") }
-                let stretch = clip.stretch(frameSeconds) ?? (0, 0), seconds = min(stretch.seconds, 30), from = stretch.start
+                let stretch = clip.recorded(frameSeconds) ?? (0, 0), seconds = min(stretch.seconds, 30), from = stretch.start
                 line.note = "no speech heard, left alone"
                 if seconds > 0, let url = urls[clip.mediaKey ?? clip.id] {
                     do {
@@ -161,6 +164,7 @@ struct EchoReduction {
                     } catch {
                         // A run that was stopped stops here. A clip that cannot be listened to is not one without speech.
                         try Task.checkCancellation()
+                        try SoundReader.check()
                         line.note = "could not be listened to, left alone (\(error.localizedDescription))"
                     }
                 }

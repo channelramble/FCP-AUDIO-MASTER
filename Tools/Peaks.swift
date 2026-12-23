@@ -6,7 +6,7 @@ import Foundation
 /// For each clip it reads the stretch of the media file the clip plays, applies what Final Cut applies (half
 /// strength for a one-channel file, the Gain effect, the volume line) and counts the moments that go over.
 ///
-/// Build: swiftc -parse-as-library -O Helper/Sources/{BinaryPlist,KeyedArchive,ClipArchive,MediaLocator,MixTimeline,MixLevels,MixPlan,MixReport,MixCurve,MixRides,MixLoudness,LevelsDialog}.swift Tools/Peaks.swift -o /tmp/peaks
+/// Build: swiftc -parse-as-library -O Helper/Sources/{BinaryPlist,KeyedArchive,ClipArchive,MediaLocator,TitleArchive,Captions,MixTimeline,SoundReader,MixLevels,MixPlan,MixReport,MixCurve,MixRides,MixLoudness,LevelsDialog}.swift Tools/Peaks.swift -o /tmp/peaks
 /// Usage: peaks <timeline.archive> [ceiling in dB, default -1] [Final Cut's process id]
 @main struct Peaks {
     struct Event { var start: Double; var seconds: Double; var peak: Double }

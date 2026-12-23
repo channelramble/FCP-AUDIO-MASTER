@@ -320,14 +320,14 @@ enum Transcriber {
     /// A cut has to know to a hundredth of a second where in the file a word is said. With `exact` it does, also an hour into a
     /// film, and where the file has no sound there is silence.
     static func extract(_ media: URL, from start: Double, to end: Double, exact: Bool = false) async throws -> Data {
-        // An MP3 and some other sound files do not say where in them each moment lies, and the system goes by their size. In files
-        // of forty minutes, quiet at first and loud later, that was up to 23 s off. Told to be exact it looks, for a tenth of a second.
-        let asset = AVURLAsset(url: media, options: exact ? [AVURLAssetPreferPreciseDurationAndTimingKey: true] : nil)
+        let asset = SoundReader.open(media, exact: exact)
         let tracks: [AVAssetTrack]
         do { tracks = try await asset.loadTracks(withMediaType: .audio) } catch {
             throw CaptionError("Could not open \(media.lastPathComponent). \(error.localizedDescription)")
         }
         guard !tracks.isEmpty else { throw CaptionError("\(media.lastPathComponent) has no audio to transcribe.") }
+        // Several tracks are read one after the other and added up, and only read this way they stay in step.
+        let exact = exact || tracks.count > 1
         let length = (try? await asset.load(.duration).seconds) ?? end
         let stop = min(end, length.isFinite && length > 0 ? length : end)
         guard stop > start else { throw CaptionError("The clip lies outside its media file.") }
@@ -336,11 +336,7 @@ enum Transcriber {
         // out of phase cancel, and the recognizer is handed silence.
         // One track with more than two channels is read as it is and joined here too. Asked for one channel, the system
         // drops all but the first, so until 3.4.2 a voice on any other channel could not be captioned.
-        var channels = 1
-        if tracks.count == 1, let formats = try? await tracks[0].load(.formatDescriptions), formats.count == 1,
-           let description = CMAudioFormatDescriptionGetStreamBasicDescription(formats[0]) {
-            channels = Int(description.pointee.mChannelsPerFrame)
-        }
+        let channels = await SoundReader.channels(of: tracks) ?? 1
         // The sound can end before the picture does.
         var last = start
         for track in tracks { if let range = try? await track.load(.timeRange) { last = max(last, range.end.seconds) } }
@@ -359,9 +355,9 @@ enum Transcriber {
         /// is. The system closes the hole up, and every word behind it came out that much too early. Read from behind the hole it is
         /// right. So a piece that comes out too short is read again in halves, until the hole is found.
         func whole(_ tracks: [AVAssetTrack], _ from: Double, _ to: Double) async throws -> Data {
-            // Read together, another track would hide the hole.
-            if exact, tracks.count > 1 { return added(try await placed([tracks[0]], [from, to]), try await placed(Array(tracks[1...]), [from, to])) }
-            let sound = try autoreleasepool { try read(tracks, of: asset, channels: channels, from: from, to: to, exact: exact) }
+            // Each track by itself: another one would hide the hole.
+            if tracks.count > 1 { return added(try await placed([tracks[0]], [from, to]), try await placed(Array(tracks[1...]), [from, to])) }
+            let sound = try await read(tracks[0], of: asset, channels: channels, from: from, to: to, exact: exact)
             let length = Double(sound.count / 2) / rate
             guard min(to, last) - from - length > 0.05, length > 0.05, to - from > 0.1 else { return sound }
             return try await placed(tracks, [from, (from + to) / 2, to])
@@ -373,47 +369,30 @@ enum Transcriber {
         return sound
     }
 
-    /// What the system's reader makes of one stretch. Nothing where the file has no sound. More than one of the `channels` of a
-    /// track are joined here, anything else is mixed by the system.
+    /// What the system's reader makes of one stretch of a track. Nothing where it has no sound. More than one of its `channels` are
+    /// joined here.
     ///
     /// Asked for 16 kHz, it brings the sound there buffer by buffer, rounds each one up to a whole sample, and never does it quite
     /// the same way twice. In films that came to 0.01 or 0.02 s a minute, and an hour in the blade was over half a second late. With
     /// `exact` the sound is read at the rate it was recorded at, as for the balance, and converted here in one go.
-    private static func read(_ tracks: [AVAssetTrack], of asset: AVURLAsset, channels: Int, from start: Double, to stop: Double, exact: Bool) throws -> Data {
-        let name = asset.url.lastPathComponent
-        let stereo = channels == 2, many = channels > 2
-        var settings: [String: Any] = [
-            AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: rate, AVNumberOfChannelsKey: stereo ? 2 : 1,
-            AVLinearPCMBitDepthKey: 16, AVLinearPCMIsFloatKey: false,
-            AVLinearPCMIsBigEndianKey: false, AVLinearPCMIsNonInterleaved: false,
-        ]
-        if many { settings[AVNumberOfChannelsKey] = nil }
-        if exact { settings[AVSampleRateKey] = nil }
-        let reader = try AVAssetReader(asset: asset)
-        // An edit does without the system's mixer. In macOS 27.2 it took the whole program down five times in 46,000 reads, when
-        // several sounds were read at the same time. Track by track the samples are the same, and nothing happened in 88,000.
-        let output: AVAssetReaderOutput = stereo || many || exact ? AVAssetReaderTrackOutput(track: tracks[0], outputSettings: settings)
-                                                                  : AVAssetReaderAudioMixOutput(audioTracks: tracks, audioSettings: settings)
-        reader.add(output)
-        reader.timeRange = CMTimeRange(start: CMTime(seconds: start, preferredTimescale: 48_000),
-                                       duration: CMTime(seconds: stop - start, preferredTimescale: 48_000))
-        guard reader.startReading() else {
-            throw CaptionError("Could not read audio from \(name). \(reader.error?.localizedDescription ?? "")")
+    private static func read(_ track: AVAssetTrack, of asset: AVURLAsset, channels: Int, from start: Double, to stop: Double, exact: Bool) async throws -> Data {
+        let range = CMTimeRange(start: CMTime(seconds: start, preferredTimescale: 48_000), duration: CMTime(seconds: stop - start, preferredTimescale: 48_000))
+        nonisolated(unsafe) let track = track
+        let read = await SoundReader.apart { goesOn in
+            Result {
+                let sound = try SoundTrack<Int16>(track, of: asset, in: range, channels: channels > 2 ? nil : channels, rate: exact ? nil : rate)
+                var samples = Data()
+                while goesOn(), let piece = sound.next() { piece.withUnsafeBytes { samples.append(contentsOf: $0) } }
+                guard sound.isComplete else { throw sound.fault ?? CancellationError() }
+                return (samples, sound.rate)
+            }
         }
-        var samples = Data(), pace = rate
-        while let buffer = output.copyNextSampleBuffer() {
-            if Task.isCancelled { reader.cancelReading(); throw CancellationError() }
-            if let format = buffer.formatDescription?.audioStreamBasicDescription { pace = format.mSampleRate }
-            guard let block = CMSampleBufferGetDataBuffer(buffer) else { continue }
-            let count = CMBlockBufferGetDataLength(block)
-            var chunk = Data(count: count)
-            let status = chunk.withUnsafeMutableBytes { CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: count, destination: $0.baseAddress!) }
-            if status == kCMBlockBufferNoErr { samples.append(chunk) }
-        }
-        guard reader.status == .completed else {
-            throw CaptionError("Could not read audio from \(name). \(reader.error?.localizedDescription ?? "")")
-        }
-        return try converted(stereo ? joined(samples) : many ? joined(samples, channels: channels) : samples, from: pace)
+        // Without an answer the run was stopped, or nothing comes any more.
+        try Task.checkCancellation()
+        guard let read else { throw SoundReader.Standstill() }
+        let samples: Data, pace: Double
+        do { (samples, pace) = try read.get() } catch { throw CaptionError("Could not read audio from \(asset.url.lastPathComponent). \(error.localizedDescription)") }
+        return try converted(channels == 2 ? joined(samples) : channels > 2 ? joined(samples, channels: channels) : samples, from: pace)
     }
 
     /// Two tracks heard together.

@@ -16,7 +16,7 @@ import AppKit
     static let home = files.homeDirectoryForCurrentUser
     static let desk = home.appendingPathComponent("desk", isDirectory: true)
     /// Stands in the rules and the transcript of this run, to find them where they should not be. Other checks run beside it.
-    static let mark = "MARK-\(getpid())"
+    static let mark = "MARK-\(UUID().uuidString.prefix(8))"
 
     static func expect(_ condition: @autoclosure () -> Bool, _ message: @autoclosure () -> String, line: Int = #line) {
         if !condition() { failures += 1; print("FAILED line \(line): \(message())") }
@@ -140,6 +140,10 @@ import AppKit
         expect(read(["keep": "1-20", "cold_open": "1-2"]).opening.isEmpty && read(["keep": "4-20", "cold_open": "6"]).opening.isEmpty, "the beginning is no teaser")
         expect(read(["keep": "1-20", "cold_open": "8-16"]).opening.isEmpty && read(["keep": "1-20", "cold_open": "5,19"]).opening.isEmpty, "nor is half the video, nor two places far apart")
         expect(read(["keep": "1-20", "cold_open": "9,8"]).opening == [8, 9], "it is in the order it was shot")
+        // Others that would do are named in the report. Each once, none that is not in the video, three at most, and in the order given.
+        decision = read(["keep": "1-20", "cold_open": "8-9", "cold_open_others": "17, 9, 12, 25, 17, 11, 14"])
+        expect(decision.opening == [8, 9] && decision.openings == [17, 12, 11], "other teasers: \(decision.openings)")
+        expect(read(["keep": "1-20"]).openings.isEmpty, "an answer from before there were any")
 
         expect(fault(["keep": ""]) == "Nothing in these clips was found worth keeping." && fault(["keep": "50-60"]) == "The answer could not be read." && !fault([:]).isEmpty, "an answer that keeps nothing: \(fault(["keep": ""])) \(fault(["keep": "50-60"]))")
         expect(read(["keep": "1-40"]).keep.count == 40, "everything can stay")
@@ -669,27 +673,27 @@ import AppKit
 
         // The whole of it, once. The video: a teaser of 2 s, then 3 s, 3 s and 2 s of the first clip and 3 s and 2 s of the second.
         expect(report { $0.notes = ["Voices balanced."]; $0.shoot.left = [("title", 2)] }.text == """
-        Edit Tech: Lamps – Edit Tech
-        ============================
+        Lamps – Edit Tech
+        =================
 
         Made from “Lamps”, which was not changed. The new project is in the event “Day 1”.
-        0:15 long, from 1:07 of footage in 4 clips. 5 of 10 lines stayed.
+        The video is 0:15 long, from 1:07 of footage in 4 clips. 5 of 10 lines stayed.
         Decided by Claude.
         Voices balanced.
 
         NOT TAKEN OVER. Copy these across yourself:
           2 titles
 
-        OPENS WITH a copy of “Wait, it is on fire!” (IMG_1 0:25).
+        THE TEASER is a copy of “Wait, it is on fire!” (IMG_1 0:25).
 
-        In the lists below the time in front is the place in the new project, and the time in brackets the place in the clip.
+        In the lists below the time in front is the place in the new project, and the time in parentheses the place in the clip.
 
         LINES THAT WENT THOUGH THEY WERE SAID ONLY ONCE. These are the ones to look over.
         Each has a marker in the timeline. To have one back, pull out the end of the clip before the marker, or the beginning of the clip after it. Begin with the last one: then the other places stay right. A clip that went as a whole has to be copied from “Lamps”.
           0:08  “I would not buy it again.”
                 an opinion (IMG_1 0:20)
 
-        CLIPS WITHOUT A WORD. There is nothing to judge them by, so they went as a whole. Copy across from “Lamps” what the video needs:
+        SHOTS IN WHICH NOBODY SPEAKS. There is nothing to judge them by, so they went. A marker stands where they were. Copy from “Lamps” what the video needs:
           0:15  IMG_3, 0:20 long
 
         PRIVATE THINGS SAID ALOUD in what stayed. Bleep or cut them if they are not for everybody.
@@ -713,9 +717,9 @@ import AppKit
         // With what went still in the timeline, its places are those of the switched-off clips: the one before the teaser at the
         // beginning, the opinion after 1.8 + 2 + 3 + 3 s, the clip without a word after 20.3 s, and the test 20 s later.
         var text = report(leaveCuts: true).text
-        expect(text.contains("0:15 long, from 1:07 of footage") && text.contains("Its timeline is 0:42 long") && text.contains("switched off. To have one back, select it and press V."), "with the cuts left in: \(text)")
+        expect(text.contains("The video is 0:15 long, from 1:07 of footage") && text.contains("Its timeline is 0:42 long") && text.contains("switched off. To have something back, select it and press V."), "with the cuts left in: \(text)")
         expect(text.contains("  0:09  “I would not buy it again.”") && text.contains("    0:00  “So this is- Okay.” (0:02)") && text.contains("  0:15  “Call me on five five five.”") && text.contains("    0:40  “Test, test.” (0:01)"), "their places: \(text)")
-        expect(text.contains("so they are switched off. Select what the video needs and press V:\n  0:20  IMG_3, 0:20 long"), "a clip without a word that was left in: \(text)")
+        expect(text.contains("so they went too:\n  0:20  IMG_3, 0:20 long"), "a clip without a word that was left in: \(text)")
         text = report { $0.shoot = shoot(.init(1, 30), [30, 12, 20, 5, 0.5, 0.4]) }.text
         expect(text.contains("  0:15  IMG_3, 0:20 long\n  and 2 clips of less than a second\n"), "scraps without a word: \(text)")
         // What is private and in the teaser is heard twice.
@@ -731,7 +735,7 @@ import AppKit
         expect(text.contains("    0:02  “So this is- Okay.” (0:02)\n    0:08  “I would not buy it again.” (0:20)\n"), "two cuts with a line between them are two entries: \(text)")
         // A sound without words has no quotation, and a line that got a tone is found where it is.
         text = report { $0.decision.careful = [.init(ids: [4], why: "a name")]; $0.pieces[1].isBleeped = true; $0.pieces[2].isBleeped = true; $0.pieces[4].isBleeped = true; $0.pieces[5].isOn = false; $0.pieces[5].isBleeped = true }.text
-        expect(!text.contains("“”") && text.contains("  0:05  a name (IMG_1 0:09)") && text.contains("BLEEPED. The places come from the transcript, so listen to each: 0:02, 0:05, 0:10. There is one more in what is switched off."), "without words, and with tones: \(text)")
+        expect(!text.contains("“”") && text.contains("  0:05  a name (IMG_1 0:09)") && text.contains("BLEEPED. A tone can lie a little beside its word, so listen to each: 0:02, 0:05, 0:10. There is one more in what is switched off."), "without words, and with tones: \(text)")
 
         // Final Cut's clock counts 30 frames to a second where there are 29.97. After an hour and a half that is five seconds.
         let long = phrases([[("The first line.", 1, 3), ("The last line.", 5405.4, 5408), ("One that went.", 5409, 5410)]])

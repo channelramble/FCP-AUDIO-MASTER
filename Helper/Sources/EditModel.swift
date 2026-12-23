@@ -5,7 +5,7 @@ import Foundation
 /// It understands nothing of what is said. It measures ten things about every phrase, such as how long it is, how loud, how it
 /// ends, and above all how much of it is said again soon after. What these mean for a phrase was learned from nine of the
 /// author's finished videos laid beside their raw footage, and is in `edit-model.json` as eighty short rows of yes-or-no
-/// questions. Tried on each of the nine with what the other eight had taught, it decided 84 % of the time as the author had.
+/// questions. Tried on each of the nine with what the other eight had taught, it decided 83 % of the time as the author had.
 ///
 /// Four times as many measures did no better, and a second round that saw the first one's answers for the phrases around was not
 /// worth its trouble. What counted how the footage lies in files (how many, how long, how far into the shoot) even did harm as

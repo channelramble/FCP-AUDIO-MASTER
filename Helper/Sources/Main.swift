@@ -57,8 +57,13 @@ final class CaptionService: NSObject, NSApplicationDelegate {
     /// For runs from the command line that must not put a window on the screen.
     private var noWindow = false
     /// Something in this process does not come back, such as the system's sound reader when it stands still, and what comes after
-    /// it would wait for it too. The helper goes as soon as it has nothing to do, and begins nothing more (`hasToWait`).
-    private var isStuck = false
+    /// it would wait for it too. The helper goes as soon as it has nothing to do, and begins nothing more (`hasToWait`). The reader
+    /// tells by itself, whichever command it was that waited for it.
+    private var isStuck: Bool {
+        get { SoundReader.isStuck || leftBehind }
+        set { leftBehind = newValue }
+    }
+    private var leftBehind = false
     /// How long the helper stays running with nothing to do, once it has served a command. The checks set less.
     static var linger: TimeInterval = 900
 
@@ -191,17 +196,13 @@ final class CaptionService: NSObject, NSApplicationDelegate {
             startEdit(arguments[0] == "--edit-vlog-plan" ? .vlog : .tech, rehearsal: URL(fileURLWithPath: arguments[1], isDirectory: true))
         case "--ask-edit-tech" where arguments.count > 1, "--ask-edit-vlog" where arguments.count > 1:
             // A picture of the window an edit starts with. Like --check it shows nothing on the screen.
-            let message = EditDialog.picture(arguments[0] == "--ask-edit-vlog" ? .vlog : .tech, to: URL(fileURLWithPath: arguments[1])) ? "Saved a picture of the window." : "Could not draw the window."
-            if let statusFile { try? message.write(to: statusFile, atomically: true, encoding: .utf8) } else { print(message) }
-            quit(after: 0.1)
+            answer(EditDialog.picture(arguments[0] == "--ask-edit-vlog" ? .vlog : .tech, to: URL(fileURLWithPath: arguments[1])) ? "Saved a picture of the window." : "Could not draw the window.")
         case "--ask-echo" where arguments.count > 1:
-            report(EchoDialog.picture(to: URL(fileURLWithPath: arguments[1])) ? "Saved a picture of the screen." : "Could not draw the screen.", final: true)
-            quit(after: 0.1)
+            answer(EchoDialog.picture(to: URL(fileURLWithPath: arguments[1])) ? "Saved a picture of the screen." : "Could not draw the screen.")
         case "--ask":
             // Shows the screen a voices balance starts with and says what was chosen. For checking the screen itself.
             if arguments.count > 1 {
-                report(LevelsDialog.picture(to: URL(fileURLWithPath: arguments[1])) ? "Saved a picture of the screen." : "Could not draw the screen.", final: true)
-                quit(after: 0.1)
+                answer(LevelsDialog.picture(to: URL(fileURLWithPath: arguments[1])) ? "Saved a picture of the screen." : "Could not draw the screen.")
                 break
             }
             let chosen = LevelsDialog.ask()
@@ -210,8 +211,7 @@ final class CaptionService: NSObject, NSApplicationDelegate {
         case "--customize-captions":
             // The window Customize Captions opens. With a file name, a picture of it is saved instead.
             if arguments.count > 1 {
-                report(CaptionStyleDialog.picture(CaptionStyle.saved, to: URL(fileURLWithPath: arguments[1])) ? "Saved a picture of the window." : "Could not draw the window.", final: true)
-                quit(after: 0.1)
+                answer(CaptionStyleDialog.picture(CaptionStyle.saved, to: URL(fileURLWithPath: arguments[1])) ? "Saved a picture of the window." : "Could not draw the window.")
                 break
             }
             if let chosen = CaptionStyleDialog.ask(CaptionStyle.saved) {
@@ -266,9 +266,7 @@ final class CaptionService: NSObject, NSApplicationDelegate {
         case "--check":
             // Says which version this is and whether macOS lets it drive Final Cut. It never asks for the permission.
             let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"
-            let message = "FCP Audio Master \(version). Accessibility is \(AXIsProcessTrusted() ? "on" : "off"). Captions: \(CaptionFonts.inUse(CaptionStyle.saved)). \(SecondOpinion.state) \(EditJudge.state) \(Updater.state)"
-            if let statusFile { try? message.write(to: statusFile, atomically: true, encoding: .utf8) } else { print(message) }
-            quit(after: 0.1)
+            answer("FCP Audio Master \(version). Accessibility is \(AXIsProcessTrusted() ? "on" : "off"). Captions: \(CaptionFonts.inUse(CaptionStyle.saved)). \(SecondOpinion.state) \(EditJudge.state) \(Updater.state)")
         case "--save-clipboard" where arguments.count > 1:
             let data = NSPasteboard.general.data(forType: NSPasteboard.PasteboardType(finalCutClipboardType))
             let saved = (try? data?.write(to: URL(fileURLWithPath: arguments[1]))) != nil
@@ -311,6 +309,8 @@ final class CaptionService: NSObject, NSApplicationDelegate {
         captionBegan = nil
         watchdog?.invalidate()
         if !silently {
+            // Its sound has not come: the system's reader may be standing still. A new helper has a new one.
+            if edit == nil, SoundReader.underWay > 0 { isStuck = true }
             report("Captioning took too long and was stopped. Press ⇧⌘J to try again.", final: true)
             quit(after: fromService ? Self.linger : 4.5)
         }
@@ -665,6 +665,13 @@ final class CaptionService: NSObject, NSApplicationDelegate {
             self.stopAt = nil
             job?.cancel()
         }
+    }
+
+    /// What a run from the command line has to say that shows nothing on the screen: into the `--status` file, or printed. Then the
+    /// helper goes.
+    private func answer(_ message: String) {
+        if let statusFile { try? message.write(to: statusFile, atomically: true, encoding: .utf8) } else { print(message) }
+        quit(after: 0.1)
     }
 
     private func quit(after seconds: TimeInterval) {

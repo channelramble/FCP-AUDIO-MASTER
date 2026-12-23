@@ -573,10 +573,15 @@ import AppKit
                 }
                 if let tab, (tab.attribute("AXValue") as? NSNumber)?.boolValue == false { _ = tab.press(); try await Task.sleep(nanoseconds: 700_000_000) }
                 if let inspector = first({ $0.role == "AXScrollArea" && $0.string("AXDescription") == "inspector" }) {
+                    /// The number or the words in a slider or a field.
+                    func shown(_ element: AXUIElement) -> String {
+                        guard ["AXSlider", "AXTextField", "AXPopUpButton"].contains(element.role), let value = element.attribute("AXValue") else { return "" }
+                        return " = \(value)"
+                    }
                     func list(_ element: AXUIElement, _ depth: Int) {
                         guard depth < 14 else { return }
                         if element.role == "AXCheckBox" { lines.append("\(element.string("AXDescription")) = \((element.attribute("AXValue") as? NSNumber)?.intValue ?? -1)") }
-                        else if rest.count > 1, rest[1] == "all", !element.string("AXDescription").isEmpty { lines.append("\(String(repeating: " ", count: depth))\(element.role) \(element.string("AXDescription"))") }
+                        else if rest.count > 1, rest[1] == "all", !element.string("AXDescription").isEmpty { lines.append("\(String(repeating: " ", count: depth))\(element.role) \(element.string("AXDescription"))\(shown(element))") }
                         for child in element.children { list(child, depth + 1) }
                     }
                     // Where the volume slider is, seen from the window and from the inspector's parents.
@@ -584,6 +589,18 @@ import AppKit
                         var chain = [String](), up: AXUIElement? = slider
                         while let now = up, chain.count < 12 { chain.append("\(now.role)[\(now.string("AXDescription"))]"); up = now.element("AXParent") }
                         lines.append("volume slider: " + chain.joined(separator: " < "))
+                        if let around = slider.element("AXParent")?.element("AXParent") {
+                            for item in [around] + (around.element("AXParent").map { [$0] } ?? []) {
+                                var seen = 0
+                                func fields(_ element: AXUIElement, _ depth: Int) {
+                                    guard depth < 6, seen < 12 else { return }
+                                    if !shown(element).isEmpty { seen += 1; lines.append("  volume area: \(element.role) \(element.string("AXDescription"))\(shown(element))") }
+                                    for child in element.children { fields(child, depth + 1) }
+                                }
+                                fields(item, 0)
+                                if seen > 0 { break }
+                            }
+                        }
                     } else { lines.append("volume slider: not in the window") }
                     var parents = [inspector]
                     while parents.count < 5, let up = parents.last?.element("AXParent"), up.role != "AXWindow" { parents.append(up) }

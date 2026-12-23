@@ -3,7 +3,7 @@ import AppKit
 /// Checks for what goes on around listening: when Whisper is asked and for how long, how its words are timed, the limit on
 /// a caption, the fetching of Apple's speech model, and the clipboard. A stand-in takes Whisper's place, on this Mac only.
 /// Nothing is heard, fetched or shown. It takes about twenty seconds.
-/// Run: swiftc -parse-as-library Helper/Sources/{BinaryPlist,KeyedArchive,ClipArchive,MediaLocator,TitleArchive,Captions,Speech,SecondOpinion,Clipboard}.swift tests/ListeningTests.swift -o /tmp/listening-tests && /tmp/listening-tests
+/// Run: swiftc -parse-as-library Helper/Sources/{BinaryPlist,KeyedArchive,ClipArchive,MediaLocator,TitleArchive,Captions,SoundReader,Speech,SecondOpinion,Clipboard}.swift tests/ListeningTests.swift -o /tmp/listening-tests && /tmp/listening-tests
 @main struct ListeningTests {
     static var failures = 0
 
@@ -50,6 +50,16 @@ import AppKit
             expect(cut.dropLast().allSatisfy { piece in !words.contains { $0.start < piece.end && $0.end > piece.end } }, "\(what): no word is cut in two: \(cut)")
         }
         expect(pieces(breaths, 0, 111).dropLast().allSatisfy { piece in !breaths.contains { $0.end > piece.end - 0.3 && $0.start < piece.end + 0.3 } }, "a breath is preferred to the gap between two words")
+
+        // Whisper has something to say about silence, too. In English it says thanks, in other languages it mostly signs for the
+        // subtitles it learned from.
+        for line in ["Thank you.", "Thanks for watching!", "you", "Vielen Dank.", "Vielen Dank fürs Zuschauen!", "Untertitel der Amara.org-Community", "Untertitelung im Auftrag des ZDF, 2021", "Sous-titrage ST' 501", "Merci d’avoir regardé cette vidéo !",
+                     "Sous-titres réalisés par la communauté d'Amara.org", "Subtítulos realizados por la comunidad de Amara.org", "Sottotitoli creati dalla comunità Amara.org", "Legendas pela comunidade Amara.org"] {
+            expect(SecondOpinion.isPhantom(line.split(separator: " ").map(String.init)), "“\(line)” is what Whisper hears in silence")
+        }
+        for line in ["Thank you for the battery.", "Okay, so this is the camera.", "Danke dir.", "Der Akku ist leer.", "Merci.", "Regardez cette vidéo.", "Gracias.", "Say it again.", ""] {
+            expect(!SecondOpinion.isPhantom(line.split(separator: " ").map(String.init)), "“\(line)” is a line like any other")
+        }
 
         // The limit on a caption: 45 seconds, and 15 % of the clip's length once that is known. Whisper's share ends before it,
         // early enough to paste what Apple heard.
@@ -154,14 +164,18 @@ import AppKit
         #!/usr/bin/python3 -I
         import sys, time, os, json
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-        slow = float(open(os.path.join(os.path.dirname(os.path.abspath(sys.argv[0])), "slow")).read())
+        here = os.path.dirname(os.path.abspath(sys.argv[0]))
+        slow = float(open(os.path.join(here, "slow")).read())
+        def heard():
+            says = os.path.join(here, "says")
+            return open(says, encoding="utf-8").read() if os.path.exists(says) else " Hello from Whisper."
         class Whisper(BaseHTTPRequestHandler):
             def log_message(self, *a): pass
             def answer(self, body):
                 self.send_response(200); self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
             def do_GET(self): self.answer(b"ok")
             def do_POST(self):
-                self.rfile.read(int(self.headers["Content-Length"])); time.sleep(slow); self.answer(json.dumps({"text": " Hello from Whisper."}).encode())
+                self.rfile.read(int(self.headers["Content-Length"])); time.sleep(slow); self.answer(json.dumps({"text": heard()}).encode())
         ThreadingHTTPServer(("127.0.0.1", int(sys.argv[sys.argv.index("--port") + 1])), Whisper).serve_forever()
         """
         let tool = """
@@ -189,6 +203,15 @@ import AppKit
         try slow(0)
         let quick = await whisper(within: 20)
         expect(quick.words == "Hello from Whisper." && !asked(), "Whisper's words when it answers in time: \(quick)")
+        // What it makes up where Apple heard nothing is no caption. Until 3.4.2 that was known of its English lines only. Where Apple
+        // heard something, somebody may well say thanks, and a real sentence is believed either way.
+        let says = desk.appendingPathComponent("says"), greeting = said([(0, 0.5, "Vielen"), (0.5, 0.9, " Tank.")])
+        for (line, apple, wanted) in [("Untertitel der Amara.org-Community", [], nil), ("Merci d’avoir regardé cette vidéo !", [], nil), ("Thank you.", [], nil), ("Vielen Dank.", greeting, "Vielen Dank."), ("Der Akku ist leer.", [], "Der Akku ist leer.")] as [(String, [SpokenWord], String?)] {
+            try line.write(to: says, atomically: true, encoding: .utf8)
+            let words = await SecondOpinion.words(beside: apple, media: clip, from: 0, to: 1, language: "en-US", until: Date().addingTimeInterval(20))
+            expect(words.map { $0.map(\.text).joined() } == wanted, "Whisper hears “\(line)” where Apple heard \(apple.count) words: \(words.map { $0.map(\.text).joined() } ?? "nothing")")
+        }
+        try FileManager.default.removeItem(at: says)
         WhisperServer.shared.stop()
         // A long clip: every piece is asked for by itself. One that Whisper has no time left for keeps Apple's words.
         let lengthy = try Transcriber.write((0..<(16_000 * 50)).map { Int16(8000 * sin(Double($0) / 12)) }.withUnsafeBytes { Data($0) })

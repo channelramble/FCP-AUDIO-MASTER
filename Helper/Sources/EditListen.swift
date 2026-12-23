@@ -5,7 +5,7 @@ import Foundation
 struct EditHearing: Codable {
     struct Word: Codable { var t: String; var a: Double; var b: Double }
     /// Raised when the way of listening changes, so that nothing older is taken from the cache.
-    static let version = 2
+    static let version = 3
     let version: Int
     /// Levels in steps of half a dB over -100, which is finer than anything here asks for.
     let levels: Data
@@ -127,6 +127,66 @@ enum EditListener {
         return a.hasPrefix(b) || b.hasPrefix(a) || a.prefix(4) == b.prefix(4) ? 0.6 : 0
     }
 
+    /// Which of the words `b` each of the words `a` is, one after the other. Nil for one that is not among them.
+    private static func matches(_ a: [String], _ b: [String]) -> [Int?] {
+        var match = [Int?](repeating: nil, count: a.count)
+        guard !a.isEmpty, !b.isEmpty else { return match }
+        var table = [[Float]](repeating: [Float](repeating: 0, count: b.count + 1), count: a.count + 1)
+        for i in stride(from: a.count - 1, through: 0, by: -1) {
+            for j in stride(from: b.count - 1, through: 0, by: -1) {
+                var best = max(table[i + 1][j], table[i][j + 1])
+                let like = likeness(a[i], b[j])
+                if like > 0 { best = max(best, table[i + 1][j + 1] + like) }
+                table[i][j] = best
+            }
+        }
+        var i = 0, j = 0
+        while i < a.count, j < b.count {
+            let like = likeness(a[i], b[j])
+            if like > 0, abs(table[i][j] - (table[i + 1][j + 1] + like)) < 1e-4 { match[i] = j; i += 1; j += 1 }
+            else if table[i + 1][j] >= table[i][j + 1] { i += 1 } else { j += 1 }
+        }
+        return match
+    }
+
+    /// A passage Whisper left out: which of Apple's words it is, and the few of Whisper's that stand in its place.
+    struct Gap: Equatable {
+        var heard: Range<Int>
+        var texts: Range<Int>
+    }
+
+    /// Where Whisper left something out: two words of Apple's or more with nothing between their neighbours, or six and more with next
+    /// to nothing.
+    ///
+    /// Someone across the room answers, or mumbles into the loud talk, and Whisper passes over it without a sign. On a shoot at the
+    /// desk that happened twice in 92 minutes. In 46 minutes at home with friends it was 150 passages with 1,200 words, a sixth of
+    /// all that was said, and it is the very talk that gets captions: of the words in the author's own captions there, Whisper had 28 %,
+    /// and with this 68. Where it wrote a word or two for three or four of Apple's it is right: "LineageOS" is "Lydia and Joe S" to Apple.
+    static func gaps(in texts: [String], beside heard: [SpokenWord]) -> [Gap] {
+        let match = matches(texts.map(CaptionBuilder.plain), heard.map { CaptionBuilder.plain($0.text) })
+        var out = [Gap](), last = (text: -1, heard: -1)
+        for (index, other) in match.enumerated().filter({ $0.element != nil }).map({ ($0.offset, $0.element!) }) + [(texts.count, heard.count)] {
+            let gap = Gap(heard: last.heard + 1..<other, texts: last.text + 1..<index)
+            if gap.texts.isEmpty ? gap.heard.count >= 2 : gap.heard.count >= 6 && gap.heard.count >= 3 * gap.texts.count { out.append(gap) }
+            last = (index, other)
+        }
+        return out
+    }
+
+    /// Puts the words of a second try in the place of a gap. A word of its neighbours that it heard as well is not said twice, unless
+    /// Apple, whose words the gap is made of (`heard`), heard it twice too: then it is a false start.
+    static func filled(_ texts: [String], _ gap: Gap, with words: [String], heard: [String]) -> [String] {
+        func plain(_ words: some Sequence<String>) -> [String] { words.map(CaptionBuilder.plain) }
+        let before = plain(texts[..<gap.texts.lowerBound]), after = plain(texts[gap.texts.upperBound...]), own = plain(heard)
+        var words = words
+        if let same = (1...3).last(where: { $0 < words.count && before.suffix($0) == plain(words).prefix($0) }), own.prefix(same) != before.suffix(same) { words.removeFirst(same) }
+        if let same = (1...3).last(where: { $0 < words.count && after.prefix($0) == plain(words).suffix($0) }), own.suffix(same) != after.prefix(same) { words.removeLast(same) }
+        // Between two sentences it is one of its own. "I got a phone Yeah, if you drop it" would be one caption.
+        let opens = gap.texts.lowerBound == 0 || EditWords.endsSentence(texts[gap.texts.lowerBound - 1]), closes = gap.texts.upperBound == texts.count || texts[gap.texts.upperBound].first?.isUppercase == true
+        if opens, closes, let last = words.last, let mark = last.last, mark.isLetter || mark.isNumber || mark == "," { words[words.count - 1] = (mark == "," ? String(last.dropLast()) : last) + "." }
+        return Array(texts[..<gap.texts.lowerBound]) + words + Array(texts[gap.texts.upperBound...])
+    }
+
     /// Gives Whisper's words of one window their times. `heard` are Apple's words, their times already set right, and `sounds`
     /// the runs of sound. A word both heard has Apple's time. The others share the sound between their neighbours by their
     /// length, and never the silence. The words come one after the other and stay in their window.
@@ -134,27 +194,12 @@ enum EditListener {
         guard let first = window.first, let last = window.last, !texts.isEmpty else { return [] }
         let low = first.start, high = last.end
         let theirs = heard.filter { $0.start >= low - 0.4 && $0.start <= high + 0.4 && !CaptionBuilder.plain($0.text).isEmpty }
-        let sounds = sounds[EditSound.first(of: sounds) { $0.end > low }...].prefix { $0.start < high }
-        let a = texts.map(CaptionBuilder.plain), b = theirs.map { CaptionBuilder.plain($0.text) }
-        /// Which of Apple's words each of Whisper's is.
-        var match = [Int?](repeating: nil, count: texts.count)
-        if !b.isEmpty {
-            var table = [[Float]](repeating: [Float](repeating: 0, count: b.count + 1), count: a.count + 1)
-            for i in stride(from: a.count - 1, through: 0, by: -1) {
-                for j in stride(from: b.count - 1, through: 0, by: -1) {
-                    var best = max(table[i + 1][j], table[i][j + 1])
-                    let like = likeness(a[i], b[j])
-                    if like > 0 { best = max(best, table[i + 1][j + 1] + like) }
-                    table[i][j] = best
-                }
-            }
-            var i = 0, j = 0
-            while i < a.count, j < b.count {
-                let like = likeness(a[i], b[j])
-                if like > 0, abs(table[i][j] - (table[i + 1][j + 1] + like)) < 1e-4 { match[i] = j; i += 1; j += 1 }
-                else if table[i + 1][j] >= table[i][j + 1] { i += 1 } else { j += 1 }
-            }
+        // What sounds between the stretches of a window it was not asked about.
+        let sounds = window.flatMap { part in
+            sounds[EditSound.first(of: sounds) { $0.end > part.start }...].prefix { $0.start < part.end }.map { EditStretch(start: max($0.start, part.start), end: min($0.end, part.end)) }
         }
+        let a = texts.map(CaptionBuilder.plain)
+        var match = matches(a, theirs.map { CaptionBuilder.plain($0.text) })
         // "It would- it would be nice." Whisper writes both tries, and Apple often hears only the second. When there is a sound
         // before it in which Apple heard no word, that is the first try, and the words both heard are those of the second.
         // Otherwise that sound would have no words and the line after it too many: 41 times in 226 of the author's recordings.
@@ -203,7 +248,16 @@ enum EditListener {
                 let piece = EditStretch(start: max(from, run.start), end: min(to, run.end))
                 return piece.length > 0.03 ? piece : nil
             }
-            if parts.isEmpty { parts = [EditStretch(start: from, end: max(from, to))] }
+            // "… packages. [five seconds] I was planning": a sentence begins after the pause. What still sounds before it is the rest of
+            // the word before, and too short for another one. It is the same with the end of a sentence and the first word of the next.
+            let opens = words.lowerBound > 0 && EditWords.endsSentence(texts[words.lowerBound - 1]), closes = words.upperBound < texts.count && EditWords.endsSentence(texts[words.upperBound - 1])
+            if opens, let first = parts.first, first.start - from < 0.05, first.length < 0.25, (parts.count > 1 ? parts[1].start : to) - first.end >= 0.3 { parts.removeFirst() }
+            if closes, let last = parts.last, to - last.end < 0.05, last.length < 0.25, last.start - (parts.count > 1 ? parts[parts.count - 2].end : from) >= 0.3 { parts.removeLast() }
+            if parts.isEmpty {
+                // Nothing sounds loud enough there. Then the words stand close to the sentence they are part of.
+                let needed = min(to - from, 0.06 * weights[words].reduce(0, +))
+                parts = [opens == closes ? EditStretch(start: from, end: max(from, to)) : opens ? EditStretch(start: to - needed, end: to) : EditStretch(start: from, end: from + needed)]
+            }
             let whole = parts.reduce(0) { $0 + $1.length }, sum = weights[words].reduce(0, +)
             func place(_ share: Double) -> Double {
                 var left = share * whole
@@ -292,48 +346,82 @@ enum EditListener {
         let wanted = (sound.runs(least: 0.06) + faint).sorted { $0.start < $1.start }.flatMap { run in
             near[EditSound.first(of: near) { $0.end > run.start }...].prefix { $0.start < run.end }.map { EditStretch(start: max($0.start, run.start), end: min($0.end, run.end)) }
         }.filter { $0.length >= 0.06 - 1e-9 }
-        let windows = windows(wanted, words: apple, sound: sound, length: takes.last.map { $0.start + Double($0.samples.count / 2) / Transcriber.rate } ?? 0)
+        let length = takes.last.map { $0.start + Double($0.samples.count / 2) / Transcriber.rate } ?? 0
+        let windows = windows(wanted, words: apple, sound: sound, length: length)
         guard !windows.isEmpty else { return EditHearing(levels: levels, words: apple, by: "nobody", parts: parts, language: language) }
-        // Each of Apple's words belongs to one window, the one its middle lies in or is nearest to.
-        let all = windows.indices.flatMap { index in windows[index].map { (index, $0) } }, places = all.map(\.1)
-        var theirs = [[SpokenWord]](repeating: [], count: windows.count)
-        for word in apple {
-            let place = EditSound.nearest((word.start + word.end) / 2, in: places)
-            if place.away < 0.4 { theirs[all[place.index].0].append(word) }
-        }
+        let theirs = shared(apple, among: windows)
         // Finer than the phrases: for placing words, every little pause counts.
         let sounds = (sound.runs(join: 0.05, least: 0.03) + faint).sorted { $0.start < $1.start }
-        var said = [SpokenWord](), answers = 0
-        for (window, own) in zip(windows, theirs) {
+        /// What Whisper writes for a window. Nil when it does not answer, and nothing when it made it up.
+        func texts(_ window: [EditStretch], of takes: [Take], beside heard: Int) async throws -> [String]? {
             try Task.checkCancellation()
             let began = Date(), texts = await asked(takes, window: window, language: language)
             try Task.checkCancellation()
-            guard let texts else { said += own; continue }
-            answers += 1
+            guard let texts else { return nil }
             let rest = pause(Date().timeIntervalSince(began))
             if rest > 0 { try await Task.sleep(nanoseconds: UInt64(rest * 1e9)) }
-            // Where Whisper hears nothing and Apple does, Apple's words stand. A line too many can be cut, one that is missing cannot.
-            let isWrong = texts.isEmpty || isMadeUp(texts, beside: own.count, in: window.reduce(0) { $0 + $1.length })
-            said += isWrong ? own : timed(texts, beside: own, sounds: sounds, in: window)
+            return isMadeUp(texts, beside: heard, in: window.reduce(0) { $0 + $1.length }) ? [] : texts
         }
-        return EditHearing(levels: levels, words: said, by: 2 * answers >= windows.count ? "whisper" : "apple", parts: parts, language: language)
+        var answers = [[String]?]()
+        for (window, own) in zip(windows, theirs) { answers.append(try await texts(window, of: takes, beside: own.count)) }
+        // What it left out it is asked for again, by itself and evened out. It hears two thirds of that then, and better than Apple.
+        // Apple's words stand for the rest, and where Whisper heard nothing at all: a line too many can be cut, one that is missing
+        // cannot.
+        let gaps = zip(answers, theirs).map { texts, own in texts.map { $0.isEmpty ? [] : Self.gaps(in: $0, beside: own) } ?? [] }
+        let missed = zip(gaps, theirs).flatMap { gaps, own in gaps.map { Array(own[$0.heard]) } }
+        var again = [[String]](repeating: [], count: missed.count)
+        if !missed.isEmpty {
+            let even = takes.map { Take(start: $0.start, samples: Transcriber.evened($0.samples)) }
+            let more = Self.windows(missed.map { EditStretch(start: $0[0].start, end: max($0[0].start + 0.1, $0[$0.count - 1].end)) }, words: apple, sound: sound, length: length)
+            // A gap reaches from the word before it to the word after it. A window holds some of those as well, and all that is said
+            // between two gaps a moment apart. They are known by Apple's words, and stand there already.
+            let places = missed.map { own in
+                EditStretch(start: apple.last { $0.end <= own[0].start + 1e-6 }?.end ?? 0, end: apple.first { $0.start >= own[own.count - 1].end - 1e-6 }?.start ?? length)
+            }
+            for (window, near) in zip(more, Self.shared(apple, among: more)) {
+                guard var texts = try await texts(window, of: even, beside: near.count), !texts.isEmpty else { continue }
+                for gap in Self.gaps(in: texts, beside: near).reversed() { texts.replaceSubrange(gap.texts, with: near[gap.heard].map { $0.text }) }
+                for word in timed(texts, beside: near, sounds: sounds, in: window) {
+                    let place = EditSound.nearest((word.start + word.end) / 2, in: places)
+                    if place.away == 0 { again[place.index].append(word.text) }
+                }
+            }
+        }
+        var said = [SpokenWord](), next = 0
+        for (index, own) in theirs.enumerated() {
+            guard var texts = answers[index], !texts.isEmpty else { said += own; continue }
+            for (number, gap) in gaps[index].enumerated().reversed() {
+                let own = missed[next + number].map(\.text), words = again[next + number]
+                texts = filled(texts, gap, with: words.isEmpty ? own : words, heard: own)
+            }
+            next += gaps[index].count
+            said += timed(texts, beside: own, sounds: sounds, in: windows[index])
+        }
+        return EditHearing(levels: levels, words: said, by: 2 * answers.filter { $0 != nil }.count >= windows.count ? "whisper" : "apple", parts: parts, language: language)
+    }
+
+    /// Gives each of Apple's words to one window: the one its middle lies in or is nearest to.
+    private static func shared(_ words: [SpokenWord], among windows: [[EditStretch]]) -> [[SpokenWord]] {
+        let all = windows.indices.flatMap { index in windows[index].map { (index, $0) } }, places = all.map(\.1)
+        var out = [[SpokenWord]](repeating: [], count: windows.count)
+        for word in words {
+            let place = EditSound.nearest((word.start + word.end) / 2, in: places)
+            if place.away < 0.4 { out[all[place.index].0].append(word) }
+        }
+        return out
     }
 
     /// Whether Whisper made it up. `heard` is how many words Apple heard there.
     ///
     /// Nobody says six words in a second and keeps it up: in 391 windows of the author's footage there were five at most.
     /// Whisper can get caught in a word and write it a hundred times. Where Apple heard nothing, it hears "Thank you." in a door
-    /// that shuts, and once it gave a sentence of its sample text back for a knock of a tenth of a second. In other languages it
-    /// is known to sign for the subtitles it learned from: "Untertitel der Amara.org-Community".
+    /// that shuts (`SecondOpinion.isPhantom`), and once it gave a sentence of its sample text back for a knock of a tenth of a second.
     static func isMadeUp(_ texts: [String], beside heard: Int, in seconds: Double) -> Bool {
         let said = EditWords.plain(texts.joined(separator: " "))
         if Double(said.count) > 6 * seconds, said.count > 2 * heard { return true }
         guard heard == 0 else { return false }
-        let line = said.joined(separator: " ")
-        return SecondOpinion.phantoms.contains(line) || credits.contains(where: line.contains) || said.count > 2 && EditWords.common(said, EditWords.plain(manner)) == said.count
+        return SecondOpinion.isPhantom(texts) || said.count > 2 && EditWords.common(said, EditWords.plain(manner)) == said.count
     }
-
-    private static let credits = ["amara org", "untertitel", "vielen dank", "sous titr", "merci d'avoir regardé", "subtítulos", "sottotitoli", "legendas pela"]
 
     /// What Whisper hears in one window. Nil when it does not answer: that window keeps Apple's words.
     private static func asked(_ takes: [Take], window: [EditStretch], language: String) async -> [String]? {

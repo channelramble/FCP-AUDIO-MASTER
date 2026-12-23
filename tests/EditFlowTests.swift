@@ -126,6 +126,12 @@ final class Host: NSObject, NSApplicationDelegate {
         try data.write(to: file)
     }
 
+    /// Puts down what was heard in a file, as if somebody had listened to it.
+    static func remember(_ hearing: EditHearing, _ identifier: String, _ file: URL, line: Int = #line) {
+        guard let key = AIEdit.key(identifier, file) else { return expect(false, "\(file.lastPathComponent) cannot be looked at", line: line) }
+        EditListener.remember(hearing, as: key)
+    }
+
     /// The recordings' files. They lie in the library.
     static func files() -> [URL] { footage.indices.map { event.appendingPathComponent("Original Media/lamp-\($0 + 1).wav") } }
 
@@ -156,7 +162,7 @@ final class Host: NSObject, NSApplicationDelegate {
     // MARK: The library
 
     static let library = room.appendingPathComponent("Home.fcpbundle", isDirectory: true)
-    /// The event is called "Day 1/2". On disk a slash is a colon.
+    /// The event has a colon in its name, which the Finder shows as a slash. Final Cut shows the colon, and refuses a slash.
     static let event = library.appendingPathComponent("Day 1:2", isDirectory: true)
 
     /// A folder as Final Cut keeps an event or a project.
@@ -177,7 +183,9 @@ final class Host: NSObject, NSApplicationDelegate {
         func said(_ path: String) -> String { (try? document.nodes(forXPath: path))?.first?.stringValue ?? "" }
         guard let library = URL(string: said("//option[@key='library location']/@value")) else { return }
         await sleep(seconds)
-        try store(library.appendingPathComponent(EditLibrary.stored(said("//event/@name"))).appendingPathComponent(EditLibrary.stored(said("//project/@name"))))
+        // "You may not use ‘/’ or the return key in names. The file name is invalid."
+        guard ![said("//event/@name"), said("//project/@name")].contains(where: { $0.contains("/") || $0.contains("\n") }) else { return }
+        try store(library.appendingPathComponent(said("//event/@name")).appendingPathComponent(said("//project/@name")))
     }
 
     // MARK: Claude Code
@@ -235,7 +243,7 @@ final class Host: NSObject, NSApplicationDelegate {
     static func answer(keep: [String]) -> String {
         """
         {"keep": "\(keep.map { String(number($0)) }.joined(separator: ","))", "once": [{"ids": "\(number("I would not"))", "why": "an opinion that is not needed"}], "hold": [],
-         "cold_open": "\(number("The price"))", "unsure": "\(number("It has three"))", "careful": [{"ids": "\(number("Call me"))", "why": "a phone number"}]}
+         "cold_open": "\(number("The price"))", "cold_open_others": "\(number("That is it")), \(number("The price")), \(number("I would not")), \(number("It has three"))", "unsure": "\(number("It has three"))", "careful": [{"ids": "\(number("Call me"))", "why": "a phone number"}]}
         """
     }
 
@@ -269,7 +277,7 @@ final class Host: NSObject, NSApplicationDelegate {
         var options = EditOptions()
         (options.mind, options.balance) = (.claude, false)
         change(&options)
-        return AIEdit.Job(project: "Lamps", shoot: shoot, files: files, home: EditHome(library: library, event: "Day 1/2"), name: "Lamps – \(style.title)", options: options, form: form)
+        return AIEdit.Job(project: "Lamps", shoot: shoot, files: files, home: EditHome(library: library, event: "Day 1:2"), name: "Lamps – \(style.title)", options: options, form: form)
     }
 
     /// The words of each piece of the new project, the teaser marked with > and what is switched off with -.
@@ -288,7 +296,7 @@ final class Host: NSObject, NSApplicationDelegate {
         let job = job(style, change), result = try await edit.make(job)
         let wrong = await fault { try EditLibrary.check(result.document, against: form) }
         expect(wrong.isEmpty, "the project file is refused: \(wrong)", line: line)
-        expect(result.document.contains("<event name=\"Day 1/2\">") && result.document.contains("<project name=\"Lamps – \(style.title)\">"), "it names the event and the project", line: line)
+        expect(result.document.contains("<event name=\"Day 1:2\">") && result.document.contains("<project name=\"Lamps – \(style.title)\">"), "it names the event and the project", line: line)
         // With a slash at its end the address would be that of a folder, and Final Cut could make a library in there.
         expect(result.document.contains("<option key=\"library location\" value=\"file://\(library.path)\"/>"), "it names the library: \(result.document.prefix(400))", line: line)
         expect(leftovers().isEmpty, "left behind: \(leftovers())", line: line)
@@ -308,7 +316,9 @@ final class Host: NSObject, NSApplicationDelegate {
         expect(got("cut.asked").contains("== clip 2, IMG_2 & \(mark), 30 s") && got("cut.asked").contains("| The price is forty dollars."), "Claude gets the transcript: \(got("cut.asked"))")
         expect(got("cut.told").contains("Keep the \(mark) price."), "and the note")
         let report = result.report.text
-        for text in ["“I would not buy it again, honestly.”", "an opinion that is not needed", "IMG_2 & \(mark) 0:08", "“So this is the new lamp and it is-”", "“Call me on five five five oh one two three.”", "a phone number", "“Lamps”", "“Day 1/2”", "Claude", "Voices balanced to -5.5 dB, nothing over -4 dB."] {
+        // Other lines for the teaser: neither its own nor one that went.
+        expect(report.contains("\n\nOTHER LINES THAT WOULD DO FOR THE TEASER, if you like one better:\n  0:07  “It has three levels and a clip.” (IMG_1 & \(mark) 0:12)\n  0:19  “That is it, see you next time.” (IMG_2 & \(mark) 0:22)\n\n"), "other teasers: \(report)")
+        for text in ["“I would not buy it again, honestly.”", "an opinion that is not needed", "IMG_2 & \(mark) 0:08", "“So this is the new lamp and it is-”", "“Call me on five five five oh one two three.”", "a phone number", "“Lamps”", "“Day 1:2”", "Claude", "Voices balanced to -5.5 dB, nothing over -4 dB."] {
             expect(report.contains(text), "the report lacks “\(text)”:\n\(report)")
         }
         expect(result.project.marks.map(\.text) == ["Cut: “I would not buy it again, honestly.” – an opinion that is not needed"], "a marker where the line went: \(result.project.marks)")
@@ -323,7 +333,7 @@ final class Host: NSObject, NSApplicationDelegate {
         result = try await measured.make(job(.tech) { $0.balance = true; $0.levels = BalanceLevels(speech: -12, limit: -8) })
         for (index, piece) in result.project.pieces.enumerated() {
             let words = result.report.phrases.filter { piece.phrases.contains($0.id) }.map(\.stretch), file = files()[piece.recording]
-            expect(places.withLock { $0 }.contains { $0.file == file && abs($0.start - words[0].start) < 1 && (0..<3).contains($0.end - words.last!.end) }, "piece \(index) is not measured where it plays: \(words) \(places.withLock { $0 })")
+            expect(places.withLock { $0 }.contains { $0.file == file && abs($0.start - words[0].start) < 1 && (0..<EditRhythm.of(.tech).ending + 0.5).contains($0.end - words.last!.end) }, "piece \(index) is not measured where it plays: \(words) \(places.withLock { $0 })")
             let loud = louder[index]?.volume ?? 0, quiet = result.project.sounds[index]?.volume ?? 0
             expect(quiet < loud - 2, "piece \(index) is not brought to the levels that were chosen: \(loud) dB and \(quiet) dB")
         }
@@ -332,7 +342,7 @@ final class Host: NSObject, NSApplicationDelegate {
         let word = String(String.UnicodeScalarView("shpxvat".unicodeScalars.map { UnicodeScalar(($0.value - 97 + 13) % 26 + 97)! }))
         var rude = job(.tech)
         rude.shoot.recordings[1].asset.identifier = "rude"
-        EditListener.remember(hearing([Line("The \(word) price is forty dollars.", 1, 4)] + footage[1].dropFirst()), as: AIEdit.key("rude"))
+        remember(hearing([Line("The \(word) price is forty dollars.", 1, 4)] + footage[1].dropFirst()), "rude", files()[1])
         result = try await AIEdit(style: .tech).make(rude)
         expect(result.project.pieces.filter(\.isBleeped).map(\.isOpening) == [true] && result.document.contains("<asset-clip ref=\"tone\""), "a word that gets a tone: \(result.project.pieces)")
 
@@ -340,6 +350,7 @@ final class Host: NSObject, NSApplicationDelegate {
         result = try await run(.tech) { $0.leaveCuts = true; $0.opening = false }
         expect(lines(result) == ["- So this is the new lamp and it is-", kept[0], kept[1], kept[2], kept[3], "- I would not buy it again, honestly.", kept[4], kept[5]], "with the cuts left in: \(lines(result))")
         expect(result.document.contains("name=\"CUT · I would not buy it again, honestly.\"") && result.report.text.contains("switched off"), "they are named, and the report says where they are")
+        expect(!result.report.text.contains("TEASER"), "nothing about a teaser nobody wanted: \(result.report.text)")
         expect(result.project.sounds.isEmpty && !result.document.contains("<adjust-loudness"), "nothing is balanced unasked")
 
         // A day out with captions: the one quiet line gets one, and Claude reads it over.
@@ -372,20 +383,32 @@ final class Host: NSObject, NSApplicationDelegate {
         result = try await AIEdit(style: .vlog).make(bare)
         expect(result.project.captions.isEmpty && !result.document.contains("<title") && result.report.notes.contains { $0.contains("has no captions. Run the installer again") }, "without the title: \(result.report.notes)")
 
-        // A recording without sound has nothing to judge it by. It stays whole.
-        var mute = job(.tech)
-        mute.shoot.recordings[0].isMute = true
+        // A recording without sound, or with its volume all the way down, has nothing to judge it by. It stays whole, and the report says
+        // where it is.
         put("{\"structured_output\": {\"keep\": \"1\", \"once\": [], \"hold\": [], \"cold_open\": \"\", \"unsure\": \"\", \"careful\": []}}", "cut.json")
-        result = try await AIEdit(style: .tech).make(mute)
-        expect(result.project.pieces.first == EditPiece(recording: 0, first: 0, end: 900, phrases: []) && result.report.notes.contains("There is no teaser: no short moment stood out for one."), "a mute clip stays whole: \(result.project.pieces)")
+        for isTurnedDown in [false, true] {
+            var mute = job(.tech)
+            mute.shoot.recordings[0].isMute = true
+            if isTurnedDown { mute.shoot.recordings[0].settings = [(0, EditSetting(role: "dialogue", volume: EditSetting.silence))] } else { mute.shoot.recordings[0].asset.hasAudio = false }
+            result = try await AIEdit(style: .tech).make(mute)
+            expect(result.project.pieces.first == EditPiece(recording: 0, first: 0, end: 900, phrases: []) && result.report.notes.contains("There is no teaser: no short moment stood out for one."), "a mute clip stays whole: \(result.project.pieces)")
+            expect(result.report.text.contains("\nCLIPS WITHOUT SOUND.") && result.report.text.contains(" Trim them to what it needs:\n  0:00  IMG_1 & \(mark), 0:30 long\n"), "and is named: \(result.report.text)")
+        }
 
         // A clip with sound in which nobody speaks. When what goes is left in the timeline, it is there under a name that says why.
         var wordless = job(.tech) { $0.leaveCuts = true }
         wordless.shoot.recordings[0].asset.identifier = "wordless"
-        EditListener.remember(EditHearing(levels: hearing(footage[0]).sound.levels, words: [], by: "whisper", parts: [EditStretch(start: 0, end: seconds)]), as: AIEdit.key("wordless"))
+        remember(EditHearing(levels: hearing(footage[0]).sound.levels, words: [], by: "whisper", parts: [EditStretch(start: 0, end: seconds)]), "wordless", files()[0])
         put("{\"structured_output\": {\"keep\": \"5-99\", \"once\": [], \"hold\": [], \"cold_open\": \"\", \"unsure\": \"\", \"careful\": []}}", "cut.json")
         result = try await AIEdit(style: .tech).make(wordless)
         expect(result.project.pieces.first.map { !$0.isOn && $0.recording == 0 && $0.frames == 900 } ?? false && result.project.titles[0] == "CUT · no words" && result.document.contains("name=\"CUT · no words\""), "a clip without a word: \(result.project.pieces) \(result.project.titles)")
+        expect(result.project.marks.isEmpty, "a mark for what is there: \(result.project.marks)")
+        // When it is taken out, it leaves a mark that calls it what the report does.
+        wordless.options.leaveCuts = false
+        result = try await AIEdit(style: .tech).make(wordless)
+        let gone = "IMG_1 & \(mark), 0:30 long", plain = gone.replacingOccurrences(of: "&", with: "&amp;")
+        expect(result.project.pieces.allSatisfy { $0.recording == 1 } && result.project.marks.map(\.text) == ["Cut: a shot in which nobody speaks – \(gone)"] && result.document.contains("value=\"Cut: a shot in which nobody speaks – \(plain)\"/>"), "a mark for a clip without a word: \(result.project.marks)")
+        expect(result.report.text.contains("A marker stands where they were.") && result.report.text.contains("\n  0:00  \(gone)\n") && !result.report.text.contains("CLIPS WITHOUT SOUND"), "the report names it too: \(result.report.text)")
         reset()
     }
 
@@ -406,6 +429,13 @@ final class Host: NSObject, NSApplicationDelegate {
             expect(failed == EditJudge.Trouble(mind: .claude, kind: kind).localizedDescription + kept, "a failure: \(failed)")
             expect(got("cut.calls").count == calls, "after “\(words)” it was asked \(got("cut.calls").count) times")
         }
+        // The second time comes only when the first one did not take long. For want of a network Claude Code tries for three minutes by
+        // itself, and another three would not help.
+        for (kind, most) in [(.offline, 60), (.busy, 300), (.late, 300), (.unread, 300), (.other("Out of tea."), 300), (.plan(until: nil), 0), (.sign(app: nil), 0), (.gone, 0)] as [(EditJudge.Trouble.Kind, Double)] {
+            let trouble = EditJudge.Trouble(mind: .claude, kind: kind)
+            expect(AIEdit.asksAgain(after: trouble, most - 1) == (most > 0) && !AIEdit.asksAgain(after: trouble, most + 1), "a second time after “\(trouble.localizedDescription)”")
+        }
+        expect(AIEdit.asksAgain(after: CaptionError("Something else."), 299) && !AIEdit.asksAgain(after: CaptionError("Something else."), 301), "a second time after something else")
         expect(AIEdit.brief(String(repeating: "word ", count: 60)).count <= 91 && AIEdit.brief("No network\n") == "No network.", "an error is a line at most")
 
         // Stopped while the tool thinks: the edit ends at once, and the tool with it.
@@ -445,7 +475,7 @@ final class Host: NSObject, NSApplicationDelegate {
         // Nothing said, and nothing kept.
         var silent = job(.tech)
         for (index, id) in ["silent-1", "silent-2"].enumerated() {
-            EditListener.remember(hearing([]), as: AIEdit.key(id))
+            remember(hearing([]), id, files()[index])
             silent.shoot.recordings[index].asset.identifier = id
         }
         let nothing = await fault { _ = try await AIEdit(style: .tech).make(silent) }
@@ -470,13 +500,49 @@ final class Host: NSObject, NSApplicationDelegate {
         let whole = try await AIEdit(style: .tech).make(job(.tech)).project.pieces
 
         // Every file is heard once, and what was heard is there for the next time.
-        let heard = OSAllocatedUnfairLock(initialState: [Int]())
+        let heard = OSAllocatedUnfairLock(initialState: [Int]()), last = EditListener.cache.appendingPathComponent("last-month.json")
         for times in 1...2 {
             // It takes a moment, or there would be nothing to say about it.
             let (edit, job) = fresh("new") { index in await sleep(0.3); heard.withLock { $0.append(index) }; return hearing(footage[index]) }
+            // What was heard long ago goes, also when there is nothing new to hear.
+            try Data("{}".utf8).write(to: last)
+            try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(-31 * 86400)], ofItemAtPath: last.path)
+            expect((AIEdit.estimate(job.shoot, files: job.files) > 150) == (times == 1), "try \(times): it is to take \(AIEdit.estimate(job.shoot, files: job.files)) s")
             let result = try await edit.make(job)
+            expect(!FileManager.default.fileExists(atPath: last.path), "try \(times): what was heard last month is still there")
             expect(result.project.pieces == whole && heard.withLock { $0 } == [0, 1], "try \(times): heard \(heard.withLock { $0 }), \(lines(result))")
             expect(said == (times == 1 ? [1, 2].map { "Edit Tech: listening to clip \($0) of 2, about 2 minutes to go…" } : []) + ["Edit Tech: Claude is reading what was said. This takes a minute or two…"], "what it said: \(said)")
+        }
+
+        // A file that was put in the place of another, such as a better export, can have the same identifier. It is heard again, and only it.
+        // In a library there is often only a link to the footage: what counts is the file it leads to.
+        let lamp = files()[0], home = room.appendingPathComponent("Footage"), real = home.appendingPathComponent("lamp-1.wav")
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        try FileManager.default.moveItem(at: lamp, to: real)
+        try FileManager.default.createSymbolicLink(at: lamp, withDestinationURL: real)
+        let sound = try Data(contentsOf: real), date = try FileManager.default.attributesOfItem(atPath: real.path)[.modificationDate] as? Date ?? Date()
+        for (what, data, date, wanted) in [("a link to the same file", sound, date, []), ("another size", sound + Data(count: 2), date, [0]), ("another day", sound, date.addingTimeInterval(86400), [0]), ("the first one again", sound, date, [])] {
+            try data.write(to: real)
+            try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: real.path)
+            heard.withLock { $0 = [] }
+            let (edit, job) = fresh("new") { index in heard.withLock { $0.append(index) }; return hearing(footage[index]) }
+            _ = try await edit.make(job)
+            expect(heard.withLock { $0 } == wanted, "\(what): heard \(heard.withLock { $0 })")
+        }
+        expect(AIEdit.key("A/B: \(String(repeating: "x", count: 200))", lamp).map { $0.hasPrefix("A_B__xx") && $0.count < 120 } ?? false, "a name for any identifier: \(AIEdit.key("A/B: x", lamp) ?? "none")")
+        try FileManager.default.removeItem(at: lamp)
+        expect(AIEdit.key("new-1", lamp) == nil, "a name for a file that is not there")
+        try FileManager.default.moveItem(at: real, to: lamp)
+
+        // What was heard of a part of a file will not do when more of it is in the project. Neither will what Apple heard alone, once
+        // there is a Whisper.
+        let whisper = room.appendingPathComponent("whisper"), known = fresh("known") { _ in hearing([]) }.job
+        try FileManager.default.createDirectory(at: whisper, withIntermediateDirectories: true)
+        for name in ["whisper-cli", "whisper-server", "ggml.bin"] { FileManager.default.createFile(atPath: whisper.appendingPathComponent(name).path, contents: nil, attributes: [.posixPermissions: 0o755]) }
+        for (by, end, hasWhisper, isEnough) in [("whisper", 30.0, true, true), ("whisper", 20, true, false), ("apple", 30, true, false), ("apple", 30, false, true), ("apple", 20, false, false)] {
+            UserDefaults.standard.register(defaults: ["whisperTool": whisper.appendingPathComponent("whisper-cli").path, "whisperModel": whisper.appendingPathComponent(hasWhisper ? "ggml.bin" : "none").path])
+            for index in known.files.indices { remember(EditHearing(levels: hearing(footage[index]).sound.levels, words: [], by: by, parts: [EditStretch(start: 0, end: end)]), "known-\(index + 1)", known.files[index]) }
+            expect((AIEdit.estimate(known.shoot, files: known.files) == 150) == isEnough, "heard by \(by) up to \(end) s, \(hasWhisper ? "with" : "without") a Whisper: it is to take \(AIEdit.estimate(known.shoot, files: known.files)) s")
         }
 
         // Whisper takes breaks while somebody is at the Mac, so that Final Cut plays smoothly, and none when nobody is.
@@ -501,6 +567,8 @@ final class Host: NSObject, NSApplicationDelegate {
             }
             let result = try await edit.make(job)
             expect(result.project.pieces.first == EditPiece(recording: 0, first: 0, end: 900, phrases: []) && result.report.notes.contains("“IMG_1 & \(mark)” could not be listened to and is in the video whole."), "\(name): \(result.project.pieces) \(result.report.notes)")
+            // It has sound all the same.
+            expect(!result.report.text.contains("CLIPS WITHOUT SOUND") && result.project.marks.isEmpty, "\(name): \(result.report.text)")
             await sleep(0.1)
             expect(isTold == isStuck, "\(name): the helper \(isTold ? "hears" : "does not hear") of it")
         }
@@ -509,12 +577,18 @@ final class Host: NSObject, NSApplicationDelegate {
         let (still, stillJob) = fresh("still", { $0.standstill = 0.2 }) { _ in await standStill(); throw CancellationError() }
         let stands = await fault { _ = try await still.make(stillJob) }
         expect(stands == "Listening came to a standstill at “IMG_2 & \(mark)”. Choose Edit Tech again: what was heard so far is kept.", "nothing is heard any more: \(stands)")
+        // The system's reader says so by itself when it hands out nothing more. Then nobody waits for a second file.
+        let asked = OSAllocatedUnfairLock(initialState: 0)
+        let (mute, muteJob) = fresh("mute") { _ in asked.withLock { $0 += 1 }; SoundReader.isStuck = true; throw SoundReader.Standstill() }
+        let silence = await fault { _ = try await mute.make(muteJob) }
+        SoundReader.isStuck = false
+        expect(silence == "Listening came to a standstill at “IMG_1 & \(mark)”. Choose Edit Tech again: what was heard so far is kept." && asked.withLock { $0 } == 1, "nothing can be read any more: \(silence), \(asked.withLock { $0 }) files asked for")
         let (deaf, deafJob) = fresh("deaf") { _ in throw CaptionError("It is damaged.") }
         let nothing = await fault { _ = try await deaf.make(deafJob) }
         expect(nothing == "Could not listen to any of the clips. It is damaged.", "no file can be read: \(nothing)")
 
-        // Hearing a file needs the main thread for a moment, and does not get it while a window of the helper is open. Somebody who
-        // goes to lunch over the window of a balance finds the footage heard afterwards.
+        // Should hearing a file need the main thread, it does not get it while a window of the helper is open. Somebody who goes to lunch
+        // over the window of a balance finds the footage heard afterwards.
         let (open, openJob) = fresh("open", { $0.standstill = 0.2 }) { index in await MainActor.run {}; return hearing(footage[index]) }
         let lunch = Task.detached { try await open.make(openJob).project.pieces }, noon = Date()
         await window { Date().timeIntervalSince(noon) < 3 }
@@ -531,7 +605,7 @@ final class Host: NSObject, NSApplicationDelegate {
         }
         let gone = await fault { _ = try await unplugged.make(unpluggedJob) }
         try FileManager.default.moveItem(at: away, to: place)
-        expect(gone == "“IMG_2 & \(mark)” is not there any more. Connect the drive with the footage and choose Edit Tech again: what was heard so far is kept." && EditListener.remembered(AIEdit.key("gone-1")) != nil && got("cut.calls").isEmpty, "unplugged: \(gone)")
+        expect(gone == "“IMG_2 & \(mark)” is not there any more. Connect the drive with the footage and choose Edit Tech again: what was heard so far is kept." && AIEdit.key("gone-1", files()[0]).flatMap { EditListener.remembered($0) } != nil && got("cut.calls").isEmpty, "unplugged: \(gone)")
 
         // Apple's recognizer cannot be stopped halfway. The edit can.
         let (long, longJob) = fresh("long") { _ in await standStill(); throw CancellationError() }
@@ -553,14 +627,14 @@ final class Host: NSObject, NSApplicationDelegate {
             let lines = (0..<100).map { Line("Line \(index * 100 + $0) is about the lamp, the cable and number \($0 % 9).", Double($0) * 4 + 1, Double($0) * 4 + 3.4, $0 % 5 == 0 ? -44 : -20) }
             var asset = EditAsset(identifier: "long-\(index)", name: "IMG_\(index)", start: RationalTime(0, 1), length: RationalTime(410, 1))
             asset.frame = RationalTime(1, 30)
-            EditListener.remember(hearing(lines, seconds: 410), as: AIEdit.key(asset.identifier))
+            remember(hearing(lines, seconds: 410), asset.identifier, Self.shoot().files[0])
             shoot.recordings.append(.init(name: asset.name, asset: asset, media: MediaReference(), parts: [EditStretch(start: 0, end: 410)]))
             files.append(Self.shoot().files[0])
         }
         put("{\"structured_output\": {\"keep\": \"1-700,720-1200\", \"once\": [], \"hold\": [], \"cold_open\": \"\", \"unsure\": \"\", \"careful\": []}}", "cut.json")
         var options = EditOptions()
         (options.mind, options.balance, options.captions, options.leaveCuts) = (.claude, false, true, true)
-        let job = AIEdit.Job(project: "Lamps", shoot: shoot, files: files, home: EditHome(library: library, event: "Day 1/2"), name: "Lamps – Edit Vlog", options: options, form: form)
+        let job = AIEdit.Job(project: "Lamps", shoot: shoot, files: files, home: EditHome(library: library, event: "Day 1:2"), name: "Lamps – Edit Vlog", options: options, form: form)
 
         // The main thread is asked for every hundredth of a second, and how long that takes is written down.
         var last = Date(), longest = 0.0, beats = 0
@@ -613,13 +687,13 @@ final class Host: NSObject, NSApplicationDelegate {
         let both = ["Original Media/a.mov", "Original Media/b.mov"]
         expect(home("Renamed", both) == "Other/May" && home("Renamed", both, ["library-8"]) == "First/Spring", "by its footage: \(home("Renamed", both) ?? "-"), \(home("Renamed", both, ["library-8"]) ?? "-")")
         expect(home("New", [], ["library-9"]) == "Other/AI Edits" && EditLibrary.home(of: "Walk", footage: [], in: []) == nil, "an event of its own when nothing is known")
-        // A slash is a colon on disk, and Final Cut is given the name with the slash, or it would make a second event.
-        expect(EditLibrary.home(of: "Lamps", footage: [], in: [library]) == EditHome(library: library, event: "Day 1/2") && EditHome(library: library, event: "Day 1/2").folder.path == event.path, "an event with a slash in its name")
+        // A colon is not taken for a slash, as the Finder has it: Final Cut would refuse the file.
+        expect(EditLibrary.home(of: "Lamps", footage: [], in: [library]) == EditHome(library: library, event: "Day 1:2") && EditHome(library: library, event: "Day 1:2").folder.path == event.path, "an event with a colon in its name")
 
         for (project, taken, name) in [
             ("Lamps", [], "Lamps – Edit Tech"), ("Lamps", ["Lamps – Edit Tech"], "Lamps – Edit Tech 2"), ("Lamps", ["lamps – edit tech", "Lamps – Edit Tech 2"], "Lamps – Edit Tech 3"),
             ("Lamps – Edit Tech 2", ["Lamps – Edit Tech", "Lamps – Edit Tech 2"], "Lamps – Edit Tech 3"), ("Lamps – Edit Vlog – Edit Tech", [], "Lamps – Edit Tech"), ("My – Edit Tech tips", [], "My – Edit Tech tips – Edit Tech"),
-            (" – Edit Tech", [], "– Edit Tech – Edit Tech"), ("  ", [], "Project – Edit Tech"), ("A/B: 50 %", ["A:B: 50 % – Edit Tech"], "A/B: 50 % – Edit Tech 2"), ("Caf\u{65}\u{301}", ["Caf\u{e9} – Edit Tech"], "Caf\u{e9} – Edit Tech 2"),
+            (" – Edit Tech", [], "– Edit Tech – Edit Tech"), ("  ", [], "Project – Edit Tech"), ("A/B: 50 %", ["A:B: 50 % – Edit Tech"], "A:B: 50 % – Edit Tech 2"), ("Caf\u{65}\u{301}", ["Caf\u{e9} – Edit Tech"], "Caf\u{e9} – Edit Tech 2"),
         ] as [(String, [String], String)] {
             expect(EditLibrary.freeName(project, .tech, taken: taken) == name, "“\(project)” becomes “\(EditLibrary.freeName(project, .tech, taken: taken))”, not “\(name)”")
         }
@@ -650,6 +724,8 @@ final class Host: NSObject, NSApplicationDelegate {
             ("a format that is missing", "sequence format=\"r1\"", "sequence format=\"r9\"", "sequence points to r9"), ("two of a name", "asset id=\"a2\"", "asset id=\"a1\"", "a1 is there twice"),
             ("a time that is none", "duration=\"[0-9]+/[0-9]+s\" (enabled|tcFormat)", "duration=\"12/0s\" $1", "“12/0s”"), ("a clip of no length", "duration=\"[0-9]+/[0-9]+s\" (enabled|tcFormat)", "duration=\"0s\" $1", "without a length"),
             ("a hole in the storyline", "<asset-clip ref=\"a2\" offset=\"[^\"]*\"", "<asset-clip ref=\"a2\" offset=\"999s\"", "a clip at 999.000 s"), ("no clips", "(?s)<spine>.*</spine>", "<spine/>", "no clips in it"),
+            ("an event with a slash", "event name=\"Day 1:2\"", "event name=\"Day 1/2\"", "“Day 1/2”"), ("a project with a slash", "project name=\"Lamps", "project name=\"Lamps 5/6", "does not allow"),
+            ("a project with a return", "project name=\"Lamps", "project name=\"La&#10;mps", "does not allow"),
         ] {
             let fault = await refused(old, new)
             expect(fault.contains(said), "\(what): \(fault)")
@@ -661,18 +737,18 @@ final class Host: NSObject, NSApplicationDelegate {
             expect(odd.contains("tcFormmat") && odd.count <= 100, "a word the description does not know: \(odd)")
         }
         let homeless = AIEdit.homeless(good), wrong = await fault { try EditLibrary.check(homeless, against: form) }
-        expect(!homeless.contains("import-options") && wrong.isEmpty, "a file without its library: \(wrong)")
+        expect(good.contains("library location") && !homeless.contains("library location") && homeless.contains("<option key=\"suppress warnings\"") && wrong.isEmpty, "a file without its library: \(wrong) \(homeless.prefix(400))")
     }
 
     /// Handing a file over, with everything Final Cut can do about it.
     @MainActor static func handing() async throws {
-        let home = EditHome(library: library, event: "Day 1/2"), file = room.appendingPathComponent("any.fcpxml")
+        let home = EditHome(library: library, event: "Day 1:2"), file = room.appendingPathComponent("any.fcpxml")
         try Data().write(to: file)
         func arrive(_ name: String, after seconds: Double) { Task { await sleep(seconds); try? store(home.folder.appendingPathComponent(name)) } }
         @Sendable func hand(_ name: String, within seconds: Double = 1.5, _ editor: EditLibrary.Editor) async -> EditLibrary.Handover { await EditLibrary.hand(file, name, to: home, through: editor, within: seconds) }
         let start = Date()
         async let closed = hand("H1", .init(isRunning: { false }, blocking: { nil }, take: { _ in expect(false, "a closed Final Cut was given a file") }))
-        async let taken = hand("H/2", .init(isRunning: { true }, blocking: { nil }, take: { _ in arrive("H:2", after: 0.6) }))
+        async let taken = hand("H:2", .init(isRunning: { true }, blocking: { nil }, take: { _ in arrive("H:2", after: 0.6) }))
         // Should no answer come at all, the wait still ends.
         async let stuck = hand("H3", .init(isRunning: { true }, blocking: { "its “Media Import” window" }, take: { _ in await sleep(60) }))
         // It said no, because it was busy, and took the project in all the same.
@@ -681,6 +757,11 @@ final class Host: NSObject, NSApplicationDelegate {
         async let quit = hand("H6", within: 5, .init(isRunning: { Date().timeIntervalSince(start) < 1 }, blocking: { nil }, take: { _ in }))
         let ends = await [closed, taken, stuck, late, refused, quit]
         expect(ends == [.closed, .arrived, .waiting("its “Media Import” window"), .arrived, .refused, .closed], "closed, taken in, a window open, a refusal that was none, refused, closed over it: \(ends)")
+        // What the editor reads then. A window about the file itself is no reason to wait for it to be closed.
+        let told = (ends + [.waiting("its “Import XML” window"), .waiting(nil)]).map { AIEdit.kept($0, "Movies").map { "\($0.why) \($0.what)" } ?? "it is there" }
+        let open = "Open the project file in Movies to import it."
+        expect(told == ["Final Cut is closed. \(open)", "it is there", "Final Cut has its “Media Import” window open. Close that, and the project comes in.", "it is there", "Final Cut did not take it. \(open)", "Final Cut is closed. \(open)",
+                        "Final Cut did not take it. Its “Import XML” window says why. \(open)", "Final Cut has not taken it in yet. If it does not come, open the project file in Movies."], "what each end is told as: \(told)")
 
         // The files of an edit: a second one in the same minute gets names of its own, and where Movies is closed there is another place.
         reset()
@@ -790,7 +871,7 @@ final class Host: NSObject, NSApplicationDelegate {
         helper.edit()
         await comes("an edit from beginning to end: \(Notice.said)") { has("is ready") }
         expect(Notice.said.dropLast() == ["Edit Tech: reading “Lamps”…", "Edit Tech: Claude is reading what was said. This takes a minute or two…", "Edit Tech: handing “Lamps – Edit Tech” to Final Cut…"]
-            && last() == "“Lamps – Edit Tech” is ready: x from 1:00. It is in the event “Day 1/2”.", "what was on the screen: \(Notice.said)")
+            && last() == "“Lamps – Edit Tech” is ready: x from 1:00. It is in the event “Day 1:2”.", "what was on the screen: \(Notice.said)")
         expect(projects() == ["Lamps – Edit Tech"] && kept().count == 2 && kept().allSatisfy { $0.hasPrefix("Lamps – Edit Tech 20") }, "the project and its files: \(projects()) \(kept())")
         expect(subjects.last.map { $0.clips == 2 && $0.seconds == 60 && $0.isWhole && $0.name == "Lamps – Edit Tech" && $0.takes == 150 } ?? false, "what the window says: \(subjects)")
         expect(Notice.passing, "the last message goes by itself")
@@ -985,6 +1066,15 @@ final class Host: NSObject, NSApplicationDelegate {
         let told = try await rehearsal.run(), files = try FileManager.default.contentsOfDirectory(atPath: rehearsal.rehearsal!.path).sorted()
         expect(told.hasPrefix("Rehearsed: 0:") && told.hasSuffix(" of 1:00 would stay") && files == ["edit.fcpxml", "edit.txt", "timeline.archive"] && kept().isEmpty, "a rehearsal: \(told) \(files) \(kept())")
 
+        // Somebody opens another project while the timeline is copied. A balance would have changed something by then.
+        begin()
+        var early = helper.service.newEdit(.tech)
+        let open = StandIn.project
+        early.status = { _ in StandIn.project = "Another one" }
+        let changed = await fault { _ = try await early.run() }
+        StandIn.project = open
+        expect(changed == "The open project changed, so the run stopped. Nothing was changed.", "another project at the start: \(changed)")
+
         // A tool that will not end is left behind after a while, and the next command is for a new helper. Whatever the old one
         // still does is ignored.
         begin()
@@ -1049,10 +1139,45 @@ final class Host: NSObject, NSApplicationDelegate {
         await comes("the helper stays", within: 5, line: line) { Host.quits == 1 }
     }
 
+    // MARK: Around the edits
+
+    /// What is said about an edit elsewhere: when no timeline is open, at the end of the installation, and to somebody who asks for a
+    /// picture of one of the windows from the command line.
+    @MainActor static func words() async throws {
+        // Final Cut's side of the helper asks for a click in the timeline. Before an edit that would leave out every clip but one.
+        for (file, said, wanted) in [("FinalCut", "Open a project and click in its timeline.", "Open a project with your footage, then try again."), ("FinalCut", "”. Click in the timeline and try again.", "”. Select the clips in the timeline and try again."),
+                                     ("MixDriver", "Final Cut would not copy the timeline. Click in the timeline and try again.", "Final Cut would not copy the timeline. Select the clips in the timeline and try again."),
+                                     ("MixDriver", "The open project changed, so the run stopped. Changes made so far are kept.", "The open project changed, so the run stopped. Nothing was changed."), ("FinalCut", "Final Cut Pro is not open.", "Final Cut Pro is not open.")] {
+            let source = try String(contentsOf: URL(fileURLWithPath: "Helper/Sources/\(file).swift"), encoding: .utf8)
+            expect(source.contains(said + "\")") && AIEdit.adapted(said) == wanted, "\(file).swift says “\(said)”, and before an edit it is “\(AIEdit.adapted(said))”")
+        }
+
+        // The installer ends with a list of what is in the menu. The captions have a sentence of their own there.
+        let info = try PropertyListSerialization.propertyList(from: Data(contentsOf: URL(fileURLWithPath: "Helper/Info.plist")), format: nil) as? [String: Any]
+        let menu = (info?["NSServices"] as? [[String: Any]] ?? []).filter { $0["NSMessage"] as? String != "quoteCaptions" }.compactMap { ($0["NSMenuItem"] as? [String: String])?["default"] }
+        let installer = try String(contentsOf: URL(fileURLWithPath: "Install.command"), encoding: .utf8)
+        expect(menu.count > 5 && menu.allSatisfy { installer.contains("\nprint '  \($0) ") }, "the installer does not name \(menu.filter { !installer.contains("\nprint '  \($0) ") })")
+
+        // A picture of a window, or how the helper is: the answer is in the file that was named for it, and nothing is on the screen.
+        let given = CommandLine.arguments
+        for (flag, answer) in [("--ask-edit-tech", "Saved a picture of the window."), ("--ask-edit-vlog", "Saved a picture of the window."), ("--customize-captions", "Saved a picture of the window."),
+                               ("--ask", "Saved a picture of the screen."), ("--ask-echo", "Saved a picture of the screen."), ("--check", "FCP Audio Master ")] {
+            let picture = room.appendingPathComponent("picture\(flag).png"), status = room.appendingPathComponent("status\(flag).txt")
+            (Notice.said, Host.quits) = ([], 0)
+            CommandLine.arguments = [given[0], "--status", status.path, flag, picture.path]
+            let service = CaptionService()
+            service.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
+            let told = (try? String(contentsOf: status, encoding: .utf8)) ?? "nothing"
+            expect(told.hasPrefix(answer) && Notice.said.isEmpty && (flag == "--check" || NSImage(contentsOf: picture) != nil), "\(flag) says \(told), and on the screen \(Notice.said)")
+            await comes("\(flag): the helper stays", within: 5) { Host.quits == 1 }
+        }
+        CommandLine.arguments = given
+    }
+
     @MainActor static func main() async throws {
         guard NSHomeDirectory().hasPrefix("/tmp") || NSHomeDirectory().hasPrefix("/private/tmp") else { print("Set HOME and CFFIXED_USER_HOME to a folder in /tmp first."); exit(2) }
         let parts: [(name: String, check: @MainActor () async throws -> Void)] = [
-            ("edits", edits), ("troubles", troubles), ("listening", listening), ("manners", manners), ("libraries", libraries), ("mistakes", mistakes), ("handing", handing), ("commands", commands), ("endings", endings), ("leaving", leaving),
+            ("edits", edits), ("troubles", troubles), ("listening", listening), ("manners", manners), ("libraries", libraries), ("mistakes", mistakes), ("handing", handing), ("commands", commands), ("endings", endings), ("leaving", leaving), ("words", words),
         ]
         // The rules of the styles are read from beside the program, as from the app.
         for name in ["edit-tech.md", "edit-vlog.md", "edit-model.json"] {
@@ -1083,7 +1208,7 @@ final class Host: NSObject, NSApplicationDelegate {
         try FileManager.default.createDirectory(at: event.appendingPathComponent("Original Media"), withIntermediateDirectories: true)
         for (index, lines) in footage.enumerated() {
             try write(lines, to: event.appendingPathComponent("Original Media/lamp-\(index + 1).wav"))
-            EditListener.remember(hearing(lines), as: AIEdit.key("media-\(index + 1)"))
+            remember(hearing(lines), "media-\(index + 1)", files()[index])
         }
         try writeTools()
         // Where sound is put down for the recognizers is cleared of old files now and then. Not on the Mac this runs on.

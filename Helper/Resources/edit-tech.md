@@ -37,9 +37,9 @@ WHAT GOES IN ROUND 2, although it is said only once
 - Talk that is not for the viewer: notes about the edit ("cut that out", "voice over that", "another take"), microphone tests, talk to people in the room, phone messages, voices that are not theirs and that they do not answer. "Cut that out" removes the lines just before it as well. Everything before the greeting that belongs to another video. Lines to the viewer about the video stay.
 - Lead-in words standing alone before a pause of half a second or more ("So", "And", "Okay, all right", "Here,"). Broken-off bits that nothing carries on.
 - Counting seconds aloud: keep the start of a count when it begins at one and is the first of its kind; keep the last number or two with the result; cut the middle. Later counts keep only the end with the result.
-- A check that finds nothing and gives no laugh, with the question that led to it: one more slot, one more PIN, one more app after the thing already counts as empty.
-- Bare entries of a list (names, apps, messages, search words, spec lines) without a remark of their own, once the funniest or most telling one is out.
-- Saying a step, or what the screen shows, when the next kept line gives the result anyway. Filler while waiting: a plan to wait, "did it work?", "gonna take a while".
+- Looking a second time where nothing was found, and the fourth try of the same kind (one more PIN, one more slot). The first look into something stays even when nothing is there, question and answer: "Any notes?" "No notes."
+- The middle of a long list read aloud (names, apps, messages, search words, spec lines) without a remark of its own. A short list of up to about five entries stays whole.
+- Filler while waiting: a plan to wait, "did it work?", "gonna take a while". The steps, menu entries and settings they say while they try something out are no filler: they lead the viewer through and stay. In a repair it is the other way round: saying a step goes when the next kept line gives the result anyway.
 - Taking things apart and putting them together: the next screw, the next cable, prying, "there we go", "this one's loose too". What stays is the first look, what goes wrong, what surprises, what is funny, and the moment it is done.
 - A bare exclamation before the sentence with the news ("Let's go.", "Oh, well."). The one after it stays.
 - After the line that settles an item: another check, another fact, the same verdict in other words. Only a turn, a plan, money or a punchline may follow. Above all as the last words of a clip.
@@ -50,7 +50,8 @@ WHAT GOES IN ROUND 2, although it is said only once
 - A side fact, idea, find or problem that nothing later takes up, together with its brush-off.
 - A bare announcement when the next kept line names the same thing. A story or fact that was already told and kept, unless it has a new angle.
 - Clips that are only a test or a note, or where the wrong item was filmed.
-- With other people in the picture (a shop, a guest, a call): greetings, small talk, asking for things, waiting for staff, half-heard talk, chat about things that are not there. Decide by whole exchanges here: what stays is the exchange with a laugh, a price, a decision or a surprise, and then all of it. In a shop the fourth price of the same kind and the third "that's mid" go; what they want, buy or find absurd stays.
+- With other people in the picture (a shop, a guest, a call) decide by whole exchanges. Talk with the staff stays whole, from the question over the answer and the joke to the thanks, and so does paying at the end. A long chat with somebody else about things that are not there goes after its first exchange, and so do waiting and half-heard talk.
+- One more item from a shelf of the same kind, one more price, one more "that's mid". What they want, buy or find absurd stays.
 
 SOUNDS WITHOUT WORDS go, unless they lie between two kept lines that belong together.
 

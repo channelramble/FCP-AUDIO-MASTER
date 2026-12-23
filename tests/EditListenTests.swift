@@ -31,6 +31,7 @@ import AVFoundation
             random(seed: 1, count: 1500)
             windows()
             times()
+            gaps()
             speed()
             try cache()
             try await films()
@@ -192,6 +193,29 @@ import AVFoundation
             let words = CaptionBuilder.tidy(zip(lines, [1.0, 6, 11]).flatMap { said($0, from: $1, to: $1 < 11 ? $1 + 5 : 19) }), made = EditPhrase.phrases(of: abroad, words: words, recording: 0, from: 1)
             expect(made.map(\.words.count) == wanted, "sentences in another language: \(shown(made))")
         }
+        // Hands at work before a line and after it. At the desk two seconds of that are no part of the line, with friends five.
+        expect(EditPhrase.ends(.tech) == 2 && EditPhrase.ends(.vlog) == 5, "the noise a line may have at its ends")
+        func desk(_ end: Double, _ words: [SpokenWord], ends: Double = 2) -> [EditPhrase] { EditPhrase.phrases(of: room(20, [(1, end, -30)]), words: words, recording: 0, ends: ends, from: 1) }
+        func isParted(_ made: [EditPhrase], _ parts: [(Double, Double, String)]) -> Bool {
+            made.count == parts.count && zip(made, parts).allSatisfy { near($0.stretch.start, $1.0, 0.65) && near($0.stretch.end, $1.1, 0.65) && $0.text == $1.2 }
+        }
+        let line = said("There we go, look.", from: 4, to: 6)
+        for (what, end, words, wanted) in [
+            ("on both sides", 10, line, [(1, 4, ""), (4, 6, "There we go, look."), (6, 10, "")]),
+            ("before it only", 7.5, line, [(1, 4, ""), (4, 7.5, "There we go, look.")]),
+            ("after it only", 10, said("There we go, look.", from: 2.5, to: 6), [(1, 6, "There we go, look."), (6, 10, "")]),
+            // Recognizers draw a word out over it, the last one of a line as well as the first.
+            ("under its last word", 10, said("Look at", from: 1, to: 2) + [SpokenWord(text: "this.", start: 2, end: 9.8)], [(1, 2.6, "Look at this."), (2.6, 10, "")]),
+            ("under its first word", 10, [SpokenWord(text: "So", start: 1, end: 6)] + said("now it works again.", from: 6, to: 9.5), [(1, 5.4, ""), (5.4, 10, "So now it works again.")]),
+        ] as [(String, Double, [SpokenWord], [(Double, Double, String)])] {
+            let made = desk(end, words)
+            expect(isParted(made, wanted), "noise \(what): \(shown(made))")
+        }
+        // A little less is a breath, and so is all of it with friends around. A long word by itself is a long word.
+        for (what, end, words, ends) in [("less than two seconds", 7.9, said("There we go, look.", from: 2.9, to: 6), 2), ("with friends", 10, line, 5), ("one long word with a pause after it", 5.4, [SpokenWord(text: "So", start: 1, end: 3)] + said("it works.", from: 4, to: 5), 2)] as [(String, Double, [SpokenWord], Double)] {
+            let made = desk(end, words, ends: ends)
+            expect(made.count == 1 && made[0].words == words, "\(what): \(shown(made))")
+        }
         // A breath of four seconds in a loud place still belongs to the line.
         let breath = room(20, [(1, 15, -30)]), talk = said("Hold on for a moment", from: 1, to: 5) + said("while I open this.", from: 9, to: 14)
         expect(!EditPhrase.phrases(of: breath, words: talk, recording: 0, from: 1).contains(where: \.isSilent), "four seconds without a word: \(shown(EditPhrase.phrases(of: breath, words: talk, recording: 0, from: 1)))")
@@ -203,6 +227,8 @@ import AVFoundation
     /// drawn out over a silence in both directions, words where nothing sounds, and often only parts of it in the project.
     struct Footage {
         var levels: [Float], words = [SpokenWord](), within: [EditStretch]?
+        /// How much noise a line may have at its ends.
+        var ends = EditPhrase.wordless
 
         init(_ dice: inout Dice) {
             let seconds = dice.percent(10) ? dice.between(0.05, 1) : dice.between(2, 60), quiet = dice.between(-75, -45), voice = quiet + dice.between(6, 50)
@@ -240,6 +266,7 @@ import AVFoundation
                 words[index].end = max(words[index].end, words[index].start + 0.02)
                 if index > 0 { words[index - 1].end = min(words[index - 1].end, words[index].start) }
             }
+            if dice.percent(50) { ends = EditPhrase.ends(.tech) }
             guard dice.percent(60) else { return }
             var parts = [EditStretch](), start = dice.percent(40) ? 0 : dice.between(0, seconds / 2)
             while start < seconds, parts.count < 12 {
@@ -272,7 +299,7 @@ import AVFoundation
         for (word, next) in zip(words, words.dropFirst()) where next.start < word.start - 1e-9 { return "\(text(word)) comes after \(text(next))" }
         guard sound.settled(words) == words else { return "times that were put right are changed again" }
 
-        let made = EditPhrase.phrases(of: sound, words: words, recording: 3, within: footage.within, from: 7)
+        let ends = footage.ends, made = EditPhrase.phrases(of: sound, words: words, recording: 3, within: footage.within, ends: ends, from: 7)
         // Parts that touch are one.
         let parts = (footage.within ?? [EditStretch(start: 0, end: sound.seconds + 60)]).reduce(into: [EditStretch]()) { parts, part in
             if let last = parts.last, part.start - last.end < 0.01 { parts[parts.count - 1].end = part.end } else { parts.append(part) }
@@ -286,7 +313,13 @@ import AVFoundation
                 guard phrase.stretch.start >= made[index - 1].stretch.end - 1e-9 else { return "\(text(made[index - 1])) lies over \(text(phrase))" }
                 guard abs(phrase.before - made[index - 1].after) < 1e-9 else { return "two pauses for one before \(text(phrase))" }
             }
-            guard phrase.stretch.length > 8, !phrase.isSilent else { continue }
+            guard let first = phrase.words.first, let last = phrase.words.last else { continue }
+            // Where a pause begins or ends, the line does too, and at most so much noise belongs to it.
+            if phrase.stretch.length > min(8, ends) {
+                guard phrase.before == 0 || min(first.start, phrase.stretch.end) - phrase.stretch.start < ends + 0.1 else { return "a long noise before \(text(phrase))" }
+                guard phrase.after == 0 || phrase.stretch.end - max(last.end, phrase.stretch.start) < ends + 0.1 else { return "a long noise after \(text(phrase))" }
+            }
+            guard phrase.stretch.length > 8 else { continue }
             var end = phrase.stretch.start, longest = 0.0
             for word in phrase.words { longest = max(longest, word.start - end); end = max(end, word.end) }
             guard max(longest, phrase.stretch.end - end) < 5.7, phrase.stretch.length < 22 else { return "a long noise is kept by \(text(phrase))" }
@@ -307,7 +340,7 @@ import AVFoundation
             if let phrase, apart > 0.15 + 1e-9 { return "\(text(word)) is not in the project and shows in \(text(phrase))" }
             if phrase == nil, apart < 0.149 { return "\(text(word)) is lost, though it sounds" }
         }
-        if footage.within == nil, EditPhrase.phrases(of: sound, words: words, recording: 3, within: [EditStretch(start: 0, end: sound.seconds)], from: 7) != made { return "a file asked for whole comes out differently" }
+        if footage.within == nil, EditPhrase.phrases(of: sound, words: words, recording: 3, within: [EditStretch(start: 0, end: sound.seconds)], ends: ends, from: 7) != made { return "a file asked for whole comes out differently" }
         return nil
     }
 
@@ -366,6 +399,19 @@ import AVFoundation
             let made = EditListener.timed(text.split(separator: " ").map(String.init), beside: nice, sounds: tries, in: [EditStretch(start: 0.8, end: 7.2)])
             expect(made.count == wanted.count && zip(made, wanted).allSatisfy { $1 == 0 || near($0.start, $1) } && made.allSatisfy { $0.start >= 5 || $0.end <= 3.41 }, "“\(text)” \(times(made))")
         }
+        // A sentence begins after the pause and ends before it. What still sounds of the word before, or already of the word after, is
+        // too short for one more. Where nothing sounds at all, the word stands beside its own sentence.
+        for (text, heard, sounds, number, from, to) in [
+            ("All the packages. I was planning.", said("all the packages", from: 1, to: 3) + said("was planning", from: 8.4, to: 10), [EditStretch(start: 1, end: 3.15), EditStretch(start: 8, end: 10)], 3, 8.0, 8.4),
+            ("All the packages I was planning.", said("all the packages", from: 1, to: 3) + said("was planning", from: 8.4, to: 10), [EditStretch(start: 1, end: 3.15), EditStretch(start: 8, end: 10)], 3, 3.0, 8.4),
+            ("All the packages. I was planning.", said("all the packages", from: 1, to: 3) + said("was planning", from: 8.4, to: 10), [EditStretch(start: 1, end: 3.6), EditStretch(start: 8, end: 10)], 3, 3.0, 8.4),
+            ("All the packages. I was planning.", said("all the packages", from: 1, to: 3) + said("was planning", from: 8, to: 10), [EditStretch(start: 1, end: 3), EditStretch(start: 8, end: 10)], 3, 7.88, 8.0),
+            ("We found it. Okay, moving on.", said("we found", from: 1, to: 2.8) + said("okay moving on", from: 8.2, to: 10), [EditStretch(start: 1, end: 3.1), EditStretch(start: 8, end: 10)], 2, 2.8, 3.1),
+            ("We found it. Okay, moving on.", said("we found", from: 1, to: 2.8) + said("okay moving on", from: 8, to: 10), [EditStretch(start: 1, end: 2.8), EditStretch(start: 8, end: 10)], 2, 2.8, 2.98),
+        ] as [(String, [SpokenWord], [EditStretch], Int, Double, Double)] {
+            let made = EditListener.timed(text.split(separator: " ").map(String.init), beside: heard, sounds: sounds, in: [EditStretch(start: 0.5, end: 10.5)])
+            expect(made.count > number && near(made[number].start, from) && near(made[number].end, to), "“\(text)” with \(sounds.map { "\($0.start)-\($0.end)" }): \(times(made))")
+        }
         // Without Apple the words share the sound by their length. The silence in between gets none.
         let alone = timed("So today we are looking at the phones. Okay, moving on.", beside: [])
         expect(alone.count == 11 && near(alone[0].start, 10) && near(alone[10].end, 22) && alone.allSatisfy { word in sounds.contains { word.start >= $0.start - 1e-6 && word.start <= $0.end } }, "without Apple's words: \(times(alone))")
@@ -402,6 +448,52 @@ import AVFoundation
                                                  (String(repeating: "so ", count: 200), 40, 20, true), (String(repeating: "so ", count: 100), 40, 20, false)] as [(String, Int, Double, Bool)] {
             expect(EditListener.isMadeUp(text.split(separator: " ").map(String.init), beside: heard, in: seconds) == isMadeUp, "“\(text.prefix(40))” beside \(heard) words in \(seconds) s is \(isMadeUp ? "" : "not ")made up")
         }
+    }
+
+    // MARK: What Whisper passes over
+
+    static func gaps() {
+        /// The gaps as "Apple's words > Whisper's words".
+        func gaps(_ texts: String, _ heard: String) -> [String] {
+            let texts = texts.split(separator: " ").map(String.init), heard = said(heard, from: 0, to: 10)
+            return EditListener.gaps(in: texts, beside: heard).map { heard[$0.heard].map(\.text).joined(separator: " ") + " > " + texts[$0.texts].joined(separator: " ") }
+        }
+        for (texts, heard, wanted) in [("So this is it. Okay, come in.", "so this is it where did you put the keys okay come in", ["where did you put the keys > "]),
+                                       ("So this is it. Okay, come in.", "yeah right so this is it no way okay come in thank you", ["yeah right > ", "no way > ", "thank you > "]),
+                                       // One word is what Whisper knows better, and so are three or four in the place of one or two.
+                                       ("So this is it. Okay, come in.", "so uh this is it okay come in", []), ("This runs LineageOS now.", "this runs lydia and joe s now", []),
+                                       ("So this is it. Um- okay, come in.", "so this is it where did you put the keys okay come in", ["where did you put the keys > Um-"]),
+                                       ("So this is it. Um- I- I okay, come in.", "so this is it where did you put the keys okay come in", []),
+                                       ("So this is it. Um- I- okay, come in.", "so this is it where did you put the keys okay come in", ["where did you put the keys > Um- I-"]),
+                                       ("So this is it.", "so this is it", []), ("So this is it.", "", []), ("", "so this", ["so this > "]), ("", "", []),
+                                       ("그래서 이게 다예요. 들어와요.", "그래서 이게 다예요 열쇠는 어디 두었어 들어와요", ["열쇠는 어디 두었어 > "])] as [(String, String, [String])] {
+            expect(gaps(texts, heard) == wanted, "“\(texts)” beside “\(heard)”: \(gaps(texts, heard))")
+        }
+        /// The first gap filled with these words.
+        func filled(_ texts: String, _ heard: String, _ words: String) -> String {
+            let texts = texts.split(separator: " ").map(String.init), heard = said(heard, from: 0, to: 10)
+            guard let gap = EditListener.gaps(in: texts, beside: heard).first else { return "no gap" }
+            return EditListener.filled(texts, gap, with: words.split(separator: " ").map(String.init), heard: heard[gap.heard].map(\.text)).joined(separator: " ")
+        }
+        let keys = "so this is it where did you put the keys okay come in"
+        for (heard, words, wanted) in [(keys, "Where did you put the keys?", "So this is it. Where did you put the keys? Okay, come in."),
+                                       // The second try begins and ends a little further out.
+                                       (keys, "is it? Where did you put the keys? Okay.", "So this is it. Where did you put the keys? Okay, come in."),
+                                       (keys, "it. Where did you put the keys? Okay, come in", "So this is it. Where did you put the keys? Okay, come in."),
+                                       // Said twice, and Apple heard that too.
+                                       ("so this is it it is it is where are the keys okay come in", "It is, it is- where are the keys?", "So this is it. It is, it is- where are the keys? Okay, come in."),
+                                       // All it heard is what stands there already. It stays, because it is all there is.
+                                       (keys, "It.", "So this is it. It. Okay, come in."),
+                                       // Between two sentences it is a sentence, also with Apple's words, which have no marks. One that breaks off stays that.
+                                       (keys, "where did you put the keys", "So this is it. where did you put the keys. Okay, come in."), (keys, "Where are the keys,", "So this is it. Where are the keys. Okay, come in."),
+                                       (keys, "Where did you put-", "So this is it. Where did you put- Okay, come in."), (keys, "They cost $20", "So this is it. They cost $20. Okay, come in.")] {
+            expect(filled("So this is it. Okay, come in.", heard, words) == wanted, "“\(words)” in “\(heard)”: \(filled("So this is it. Okay, come in.", heard, words))")
+        }
+        expect(filled("So this is it, okay, come in.", keys, "where did you put the keys") == "So this is it, where did you put the keys okay, come in.", "in the middle of a sentence: \(filled("So this is it, okay, come in.", keys, "where did you put the keys"))")
+        for (texts, heard, words, wanted) in [("Okay, come in.", "where are the keys okay come in", "where are the keys", "where are the keys. Okay, come in."), ("So this is it.", "so this is it where are the keys", "where are the keys", "So this is it. where are the keys.")] {
+            expect(filled(texts, heard, words) == wanted, "at the edge of a window: \(filled(texts, heard, words))")
+        }
+        expect(filled("Um- okay, come in.", "where did you put the keys okay come in", "Where did you put the keys?") == "Where did you put the keys? okay, come in.", "in the place of what stood there: \(filled("Um- okay, come in.", "where did you put the keys okay come in", "Where did you put the keys?"))")
     }
 
     // MARK: Long shoots
@@ -714,6 +806,11 @@ import AVFoundation
             let answer = await hear(file)
             expect(answer.hasPrefix(wanted), "\(file.lastPathComponent): \(answer)")
         }
+        // The system hands out no more sound. The edit has to hear that, or it takes this for one file that cannot be read.
+        SoundReader.isStuck = true
+        let given = await hear(plain)
+        expect(given == SoundReader.Standstill().errorDescription, "nothing can be read any more: \(given)")
+        SoundReader.isStuck = false
         expect(names(in: Transcriber.folder).isEmpty, "no sound is left lying about: \(names(in: Transcriber.folder))")
     }
 
@@ -754,6 +851,11 @@ import AVFoundation
             note("%.2f %d %s" % (len(samples) / 16000, b'name="prompt"' in body, words))
             if how == "hears": self.answer(json.dumps({"text": " " + words + "."}).encode())
             elif how == "says": self.answer(json.dumps({"text": " " + text}).encode())
+            elif how == "skips":
+                skipped, _, text = text.partition(" ")
+                if text == "fails" and max(samples) > 20000: return self.answer(b"no", 500)
+                left = text if max(samples) > 20000 else " ".join(word for word in words.split() if word[1:] not in skipped.split(","))
+                self.answer(json.dumps({"text": " " + left}).encode())
             elif how == "fails": self.answer(b"no", 500)
             elif how == "dies": os._exit(1)
             elif how == "dies-once":
@@ -835,6 +937,50 @@ import AVFoundation
             hearing = try await EditListener.hear([short], parts: all, beside: apple(heard, perfect: true), language: "en-US", whisper: true)
             expect(hearing.words.map(\.t) == wanted && hearing.by == "whisper", "Whisper \(answer.prefix(40)), Apple hears \(heard.count) words: \(hearing.words.map(\.t)), by \(hearing.by)")
         }
+        // It passes over a line, as it does when somebody answers from across the room. That line is asked for once more, by itself
+        // and evened out. What it hears then stands there once, whatever it hears of the lines around it, and Apple's words where it
+        // hears nothing again. A single word it passed over is none.
+        // Five words in the middle are said quickly, and there are two times ten more after half a minute.
+        let talk = (0..<50).map { number in
+            let at = 1 + Double(number) * 0.5 + Double(number / 10) * 2 + (number < 30 ? 0 : 20) - (13..<18).reduce(0) { $0 + ($1 < number ? 0.32 : 0) }
+            return Marked(number: number, start: at, end: at + ((13..<18).contains(number) ? 0.14 : 0.4))
+        }, room = take(0, 58, talk)
+        func numbers(_ range: Range<Int>) -> [String] { range.map { "w\($0)" } }
+        let line = (10..<20).map(String.init).joined(separator: ","), full = numbers(0..<50), two = "10,11,12,18,19"
+        for (skipped, unheard, again, wanted, isAsked) in [
+            (line, [], "w10 w11 other words w14 w15 w16 w17 w18 w19", numbers(0..<12) + ["other", "words"] + numbers(14..<50), true),
+            (line, [], "w8 w9 " + numbers(10..<20).joined(separator: " ") + " w20", full, true), (line, [], "w10 w11", full, true), (line, [], "w8 w9 w20", full, true),
+            (line, [], "[BLANK_AUDIO]", full, true), (line, [], "fails", full, true), ("14,15", [], "w14 w15", full, true), ("14", [], "w14", numbers(0..<14) + numbers(15..<50), false),
+            // A word Apple did not hear either is in the gap when it is said there.
+            (line, [10, 19], numbers(10..<20).joined(separator: " "), full, true),
+            // Two gaps a moment apart are asked for as one, with what is said between them.
+            (two, [], numbers(10..<20).joined(separator: " "), full, true), (two, [], "w10 w11 w12 w13 w14 other w16 w17 w18 w19", full, true), (two, [], "w10 w11 well w13 w14 w15 w16 w17 w19", numbers(0..<12) + ["well"] + numbers(13..<18) + ["w19"] + numbers(20..<50), true),
+            // The first words of a file and the last, and more in two windows.
+            ("0,1,2,47,48,49", [], "w0 w1 w2 w47 w48 yeah", numbers(0..<49) + ["yeah"], true), ("5,6,7,33,34,35,43,44", [], "w5 w6 seven w8 w32 w33 w34 w35 w36 w42 w43 more w45", numbers(0..<7) + ["seven"] + numbers(8..<44) + ["more"] + numbers(45..<50), true)
+        ] as [(String, [Int], String, [String], Bool)] {
+            let what = "Whisper passes over \(skipped) and hears “\(again)” then"
+            try whisper("skips \(skipped) \(again)")
+            let pauses = Pauses()
+            hearing = try await EditListener.hear([room], parts: [EditStretch(start: 0, end: 58)], beside: apple(talk.filter { !unheard.contains($0.number) }, perfect: true), language: "en-US", whisper: true) { took in pauses.add(took) }
+            // Of the evened sound the program makes out no numbers under a thousand.
+            let questions = asked(), first = questions.prefix { $0.words.contains { $0.count < 4 } }.count
+            expect(plain(hearing.spoken) == wanted, "\(what): \(plain(hearing.spoken))")
+            expect(hearing.by == "whisper" && (questions.count > first) == isAsked && questions.dropFirst(first).allSatisfy { $0.seconds < 8 }, "\(what): asked for \(questions.map(\.seconds)) s, \(first) of them the first time")
+            let off = hearing.spoken.filter { word in talk.first { "w\($0.number)" == word.text.trimmingCharacters(in: ["."]) }.map { !Self.near(word.start, $0.start, 0.06) } ?? false }
+            expect(off.isEmpty, "\(what): not where they are said: \(times(off))")
+            expect(pauses.count == questions.count - (again == "fails" ? 2 : 0), "\(what): asked \(pauses.count) times how long to wait, \(questions.count) questions")
+            nothingIsLeft(what)
+        }
+
+        // Two long passages are asked for one after the other. What is written for the first one is far too much for its twelve seconds,
+        // so Apple's words stay there. For the second one it can be.
+        let street = (0..<380).map { Marked(number: $0, start: 1 + Double($0) * 0.31, end: 1.28 + Double($0) * 0.31) }, written = (0..<95).map { "x\($0)" }
+        try whisper("skips \((Array(10..<50) + Array(100..<170)).map(String.init).joined(separator: ",")) \(written.joined(separator: " "))")
+        hearing = try await EditListener.hear([take(0, 120, street)], parts: [EditStretch(start: 0, end: 120)], beside: apple(street, perfect: true), language: "en-US", whisper: true)
+        // A word at either end can fall on the word beside the gap, which stands there already.
+        let both = plain(hearing.spoken), new = both.filter { $0.hasPrefix("x") }
+        expect(both == numbers(0..<100) + new + numbers(170..<380) && new.count >= 92 && written.joined(separator: " ").contains(new.joined(separator: " ")), "one passage after another: \(new.count) new words, \(both.count) in all")
+
         // A silence between knocks too short to be a word is not worth a question.
         try whisper("hears")
         hearing = try await EditListener.hear([take(0, 6, [Marked(number: 1, start: 2, end: 2.05)])], parts: all, beside: [], language: "en-US", whisper: true)

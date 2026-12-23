@@ -2,8 +2,7 @@ import AppKit
 
 /// Checks for the part of the app that starts a caption, waits for it and gives up on it (`CaptionService` in Main.swift).
 /// A caption itself needs Final Cut, so a stand-in takes the place of `CaptionWorkflow`, and one of `Notice`, so that nothing
-/// is shown. HOME is set because the app writes a log. Its last message goes into a settings file named after this program,
-/// whatever HOME says, and is taken out again at the end. It takes about fifteen seconds.
+/// is shown. HOME is set because the app writes a log. Its settings are not kept. It takes about half a minute.
 /// Run: mkdir -p /tmp/service-tests && sed 's/^@main struct/struct/' Helper/Sources/Main.swift > /tmp/service-tests/App.swift && swiftc -parse-as-library -swift-version 5 $(ls Helper/Sources/*.swift | grep -v -e /Main.swift -e /Notice.swift -e /Workflow.swift) /tmp/service-tests/App.swift tests/CaptionServiceTests.swift -o /tmp/service-tests/caption-service-tests && HOME=/tmp/service-tests CFFIXED_USER_HOME=/tmp/service-tests /tmp/service-tests/caption-service-tests
 @MainActor final class Notice {
     static var said = [String]()
@@ -26,6 +25,12 @@ import AppKit
     func run() async throws -> String { Self.runs += 1; return try await Self.work(self) }
 }
 
+/// The helper quits when it has nothing to do. That would end the checks, and look as if all had passed. Here it is counted.
+final class Host: NSObject, NSApplicationDelegate {
+    static var quits = 0
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply { Self.quits += 1; return .terminateCancel }
+}
+
 @main struct CaptionServiceTests {
     static var failures = 0
 
@@ -35,8 +40,15 @@ import AppKit
 
     @MainActor static func main() async throws {
         guard NSHomeDirectory().hasPrefix("/tmp") || NSHomeDirectory().hasPrefix("/private/tmp") else { print("Set HOME and CFFIXED_USER_HOME to a folder in /tmp first."); exit(2) }
-        let service = CaptionService()
-        func press() { service.quoteCaptions(NSPasteboard.withUniqueName(), userData: nil, error: AutoreleasingUnsafeMutablePointer(UnsafeMutablePointer<NSString?>.allocate(capacity: 1))) }
+        // The helper notes its last message in its settings, and macOS keeps those of a program like this one in the real home
+        // folder, whatever HOME says. Up to 3.4.2 these checks left an empty file there.
+        if let write = class_getInstanceMethod(UserDefaults.self, NSSelectorFromString("setObject:forKey:")) {
+            let nothing: @convention(block) (AnyObject, AnyObject?, NSString) -> Void = { _, _, _ in }
+            method_setImplementation(write, imp_implementationWithBlock(nothing))
+        }
+        let service = CaptionService(), host = Host()
+        NSApplication.shared.delegate = host
+        func press(_ service: CaptionService = service) { service.quoteCaptions(NSPasteboard.withUniqueName(), userData: nil, error: AutoreleasingUnsafeMutablePointer(UnsafeMutablePointer<NSString?>.allocate(capacity: 1))) }
         func wait(_ seconds: Double) async throws { try await Task.sleep(nanoseconds: UInt64(seconds * 1e9)) }
         /// A caption that takes `seconds`, begun `ago` seconds in the past, on a clip of a given length.
         func caption(_ seconds: Double, ago: Double = 0, clip: Double = 5) -> (CaptionWorkflow) async throws -> String {
@@ -111,7 +123,44 @@ import AppKit
         try await wait(2.5)
         expect(Notice.said.dropFirst(2) == ["Captioning…", "Added"], "and the caption is made when the model is there: \(Notice.said)")
 
-        UserDefaults.standard.removeObject(forKey: "lastStatus")
+        // The system stopped handing out sound. No command would come back in this program, so the next one is for a new helper, and
+        // this one goes: at once when it is asked for something, and otherwise when its message has been read.
+        Notice.said = []
+        CaptionWorkflow.work = { _ in SoundReader.isStuck = true; throw SoundReader.Standstill() }
+        press()
+        try await wait(0.4)
+        expect(Notice.said == ["macOS stopped handing out sound, so nothing was changed. Choose the command again."], "a caption without sound: \(Notice.said)")
+        let begun = CaptionWorkflow.runs
+        CaptionWorkflow.work = caption(0.1)
+        press()
+        expect(Notice.said.dropFirst() == ["FCP Audio Master has to restart. Choose the command again in a few seconds."] && CaptionWorkflow.runs == begun, "the next one waits for a new helper: \(Notice.said)")
+        expect(Host.quits == 0, "the message can still be read")
+        try await wait(3.5)
+        expect(Host.quits == 1, "the helper goes to make room for a new one: \(Host.quits)")
+        SoundReader.isStuck = false
+        let left = CaptionService()
+        CaptionWorkflow.work = { _ in SoundReader.isStuck = true; throw SoundReader.Standstill() }
+        press(left)
+        try await wait(9)
+        expect(Host.quits == 1, "nobody chooses anything any more, and the message can be read: \(Host.quits)")
+        try await wait(4)
+        expect(Host.quits == 2, "then it goes by itself: \(Host.quits)")
+        // A caption whose sound does not come is at its own limit first. What it leaves behind would hold up the next one too.
+        SoundReader.isStuck = false
+        Notice.said = []
+        let held = CaptionService()
+        CaptionWorkflow.work = { workflow in
+            workflow.limited(CaptionLimit(began: Date().addingTimeInterval(-44.7)))
+            return await SoundReader.apart { _ in Thread.sleep(forTimeInterval: 3); return "Added" } ?? "Stopped."
+        }
+        press(held)
+        try await wait(1)
+        press(held)
+        expect(Notice.said == ["Captioning took too long and was stopped. Press ⇧⌘J to try again.", "FCP Audio Master has to restart. Choose the command again in a few seconds."], "a caption at its limit that still waits for its sound: \(Notice.said)")
+        try await wait(3.5)
+        expect(Host.quits == 3, "the helper makes room for a new one: \(Host.quits)")
+        expect(CFPreferencesCopyValue("lastStatus" as CFString, kCFPreferencesCurrentApplication, kCFPreferencesCurrentUser, kCFPreferencesAnyHost) == nil, "these checks leave no settings behind")
+
         print(failures == 0 ? "All caption service checks passed." : "\(failures) caption service checks failed.")
         exit(failures == 0 ? 0 : 1)
     }

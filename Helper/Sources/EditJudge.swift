@@ -250,11 +250,12 @@ enum EditJudge {
 
     /// The answer's form. `keep` is text and not a list: a thousand numbers one by one take many times as long to write.
     static let schema = """
-    {"type":"object","additionalProperties":false,"required":["keep","once","hold","cold_open","unsure","careful"],"properties":{\
+    {"type":"object","additionalProperties":false,"required":["keep","once","hold","cold_open","cold_open_others","unsure","careful"],"properties":{\
     "keep":{"type":"string","description":"every phrase that is in the video, as ids and ranges in shooting order: 3-7,9,12-14"},\
     "once":{"type":"array","description":"finished lines that were said only once and are cut all the same","items":{"type":"object","additionalProperties":false,"required":["ids","why"],"properties":{"ids":{"type":"string"},"why":{"type":"string","description":"at most eight words"}}}},\
     "hold":{"type":"array","description":"places where the picture runs on without words after a kept phrase","items":{"type":"object","additionalProperties":false,"required":["after","seconds"],"properties":{"after":{"type":"integer"},"seconds":{"type":"number"}}}},\
     "cold_open":{"type":"string","description":"ids of the one or two neighboring phrases that would make the best cold open, or empty"},\
+    "cold_open_others":{"type":"string","description":"ids of two or three other single phrases that would also do as a cold open, separated by commas"},\
     "unsure":{"type":"string","description":"ids where the decision was close"},\
     "careful":{"type":"array","description":"kept phrases that say something private aloud which the creator may want to bleep before publishing: a street, apartment or phone number, a license plate, an account name, a password, an employer, the full name of a private person","items":{"type":"object","additionalProperties":false,"required":["ids","why"],"properties":{"ids":{"type":"string"},"why":{"type":"string","description":"at most eight words"}}}}}}
     """
@@ -309,6 +310,9 @@ enum EditJudge {
             decision.opening = opening
             decision.keep.formUnion(opening)
         }
+        // One that is not in the video could not be copied out of it.
+        var others = Set(decision.opening)
+        decision.openings = Array(numbers(answer["cold_open_others"]).filter { decision.keep.contains($0) && others.insert($0).inserted }.prefix(3))
         func list(_ name: String, kept: Bool) -> [EditDecision.Cut] {
             var named = Set<Int>()
             return (answer[name] as? [[String: Any]] ?? []).compactMap { item in

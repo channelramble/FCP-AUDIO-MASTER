@@ -74,8 +74,9 @@ struct EditSetting: Equatable {
     var loudness: Double?
     var uniformity = 50.0
     var isolation: Double?
-    /// Moved or scaled in the picture.
+    /// Moved or scaled in the picture, and fitted into the frame in another way than usual.
     var placement: MixPlacement?
+    var fit: MixFit?
     /// Its file has a picture, and in the timeline there is only the sound of it.
     var isUnseen = false
     /// The channels each part of its sound plays, when they were laid out by hand: a voice recorded on one of two channels.
@@ -160,15 +161,12 @@ struct EditShoot {
             seconds += length
             guard clip.enabled else { miss("clip that is switched off"); continue }
             guard !clip.nested else { miss("compound, multicam or synchronized clip"); continue }
-            guard let (media, begins) = clip.media.map({ ($0, clip.sourceStart) }) ?? clip.picture.map({ ($0.media, $0.start) }) else { miss("title or generator"); continue }
+            guard let (media, begins) = clip.media.map({ ($0, clip.inFile(clip.sourceStart)) }) ?? clip.picture.map({ ($0.media, $0.start) }) else { miss("title or generator"); continue }
             guard !clip.retimed, clip.picture?.retimed != true else { miss("clip with a speed change"); continue }
             guard let asset = media.identifier.flatMap({ assets[$0] }) else { miss("clip that could not be read"); continue }
             guard !asset.isStill else { miss("still image"); continue }
-            // Footage of nearly the project's rate runs a little faster or slower there. Of such a clip Final Cut's project files give the
-            // beginning in the footage's time and the length in the project's. Should a copy give both in the footage's, a little more
-            // is taken than the clip shows, and nothing of it is lost.
-            let pace = Self.pace(of: asset.picture, in: timeline.frame)
-            var part = EditStretch(start: max(0, begins), end: min(begins + length * max(1, pace), asset.length.seconds))
+            // Footage of nearly the project's rate runs a little slower or faster there. In the new project it plays as it was recorded.
+            var part = EditStretch(start: max(0, begins), end: min(begins + length * clip.fitted.pace, asset.length.seconds))
             guard part.length > 0 else { miss("clip that could not be read"); continue }
 
             // The sound: the clip's own, or the one that was detached from it.
@@ -179,14 +177,14 @@ struct EditShoot {
                 sound = found.first
             }
             let setting = Self.setting(clip, sound: sound, asset), isMute = !asset.hasAudio || setting.volume <= EditSetting.silence
-            if clip.dressed || (sound?.id != clip.id && sound?.dressed == true) { miss("effects on a clip") }
+            if clip.dressed || (sound?.id != clip.id && sound?.dressed == true) { miss("effects or picture settings on a clip") }
             if sound?.keyframed == true { miss("volume keyframes on a clip") }
             if clip.audition { miss("other takes of an audition") }
 
             // The next clip of the same file goes on in the same recording. A moment that both show is taken once, and is set like the
             // later one. More than half a second is a repeat that somebody wanted.
             if var last = recordings.last, last.asset.identifier == asset.identifier, last.isMute == isMute, let before = last.parts.last,
-               part.start > before.start, before.end - part.start <= 0.5 + before.length * abs(pace - 1) {
+               part.start > before.start, before.end - part.start <= 0.5 {
                 let from = max(part.start, last.settings.last?.from ?? 0)
                 part.start = max(part.start, min(before.end, part.end))
                 guard part.length > 0 else { continue }
@@ -208,7 +206,7 @@ struct EditShoot {
 
     /// What a clip's inspector says that every piece of it has to have as well.
     private static func setting(_ clip: MixClip, sound: MixClip?, _ asset: EditAsset) -> EditSetting {
-        var setting = EditSetting(videoRole: clip.roles.picture, placement: clip.placement, isUnseen: clip.audioOnly && asset.hasVideo)
+        var setting = EditSetting(videoRole: clip.roles.picture, placement: clip.placement, fit: clip.fit, isUnseen: clip.audioOnly && asset.hasVideo)
         guard let sound, asset.hasAudio else {
             // The file has sound, and in the timeline there is none: it was taken off, and must not come back.
             setting.volume = asset.hasAudio ? EditSetting.silence : 0
@@ -229,26 +227,13 @@ struct EditShoot {
     private static func detached(from clip: MixClip, begins: Double, file: String?, among hung: [MixClip], _ frame: Double) -> [MixClip] {
         let found = hung.filter { sound in
             sound.audioOnly && sound.enabled && !sound.retimed && sound.media?.identifier == file && sound.start < clip.start + clip.frames && sound.start + sound.frames > clip.start &&
-                abs((sound.sourceStart - Double(sound.start) * frame) - (begins - Double(clip.start) * frame)) < frame * 1.5
+                abs(sound.inFile(sound.sourceStart) - begins - Double(sound.start - clip.start) * frame * clip.fitted.pace) < frame * 1.5
         }
         let there = found.reduce(0) { $0 + min($1.start + $1.frames, clip.start + clip.frames) - max($1.start, clip.start) }
         return Double(there) > Double(clip.frames) * 0.9 ? found : []
     }
 
-    /// The rates Final Cut fits to that of a project, frame by frame, in hundredths. Measured (13.0.1) with projects and footage of
-    /// every rate it knows.
-    private static let fitted = [2398: [2400, 2500, 5000, 12000], 2400: [2398, 2500, 4795, 5000, 11988], 2500: [2398, 2400], 2997: [3000, 6000, 12000], 3000: [2997, 5994, 11988], 5000: [2398, 2400], 5994: [3000, 6000, 12000], 6000: [2997, 5994, 11988]]
-
-    /// How many seconds of a file are shown in one second of a project: 1, unless its frames were fitted to the project's. Of 24 in
-    /// a project of 25 it is 25/24.
-    static func pace(of picture: RationalTime?, in frame: RationalTime) -> Double {
-        func name(_ frame: RationalTime) -> Int { Int((100 / frame.seconds).rounded()) }
-        guard let picture, picture.value > 0, let rates = fitted[name(frame)], rates.contains(name(picture)) else { return 1 }
-        let pictures = frame.seconds / picture.seconds
-        return (pictures > 1 ? pictures.rounded() : 1 / (1 / pictures).rounded()) / pictures
-    }
-
-    /// "1 title", "3 clips that are switched off", "effects on 2 clips".
+    /// "1 title", "3 clips that are switched off", "other takes of 2 auditions".
     static func count(_ number: Int, _ what: String) -> String {
         for (one, some) in [(" on a ", " on "), (" of an ", " of ")] {
             guard let place = what.range(of: one) else { continue }

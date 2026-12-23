@@ -103,7 +103,7 @@ struct FinalCut {
             projectName = project?.string("AXTitle") ?? ""
             return
         }
-        throw CaptionError("Open a project and click a speaking clip in its timeline.")
+        throw CaptionError("Open a project and click in its timeline.")
     }
 
     var selected: [AXUIElement] { area.attribute("AXSelectedChildren") as? [AXUIElement] ?? [] }
@@ -173,9 +173,9 @@ struct FinalCut {
             }
             try await Task.sleep(nanoseconds: 100_000_000)
         }
-        // Say what is in the way when something is. "Click the clip" would send the editor looking in the wrong place.
+        // Say what is in the way when something is. "Click in the timeline" would send the editor looking in the wrong place.
         if let blocking = blockingWindow { throw CaptionError("Final Cut has \(blocking) open, so it would not run “\(path.last ?? "")”. Close it, then try again.") }
-        throw CaptionError("Final Cut would not run “\(path.last ?? "")”. Click the clip in the timeline and try again.")
+        throw CaptionError("Final Cut would not run “\(path.last ?? "")”. Click in the timeline and try again.")
     }
 
     func isChecked(_ path: [String]) -> Bool {

@@ -2,7 +2,7 @@ import Foundation
 
 /// Says how echoey sound files are: the phrase endings found in each and the middle fall 100, 150 and 200 ms after them,
 /// then the same for all the files together and the Voice Isolation Amount that would be chosen.
-/// Build: swiftc -O -parse-as-library Helper/Sources/MixEcho.swift Tools/Echo.swift -o /tmp/echo
+/// Build: swiftc -O -parse-as-library Helper/Sources/{SoundReader,MixEcho}.swift Tools/Echo.swift -o /tmp/echo
 /// Usage: echo <file> …
 @main struct EchoTool {
     static func main() async {

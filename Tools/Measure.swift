@@ -2,7 +2,7 @@ import Foundation
 
 /// Measures stretches of any sound or movie file with the helper's own meter. For checking an export.
 ///
-/// Build: swiftc -parse-as-library -O Helper/Sources/MixLevels.swift Tools/Measure.swift -o /tmp/measure
+/// Build: swiftc -parse-as-library -O Helper/Sources/{SoundReader,MixLevels}.swift Tools/Measure.swift -o /tmp/measure
 /// Usage: measure <file> <name> <start seconds> <seconds> [<name> <start> <seconds> …]
 ///        measure <file> --list <list.tsv>     one stretch per line: name, start, seconds, then anything else
 /// Prints one line per stretch: the level of its louder moments, its floor, and its highest, trimmed and

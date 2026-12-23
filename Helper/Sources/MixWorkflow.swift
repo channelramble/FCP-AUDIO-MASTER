@@ -40,7 +40,7 @@ struct AudioBalance {
         for clip in timeline.clips where clip.hasAudio {
             // A clip with a speed change is measured where it really plays. Until 3.4.2 it was measured at a place its clock
             // seemed to name: past the end of the file, or at the file's opening seconds.
-            guard let media = clip.media, let stretch = clip.stretch(timeline.frameSeconds) else { continue }
+            guard let media = clip.media, let stretch = clip.recorded(timeline.frameSeconds) else { continue }
             // Clips cut from one file share one lookup. A file with nothing to tell it by is looked up on its own.
             let key = clip.mediaKey ?? clip.id
             wanted += 1
@@ -75,6 +75,7 @@ struct AudioBalance {
         }
         // A run stopped meanwhile leaves files unread too. It ends as stopped, not with a word about the drive.
         try Task.checkCancellation()
+        try SoundReader.check()
         // With not one clip heard, nothing is known about the project. Until 3.4.2 the run went on, took every clip for
         // silent and ended with "Audio already balanced. Nothing changed."
         guard wanted == 0 || heard > 0 else {
@@ -91,7 +92,7 @@ struct AudioBalance {
         for index in timeline.clips.indices {
             let clip = timeline.clips[index]
             let seconds = Double(clip.frames) * timeline.frameSeconds
-            guard let stretch = clip.stretch(timeline.frameSeconds) else { timeline.clips[index].narration = MixPlanner.markedAsVoice(clip); continue }
+            guard let stretch = clip.recorded(timeline.frameSeconds) else { timeline.clips[index].narration = MixPlanner.markedAsVoice(clip); continue }
             // A sound file with Loudness or Voice Isolation on is a voice by the editor's own hand: no need to listen.
             if MixPlanner.markedAsVoice(clip) { timeline.clips[index].narration = true; continue }
             guard let measured = levels[clip.id], MixPlanner.mightBeNarration(clip, levels: measured, seconds: seconds),
@@ -106,6 +107,7 @@ struct AudioBalance {
             } catch {
                 // A run that was stopped stops here. One file that cannot be listened to does not stop it.
                 try Task.checkCancellation()
+                try SoundReader.check()
                 timeline.clips[index].unheard = error.localizedDescription
                 continue
             }
@@ -158,11 +160,12 @@ struct AudioBalance {
         for (index, decision) in decisions.enumerated() {
             let clip = decision.clip
             guard decision.kind == .speech, let measured = decision.levels, !clip.retimed, !clip.keyframed || clip.ridden,
-                  Double(clip.frames) * timeline.frameSeconds >= 3, let url = clip.media?.url(editor: editor) else { continue }
+                  Double(clip.frames) * timeline.frameSeconds >= 3, let url = clip.media?.url(editor: editor), let begins = clip.recorded(timeline.frameSeconds)?.start else { continue }
             let found = RidePlanner.stretches(windows: measured.windows, loud: measured.loud, floor: measured.floor)
             guard found.count > 1 else { continue }
-            stretches[index] = found
-            for (number, stretch) in found.enumerated() { jobs.append((index, number, url, clip.sourceStart + stretch.start, stretch.seconds, measured.tracks)) }
+            // Found in the file's seconds, and set in the timeline's.
+            stretches[index] = found.map { Stretch(start: $0.start / clip.fitted.pace, end: $0.end / clip.fitted.pace) }
+            for (number, stretch) in found.enumerated() { jobs.append((index, number, url, begins + stretch.start, stretch.seconds, measured.tracks)) }
         }
         guard !jobs.isEmpty else { return }
         status("Balancing audio: measuring the parts of \(MixReport.count(stretches.count, "clip"))…")
@@ -184,6 +187,8 @@ struct AudioBalance {
                 if next < jobs.count { add() }
             }
         }
+        try Task.checkCancellation()
+        try SoundReader.check()
         for (index, found) in stretches {
             if let ridden = MixPlanner.ride(decisions[index], stretches: found, levels: levels[index] ?? [], targets: targets) { decisions[index] = ridden }
         }
@@ -594,11 +599,11 @@ struct AudioBalance {
             for (index, decision) in quiet.enumerated() {
                 try Task.checkCancellation()
                 status("Balancing audio: listening for words, clip \(index + 1) of \(quiet.count)…")
-                guard let url = decision.clip.media?.url(editor: editor) else { continue }
+                guard let url = decision.clip.media?.url(editor: editor), let recorded = decision.clip.recorded(timeline.frameSeconds) else { continue }
                 let seconds = Double(decision.clip.frames) * timeline.frameSeconds
-                let from = decision.clip.sourceStart
-                guard let heard = try? await Transcriber.words(in: url, from: from, to: from + seconds, language: language) else { continue }
-                let inside = CaptionBuilder.words(heard, from: from, to: from + seconds)
+                let from = recorded.start, to = from + recorded.seconds
+                guard let heard = try? await Transcriber.words(in: url, from: from, to: to, language: language) else { continue }
+                let inside = CaptionBuilder.words(heard, from: from, to: to)
                 let confidence = inside.isEmpty ? 0 : inside.map(\.confidence).reduce(0, +) / Double(inside.count)
                 let amount = MixPlanner.gain(for: decision, words: inside.count, confidence: confidence, seconds: seconds, targets: targets)
                 if amount > 0 { gains[decision.clip.id] = amount }
@@ -608,14 +613,15 @@ struct AudioBalance {
             var baseline = [String: MixDecision]()
             for index in decisions.indices where !decisions[index].quiet.isEmpty {
                 let decision = decisions[index]
-                guard let url = decision.clip.media?.url(editor: editor) else { continue }
+                guard let url = decision.clip.media?.url(editor: editor), let recorded = decision.clip.recorded(timeline.frameSeconds) else { continue }
+                let pace = decision.clip.fitted.pace
                 var extra = [Int: Int]()
                 for item in decision.quiet {
                     try Task.checkCancellation()
                     status("Balancing audio: listening for words in “\(decision.clip.name)”…")
-                    let from = decision.clip.sourceStart + item.stretch.start, seconds = item.stretch.seconds
-                    guard let heard = try? await Transcriber.words(in: url, from: from, to: from + seconds, language: language) else { continue }
-                    let inside = CaptionBuilder.words(heard, from: from, to: from + seconds)
+                    let from = recorded.start + item.stretch.start * pace, to = from + item.stretch.seconds * pace
+                    guard let heard = try? await Transcriber.words(in: url, from: from, to: to, language: language) else { continue }
+                    let inside = CaptionBuilder.words(heard, from: from, to: to)
                     let confidence = inside.isEmpty ? 0 : inside.map(\.confidence).reduce(0, +) / Double(inside.count)
                     let amount = MixPlanner.gain(for: item, in: decision.clip, words: inside.count, confidence: confidence, targets: targets)
                     // A decibel is not worth an effect on the clip.
@@ -626,6 +632,10 @@ struct AudioBalance {
                 baseline[decision.clip.id] = decision
                 decisions[index] = lifted
                 gains[decision.clip.id] = lifted.gain
+            }
+            // The volumes are set by now, and stay. Nothing was heard of the rest, and that is not the same as hearing no words.
+            if SoundReader.isStuck, !quiet.isEmpty || decisions.contains(where: { !$0.quiet.isEmpty }) {
+                notes.append("macOS stopped handing out sound, so not every quiet clip could be listened to and lifted with a Gain effect. Choose the command again.")
             }
             /// Puts a clip's plan back to the one without a Gain effect.
             func withoutLift(_ id: String) {

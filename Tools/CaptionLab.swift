@@ -4,7 +4,7 @@ import Foundation
 /// the timeline already carries. A timeline whose captions the editor has corrected is the answer sheet: comparing
 /// against it shows which way of listening, and which way of deciding what belongs to a clip, is right most often.
 ///
-/// Build: swiftc -parse-as-library -O Helper/Sources/{BinaryPlist,KeyedArchive,ClipArchive,MediaLocator,TitleArchive,Captions,Speech,MixTimeline,MixLevels,MixPlan,MixReport,MixCurve,MixRides,MixLoudness,LevelsDialog}.swift Tools/CaptionLab.swift -o /tmp/captionlab
+/// Build: swiftc -parse-as-library -O Helper/Sources/{BinaryPlist,KeyedArchive,ClipArchive,MediaLocator,TitleArchive,Captions,Speech,MixTimeline,SoundReader,MixLevels,MixPlan,MixReport,MixCurve,MixRides,MixLoudness,LevelsDialog}.swift Tools/CaptionLab.swift -o /tmp/captionlab
 /// Usage: captionlab <timeline.archive> <out.jsonl> <language> <variants, comma separated> [Final Cut's process id, or 0] [folder holding the media] [folder to write each clip's sound to]
 /// Variants: plain (as the caption command listens), alone (the clip with nothing around it), short (2 s around it),
 /// dictation, farfield, vocabulary (told the words of the timeline's own captions).

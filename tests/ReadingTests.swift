@@ -1,4 +1,5 @@
 import AVFoundation
+import os
 
 /// Checks for reading a timeline and measuring sound files, with files made here. They need no Final Cut Pro, show no
 /// window and play nothing. The command that builds and runs them is in AGENTS.md, under "Checks".
@@ -14,12 +15,17 @@ import AVFoundation
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         try await channels()
         try await tracks()
+        try await added()
+        try await places()
         try await unreadable()
         try pictures()
         try auditions()
+        try holding()
+        try fitted()
         try nested()
         try speed()
         try await alike()
+        try await standstill()
         try? FileManager.default.removeItem(at: folder)
         print(failures == 0 ? "All reading checks passed." : "\(failures) reading checks failed.")
         exit(failures == 0 ? 0 : 1)
@@ -29,7 +35,7 @@ import AVFoundation
 
     static let rate = 48_000
     /// Something like talking: phrases of 0.7 s with pauses of room noise between them.
-    static func talk(_ level: Double = 0.1, seconds: Int = 8, pitch: Double = 440) -> [Double] {
+    static func talk(_ level: Double = 0.1, seconds: Int = 8, pitch: Double = 440, rate: Int = rate) -> [Double] {
         (0..<(rate * seconds)).map { frame in
             let time = Double(frame) / Double(rate)
             return time.truncatingRemainder(dividingBy: 1) < 0.7 ? level * sin(2 * .pi * pitch * time) : level * 0.003 * sin(2 * .pi * 500 * time)
@@ -39,7 +45,7 @@ import AVFoundation
 
     /// A 16-bit WAV file, one array of samples per channel. `speakers` is the mask that names a loudspeaker for each
     /// channel. Without one the header is the plain kind, which most field recorders write.
-    static func wav(_ name: String, _ sound: [[Double]], speakers: UInt32? = nil) throws -> URL {
+    static func wav(_ name: String, _ sound: [[Double]], speakers: UInt32? = nil, rate: Int = rate) throws -> URL {
         var samples = [Int16]()
         for frame in 0..<sound[0].count { for channel in sound { samples.append(Int16(max(-1, min(1, channel[frame])) * 32767)) } }
         let body = samples.withUnsafeBytes { Data($0) }, count = sound.count
@@ -53,12 +59,13 @@ import AVFoundation
         return url
     }
 
-    /// A movie file with the first track of each sound file as a track of its own, its samples unchanged.
-    static func movie(_ name: String, _ files: [URL]) async throws -> URL {
+    /// A movie file with the first track of each sound file as a track of its own, its samples unchanged. Some may begin `late`.
+    static func movie(_ name: String, _ files: [URL], late: [Double] = []) async throws -> URL {
         let movie = AVMutableComposition()
-        for file in files {
+        for (index, file) in files.enumerated() {
             let asset = AVURLAsset(url: file), source = try await asset.loadTracks(withMediaType: .audio)[0], length = try await asset.load(.duration)
-            try movie.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid)!.insertTimeRange(CMTimeRange(start: .zero, duration: length), of: source, at: .zero)
+            let start = CMTime(seconds: late.isEmpty ? 0 : late[index], preferredTimescale: 48_000)
+            try movie.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid)!.insertTimeRange(CMTimeRange(start: .zero, duration: length), of: source, at: start)
         }
         let url = folder.appendingPathComponent(name)
         try await AVAssetExportSession(asset: movie, presetName: AVAssetExportPresetPassthrough)!.export(to: url, as: .mov)
@@ -140,6 +147,97 @@ import AVFoundation
         expect(empty?.loud == -120, "two silent tracks are silence: \(text(empty?.loud))")
     }
 
+    /// Until 3.4.2 the system's mixer added the tracks of a file up, and brought one track down to one channel. In macOS 27.2 it can
+    /// end the whole program, so the helper does that itself now. What it measures has to be what the file holds, to the hundredth
+    /// of a decibel, whatever the tracks are like.
+    static func added() async throws {
+        typealias Track = (channels: [[Double]], late: Double)
+        let voice = talk(seconds: 3), guest = talk(0.05, seconds: 3, pitch: 700), third = talk(0.07, seconds: 3, pitch: 300)
+        let from = 0.4, length = 2.1
+        /// The stretch as one channel, added up in memory: each track turned down first, two channels joined the way the system does.
+        func sum(_ tracks: [Track], volume: Double) -> [Float] {
+            var total = [Double](repeating: 0, count: rate * 3)
+            for track in tracks {
+                let sound = track.channels.map { $0.map { Double(Int16(max(-1, min(1, $0)) * 32767)) } }, first = Int(track.late * Double(rate))
+                for place in 0..<min(sound[0].count, total.count - first) { total[first + place] += (sound.count == 1 ? sound[0][place] : (sound[0][place] + sound[1][place]) * 0.5.squareRoot()) * volume }
+            }
+            return total[Int(from * Double(rate))..<Int((from + length) * Double(rate))].map { Float(max(-32768, min(32767, $0.rounded(.toNearestOrAwayFromZero))) / 32768) }
+        }
+        func part(_ channel: [Double]) -> [Float] { sum([([channel], 0)], volume: 1) }
+        /// The largest difference between two measurements of the same thing.
+        func apart(_ one: [Double], _ other: [Double]) -> Double { one.count == other.count ? zip(one, other).map { abs($0 - $1) }.max() ?? .infinity : .infinity }
+        func figures(_ levels: ClipLevels?) -> [Double] { levels.map { [$0.peak, $0.trimmedPeak, $0.sustainedPeak ?? 0, $0.loud, $0.floor, $0.voice ?? 0] + $0.windows.map(Double.init) } ?? [] }
+        /// Loudness by the hundredth of a second, of what can be heard.
+        func heard(_ samples: [Float]) -> [Float] { stride(from: 0, to: samples.count, by: rate / 100).map { start in 10 * log10(max(samples[start..<(start + rate / 100)].reduce(0) { $0 + $1 * $1 } / Float(rate / 100), 1e-10)) } }
+
+        for (name, tracks) in [
+            ("one channel", [([voice], 0)]), ("two channels", [([voice, guest], 0)]),
+            ("two people", [([voice], 0), ([guest], 0)]), ("one who comes late", [([voice], 0), ([guest], 1.25)]), ("the first comes late", [([voice], 1.25), ([guest], 0)]),
+            ("one who goes early", [([voice], 0), ([talk(0.05, seconds: 1, pitch: 700)], 0)]), ("the first goes early", [([talk(seconds: 1)], 0), ([guest], 0)]),
+            ("three", [([voice], 0), ([guest], 0.75), ([third], 0)]), ("one channel beside two", [([voice], 0), ([guest, third], 0)]), ("two channels beside two", [([voice, third], 0), ([third, guest], 0)]),
+            ("more than there is room for", [([talk(0.9, seconds: 3)], 0), ([talk(0.8, seconds: 3)], 0)]),
+        ] as [(String, [Track])] {
+            var files = [URL]()
+            for (index, track) in tracks.enumerated() { files.append(try wav("\(name) \(index).wav", track.channels)) }
+            let file = tracks.count == 1 ? files[0] : try await movie("\(name).mov", files, late: tracks.map(\.late))
+            let wanted = tracks.count > 1 ? LevelMeter.measure([sum(tracks, volume: 1 / Double(tracks.count))], rate: Double(rate))
+                : tracks[0].channels.count == 1 ? LevelMeter.measure([part(voice)], rate: Double(rate))?.playedFromOneChannel : LevelMeter.measure([part(voice), part(guest)], rate: Double(rate))
+            let levels = await LevelMeter.levels(of: file, from: from, duration: length)
+            expect(apart(figures(levels), figures(wanted)) < 0.01, "\(name): measured \(text(levels?.loud)) with peaks at \(text(levels?.peak)), not \(text(wanted?.loud)) and \(text(wanted?.peak)), \(apart(figures(levels), figures(wanted))) apart")
+            let whole = sum(tracks, volume: 1), echo = await EchoMeter.levels(of: file, from: from, duration: length) ?? []
+            let difference = apart(echo, EchoMeter.levels(whole, rate: Double(rate)))
+            expect(difference < 0.01, "\(name): the echo meter is \(difference) dB off")
+            // Captions get one track of two channels in another way, half of both.
+            guard name != "two channels" else { continue }
+            let captions = Transcriber.envelope(of: try await Transcriber.extract(file, from: from, to: from + length)), sound = heard(whole)
+            let off = zip(captions, sound).map { $1 > -40 ? abs($0 - $1) : 0 }.max() ?? .infinity
+            expect(abs(captions.count - sound.count) <= 1 && off < 0.2, "\(name): the captions hear something else, \(off) dB off")
+        }
+
+        // The same voice on two tracks, one of them recorded at another rate. The mixer put that one 0.3 ms late, and the two
+        // partly took each other out: this voice read 0.8 dB too quiet.
+        let wide = try wav("at 48.wav", [voice]), once = LevelMeter.measure([part(voice)], rate: Double(rate))
+        for other in [44_100, 32_000, 96_000] {
+            let file = try await movie("48 and \(other).mov", [wide, try wav("at \(other).wav", [talk(seconds: 3, rate: other)], rate: other)]), levels = await LevelMeter.levels(of: file, from: from, duration: length)
+            expect(near(levels?.loud, once?.loud, 0.05) && near(levels?.trimmedPeak, once?.trimmedPeak, 0.05) && near(levels?.floor, once?.floor, 0.05), "48 kHz beside \(other): \(text(levels?.loud)), not \(text(once?.loud))")
+        }
+    }
+
+    // MARK: Sound files without a table
+
+    /// An MP3, a raw AAC file and a FLAC do not say where in them each moment lies, and until 3.4.2 the system guessed it from their
+    /// size. This one is quiet for two minutes and loud for two, so the guess is over a second off three minutes in.
+    static func places() async throws {
+        let file = folder.appendingPathComponent("no table.aac")
+        do {
+            let out = try AVAudioFile(forWriting: file, settings: [AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: 24_000, AVNumberOfChannelsKey: 1])
+            let buffer = AVAudioPCMBuffer(pcmFormat: out.processingFormat, frameCapacity: 1_440_000)!, samples = buffer.floatChannelData![0]
+            buffer.frameLength = buffer.frameCapacity
+            var seed: UInt64 = 5
+            for minute in 0..<4 {
+                if minute % 2 == 0 { for place in 0..<1_440_000 { seed = seed &* 6364136223846793005 &+ 1442695040888963407; samples[place] = (Float((seed >> 33) % 2000) / 1000 - 1) * (minute == 0 ? 0.0003 : 0.05) } }
+                for place in 24_000..<36_000 { samples[place] = 0.5 * Float(sin(2 * .pi * 440 * Double(place) / 24_000)) }
+                try out.write(from: buffer)
+            }
+        }
+        // The tone is from 181 to 181.5 s.
+        let on = await LevelMeter.levels(of: file, from: 181.1, duration: 0.3), before = await LevelMeter.levels(of: file, from: 180.2, duration: 0.7)
+        expect(near(on?.peak, -12, 0.5) && (before?.peak ?? 0) < -25, "the meter reads \(text(on?.peak)) where the tone is and \(text(before?.peak)) before it")
+        let bands = await EchoMeter.levels(of: file, from: 180, duration: 3) ?? []
+        let sounds = bands.indices.filter { bands[$0] > -15 }
+        expect(near(sounds.first.map(Double.init), 100, 2) && near(sounds.last.map(Double.init), 150, 2), "the echo meter finds the tone at \(sounds.first ?? 0) to \(sounds.last ?? 0), not at 100 to 150")
+        // To find it the system looks through the file. A film is only looked through for an edit: the .mts of a camera has gigabytes, and
+        // that would come before every clip.
+        let film = folder.appendingPathComponent("camera.mts")
+        try FileManager.default.copyItem(at: file, to: film)
+        let isLookedThrough = try await SoundReader.open(film).load(.providesPreciseDurationAndTiming)
+        expect(!isLookedThrough, "a film is looked through for every clip")
+        for (url, exact) in [(file, false), (film, true)] {
+            let heard = Transcriber.envelope(of: try await Transcriber.extract(url, from: 180, to: 183, exact: exact)), tones = heard.indices.filter { heard[$0] > -15 }
+            expect(near(tones.first.map(Double.init), 100, 2) && near(tones.last.map(Double.init), 150, 2), "\(exact ? "an edit hears" : "the captions hear") the tone at \(tones.first ?? 0) to \(tones.last ?? 0), not at 100 to 150")
+        }
+    }
+
     // MARK: Files that cannot be read
 
     @MainActor static func unreadable() async throws {
@@ -189,6 +287,23 @@ import AVFoundation
         let nothing = MixReport.text(project: "Test", timeline: project, decisions: plan(project, [:]), gains: [:], offline: [], unreadable: ["Shut"], notes: [], targets: MixTargets())
         expect(nothing.contains("Could not read the sound of: Shut."), "a report without any dialogue names them too")
         expect(!MixReport.text(project: "Test", timeline: project, decisions: plan(project, measured.levels), gains: [:], offline: [], notes: [], targets: MixTargets()).contains("Could not read"), "and nothing is said when everything could be read")
+
+        // A film whose header says that its sound has no channels. Asked for 0 of them, the system ends the program, and this one too.
+        let empty = folder.appendingPathComponent("no channels.mov")
+        var film = try Data(contentsOf: try await movie("film.mov", [good]))
+        let count = film.range(of: Data("stsd".utf8))!.upperBound + 59
+        expect(film[count] == 1, "the number of channels is where it is looked for")
+        film[count] = 0
+        try film.write(to: empty)
+        var isUnreadable = false
+        if case .unreadable = await LevelMeter.read(empty, from: 1, duration: 4) { isUnreadable = true }
+        expect(isUnreadable, "a film whose sound has no channels cannot be read")
+        for exact in [false, true] {
+            do {
+                _ = try await Transcriber.extract(empty, from: 1, to: 5, exact: exact)
+                expect(false, "the captions hear something in it")
+            } catch { expect(error.localizedDescription.hasPrefix("Could not read audio from no channels.mov."), "the captions say so: \(error.localizedDescription)") }
+        }
     }
 
     // MARK: Timelines
@@ -262,9 +377,27 @@ import AVFoundation
         }
     }
 
-    /// A compound, multicam or synchronized clip has no sound file of its own. Until 3.4.2 it was counted with the clips
-    /// without speech and never named. No real copy of one was at hand: these are the two ways it can show, a clip that
-    /// holds clips, and sound that comes from something that is no media file.
+    /// A compound, multicam or synchronized clip, in the main storyline and connected to a clip. It is named with its place, and what
+    /// is inside it is not taken for clips of this timeline. 3.4.2 knew the synchronized ones in the main storyline only: it counted the
+    /// others there as clips without speech, passed over the connected ones, and planned what is in a connected synchronized one.
+    static func holding() throws {
+        for kind in ClipFixture.Holding.allCases {
+            var copy = ClipFixture()
+            let camera = copy.media("Original Media/talk.mov")
+            let (one, two, three, four) = (copy.clip("Inside 1", media: camera, from: 0, seconds: 4), copy.clip("Inside 2", media: camera, from: 9, seconds: 4), copy.clip("Row 1", media: camera, from: 20, seconds: 2), copy.clip("Row 2", media: camera, from: 30, seconds: 2))
+            let main = copy.holding(kind, "Main", [one], seconds: 5), hung = copy.holding(kind, "Hung", [two], seconds: 3, at: (0, 52)), row = copy.storyline([three, four], at: (0, 53))
+            let talk = copy.clip("Talk", media: camera, from: 50, seconds: 8, hung: [hung, row])
+            let timeline = try MixTimeline(clipboard: copy.timeline([main, talk], seconds: 13))
+            let found = timeline.clips.map { "\($0.name) \($0.row) \($0.start) \($0.frames)\($0.nested ? " holds clips" : "")" }
+            expect(found == ["Main main 0 125 holds clips", "Talk main 125 200", "Hung connected 175 75 holds clips", "Row 1 storyline 200 50", "Row 2 storyline 250 50"], "\(kind): \(found)")
+            expect(timeline.clips.filter(\.nested).allSatisfy { !$0.hasAudio && $0.media == nil }, "\(kind): and nothing in it is measured for the whole")
+            let report = MixReport.text(project: "Test", timeline: timeline, decisions: plan(timeline, talking(timeline.clips.filter { !$0.nested })), gains: [:], offline: [], notes: [], targets: MixTargets())
+            expect(report.contains("2 clips hold other clips") && report.contains("00:00:00:00  Main") && report.contains("00:00:07:00  Hung") && !report.contains("Inside"), "\(kind): the report names both: \(report)")
+        }
+    }
+
+    /// The other two signs of a clip that holds clips, for what an older library may have: a clip inside it without any mark, and
+    /// sound that comes from something that is no media file.
     static func nested() throws {
         var copy = ClipFixture()
         let camera = copy.media("Original Media/talk.mov"), photo = copy.media("Original Media/photo.png")
@@ -300,6 +433,39 @@ import AVFoundation
             let nothing = MixReport.text(project: "Test", timeline: timeline, decisions: plan(timeline, [:]), gains: [:], offline: [], notes: [], targets: MixTargets())
             expect(nothing.contains("2 clips hold other clips"), "a project with no other dialogue names them too")
         }
+    }
+
+    /// Footage of nearly the project's frame rate, which Final Cut fits to it. The clip's clock goes at that pace from timecode zero
+    /// on, so by a phone's timecode it is up to a minute and a half off. The file is read where the clip plays, and the records for
+    /// Undo keep the clip's clock, as the ones written before 3.5 have it.
+    static func fitted() throws {
+        // Real clips of a project of 29.97 frames: one from the beginning of its recording, one at 18:06, and one at half speed.
+        let slow = [(own: 0.0, plays: 5653.6813666666667), (own: 35.7106666, plays: 5725.1027166666663)], slower = [(own: 0.0, plays: 3723.0667), (own: 20, plays: 3733.0667)]
+        let cases: [(name: String, first: Double, own: Double, seconds: Double, box: String?, speed: [(own: Double, plays: Double)]?, clock: Double, place: (Double, Double))] = [
+            ("Morning", 1960.05, 1977, 10.01, "60 converted to 59.94", nil, 16.95, (14.975, 10)), ("Evening", 65166.0333, 65231.4, 1.8018, "60 converted to 59.94", nil, 65.3667, (0.2, 1.8)),
+            ("Slowed down", 5648.0333, 0, 10.01, "60 converted to 59.94", slow, 5.648, (0, 20)), ("Slowed down in 60", 3726.7897, 0, 10, "59.94 converted to 60", slower, -3.723, (0, 5.005)), ("Film", 36000, 37501.0417, 8, "25 converted to 24", nil, 1501.0417, (1, 7.68)),
+            ("Faster", 12789.902, 12267, 8, "23.98 converted to 25", nil, -522.902, (1.001, 8.342)), ("Untouched", 1960.05, 1977, 10.01, nil, nil, 16.95, (16.95, 10.01)),
+        ]
+        for one in cases {
+            var copy = ClipFixture(frame: RationalTime(1001, 30000))
+            let media = copy.media("Original Media/talk.mov", origin: one.first)
+            var extra: [String: Plist] = ["unclippedStart": .string("\(Int64((one.first * 6000).rounded()))/6000")]
+            if let box = one.box { extra["audioEffects"] = copy.converted(box) }
+            if let speed = one.speed { extra["effectStack"] = speedChange(&copy, speed) }
+            let clip = copy.clip(one.name, media: media, from: one.own, seconds: one.seconds, origin: one.first, extra: extra)
+            guard let read = try MixTimeline(clipboard: copy.timeline([clip], seconds: one.seconds)).clips.first else { expect(false, "\(one.name) is read"); continue }
+            let found = read.recorded(1001.0 / 30000), told = found.map { String(format: "%.3f s, %.3f s long", $0.start, $0.seconds) } ?? "nowhere"
+            expect(found.map { abs($0.start - one.place.0) < 0.02 && abs($0.seconds - one.place.1) < 0.02 } == true, "\(one.name) plays from \(one.place.0), \(one.place.1) s long: \(told)")
+            expect(abs((read.stretch(1001.0 / 30000)?.start ?? 0) - one.clock) < 0.01, "\(one.name): by its own clock \(read.stretch(1001.0 / 30000)?.start ?? 0)")
+        }
+        // A picture alone, for the edits: in the file's seconds as well.
+        var copy = ClipFixture()
+        let film = copy.media("Original Media/film.mov", origin: 1960.05)
+        let picture = copy.object("FFAnchoredMediaComponent", ["displayName": .string("B-roll - v1"), "hasVideo": .bool(true), "hasAudio": .bool(false), "media": film, "clippedRange": ClipFixture.range(1960.05, 48)])
+        let roll = copy.object("FFAnchoredCollection", ["displayName": .string("B-roll"), "persistentID": .string("id-B-roll"), "clippedRange": ClipFixture.range(1977, 4), "unclippedStart": .string("1176030/600"), "containedItems": copy.list([picture]),
+                                                        "videoEffects": copy.converted("60 converted to 59.94")])
+        let shown = try MixTimeline(clipboard: copy.timeline([roll], seconds: 4)).clips.first
+        expect(abs((shown?.picture?.start ?? 0) - 14.975) < 0.001 && shown?.fitted.pace == 60000.0 / 1001 / 60, "a picture alone begins at \(shown?.picture?.start ?? 0) of its file")
     }
 
     /// A speed change that was taken back leaves its effect on the clip, with a map that gives every moment as itself (one
@@ -377,10 +543,174 @@ import AVFoundation
         var slow = try clip("Slow", loudThenQuiet, from: 0), lost = try clip("Lost", loudThenQuiet, from: 0)
         slow.retimed = true; slow.played = 4.5...7.5
         lost.retimed = true
-        let project = timeline([try clip("Loud", loudThenQuiet, from: 0.5), try clip("Quiet", loudThenQuiet, from: 4.5), slow, lost])
+        // And footage that Final Cut fitted from 60 frames to 59.94, whose clock is 4 seconds ahead by an hour of timecode.
+        var fitted = try clip("Fitted", loudThenQuiet, from: 4.5045)
+        fitted.fitted = (1 / 1.001, 4000 * (1 / 1.001 - 1))
+        let project = timeline([try clip("Loud", loudThenQuiet, from: 0.5), try clip("Quiet", loudThenQuiet, from: 4.5), slow, lost, fitted])
         let measured = try await AudioBalance().measure(project, editor: 0)
         found = measured.levels
         expect(found["Slow"]?.loud == found["Quiet"]?.loud && near(found["Slow"]?.loud, (found["Loud"]?.loud ?? 0) - 20), "a slowed clip is measured where it plays: \(text(found["Slow"]?.loud)), not \(text(found["Quiet"]?.loud))")
+        expect(near(found["Fitted"]?.loud, found["Loud"]?.loud ?? 0), "one with a clock of its own is measured where it plays: \(text(found["Fitted"]?.loud)), not \(text(found["Loud"]?.loud))")
         expect(found["Lost"] == nil && measured.offline.isEmpty && measured.unreadable.isEmpty, "one that cannot be followed is not measured, and its file is not to blame")
+    }
+
+    // MARK: A system that stops handing out sound
+
+    /// Takes the place of the system's reader. After so many pieces it does not come back any more, until it is let go.
+    final class Stopping: @unchecked Sendable {
+        private let gate = NSCondition(), pieces: Int
+        private var count = 0, isOpen = false, held = 0
+        init(after pieces: Int) { self.pieces = pieces }
+
+        func next(_ output: AVAssetReaderTrackOutput) -> CMSampleBuffer? {
+            gate.lock()
+            count += 1
+            if count > pieces {
+                held += 1
+                while !isOpen { gate.wait() }
+                held -= 1
+            }
+            gate.unlock()
+            return output.copyNextSampleBuffer()
+        }
+        /// How many reads wait in here, and how many pieces were asked for so far.
+        var waiting: Int { gate.withLock { held } }
+        var asked: Int { gate.withLock { count } }
+        func letGo() { gate.withLock { isOpen = true; gate.broadcast() } }
+    }
+
+    /// On macOS 27.2 the system now and then stops handing out sound, and never begins again in the same program. Until 3.4.2 a
+    /// balance waited for it for good. Now every read is answered, and a run ends by that before it has changed anything.
+    @MainActor static func standstill() async throws {
+        let usual = SoundReader.next, patience = SoundReader.patience
+        guard !SoundReader.isStuck else { expect(false, "the system stopped handing out sound on the way. That happens on macOS 27.2: run these checks again."); return }
+        expect(patience == 60, "a read may go for a minute without being given anything, not for \(patience) s")
+        // Without an answer these checks would wait for good too.
+        let limit = Task.detached {
+            try await Task.sleep(for: .seconds(90))
+            print("FAILED: a read that does not come back is waited for")
+            try? FileManager.default.removeItem(at: folder)
+            exit(1)
+        }
+        defer { limit.cancel() }
+        func seconds(_ work: () async throws -> Void) async rethrows -> Double { let began = Date(); try await work(); return Date().timeIntervalSince(began) }
+        func waits(_ condition: () -> Bool) async throws { while !condition() { try await Task.sleep(for: .milliseconds(5)) } }
+        /// Everything as it was, with the reads of before gone. One that is still under way keeps the clock at the pace it began with.
+        func anew(_ reader: Stopping) async throws {
+            reader.letGo()
+            try await waits { reader.waiting == 0 && SoundReader.underWay == 0 }
+            (SoundReader.next, SoundReader.patience, SoundReader.isStuck) = (usual, patience, false)
+        }
+
+        let voice = talk(), other = talk(0.05, pitch: 700)
+        let one = try wav("lone voice.wav", [voice]), pair = try wav("pair.wav", [voice, other]), four = try wav("four.wav", [voice, other, other, voice])
+        let two = try await movie("two tracks.mov", [one, try wav("guest.wav", [other])]), files = [one, pair, four, two]
+        var clip = MixClip(id: "Clip", name: "Clip", row: .main, start: 0, frames: 150), timeline = MixTimeline(frame: RationalTime(1, 25))
+        clip.media = MediaReference(relativePath: "two tracks.mov", fileSize: 1, bookmark: try two.bookmarkData())
+        clip.sourceStart = 1
+        timeline.clips = [clip]
+        let project = timeline, said = "macOS stopped handing out sound, so nothing was changed. Choose the command again."
+        /// What each of them says when it has nothing to go by.
+        let readers: [(name: String, answer: () async -> String)] = [
+            ("the meter", { if case .unreadable = await LevelMeter.read(two, from: 1, duration: 6) { return "nothing" }; return "levels" }),
+            ("the echo meter", { await EchoMeter.levels(of: two, from: 1, duration: 6) == nil ? "nothing" : "levels" }),
+            ("captions", { do { return "\(try await Transcriber.extract(one, from: 1, to: 7).count) bytes" } catch { return error.localizedDescription } }),
+            ("captions of two tracks", { do { return "\(try await Transcriber.extract(two, from: 1, to: 7).count) bytes" } catch { return error.localizedDescription } }),
+            ("the balance", { do { return "\(try await AudioBalance().measure(project, editor: 0).levels.count) clips" } catch { return error.localizedDescription } }),
+        ]
+        func isSaid(_ name: String, _ answer: String) -> Bool { answer == (name.hasSuffix("meter") ? "nothing" : said) }
+
+        // Everything is read through the place that is watched. Whatever was read past it could stand still without being noticed.
+        SoundReader.next = { _ in nil }
+        for file in files {
+            if case .measured = await LevelMeter.read(file, from: 1, duration: 6) { expect(false, "\(file.lastPathComponent) is measured past the watch") }
+            let echo = await EchoMeter.levels(of: file, from: 1, duration: 6), sound = try? await Transcriber.extract(file, from: 1, to: 7)
+            expect(echo == nil, "\(file.lastPathComponent): the echo meter reads past the watch")
+            expect(sound == nil, "\(file.lastPathComponent): the captions read past the watch")
+        }
+        // A read that breaks off is no shorter sound: what is missing would count as silence. Of several tracks one is enough.
+        for file in files {
+            let last = try await AVURLAsset(url: file).loadTracks(withMediaType: .audio).last!.trackID, pieces = OSAllocatedUnfairLock(initialState: 0)
+            SoundReader.next = { output in output.track.trackID == last && pieces.withLock { $0 += 1; return $0 > 5 } ? nil : usual(output) }
+            var isUnreadable = false
+            if case .unreadable = await LevelMeter.read(file, from: 1, duration: 6) { isUnreadable = true }
+            pieces.withLock { $0 = 0 }
+            let echo = await EchoMeter.levels(of: file, from: 1, duration: 6)
+            pieces.withLock { $0 = 0 }
+            var captions = "sound"
+            do { _ = try await Transcriber.extract(file, from: 1, to: 7) } catch { captions = error.localizedDescription }
+            expect(isUnreadable && echo == nil && captions.hasPrefix("Could not read audio from \(file.lastPathComponent)."), "\(file.lastPathComponent) breaks off: unreadable \(isUnreadable), echo \(echo?.count ?? 0) levels, captions \(captions)")
+        }
+        SoundReader.next = usual
+
+        // Eight reads at a time, as in a balance. All of them stand still, and all are answered.
+        let before = await LevelMeter.levels(of: two, from: 1, duration: 6)
+        var reader = Stopping(after: 10)
+        (SoundReader.next, SoundReader.patience) = (reader.next, 1.5)
+        var answers = 0
+        let given = await seconds {
+            answers = await withTaskGroup(of: Bool.self) { group in
+                for number in 0..<8 { group.addTask { if case .unreadable = await LevelMeter.read(files[number % 4], from: 1, duration: 6) { return true }; return false } }
+                return await group.reduce(0) { $0 + ($1 ? 1 : 0) }
+            }
+        }
+        expect(answers == 8 && SoundReader.isStuck && reader.waiting > 0, "eight reads that stand still: \(answers) answered, \(reader.waiting) still wait")
+        expect(given > 1.3 && given < 4, "they are given up on after \(given) s, not after 1.5")
+        // Nothing more is asked of the system in this program. It would not come back either.
+        let waiting = reader.waiting
+        let took = try await seconds {
+            for (name, answer) in readers { let answer = await answer(); expect(isSaid(name, answer), "\(name), when nothing comes any more: \(answer)") }
+            _ = try await LevelMeter.tracks(in: [(two, 1, 6)])
+        }
+        expect(took < 2 && reader.waiting == waiting, "a stuck program begins more reads: \(took) s, \(reader.waiting) wait instead of \(waiting)")
+        // The reads come back after all, long after they were given up on. That does no harm.
+        try await anew(reader)
+        let after = await LevelMeter.levels(of: two, from: 1, duration: 6)
+        expect(before != nil && after?.loud == before?.loud && after?.windows == before?.windows, "and afterwards everything is read as before")
+
+        // Each of them alone, standing still at its beginning and in the middle.
+        for (name, answer) in readers {
+            for pieces in [0, 8] {
+                reader = Stopping(after: pieces)
+                (SoundReader.next, SoundReader.patience) = (reader.next, 0.3)
+                let answer = await answer()
+                expect(isSaid(name, answer) && SoundReader.isStuck, "\(name) stands still after \(pieces) pieces: \(answer)")
+                try await anew(reader)
+            }
+        }
+
+        // A slow drive is not a standstill. This read takes longer than a piece may, and no piece does.
+        SoundReader.patience = 2
+        SoundReader.next = { Thread.sleep(forTimeInterval: 0.1); return usual($0) }
+        var slow: ClipLevels?
+        let long = await seconds { slow = await LevelMeter.levels(of: one, from: 1, duration: 6) }
+        expect(slow != nil && long > 2.5 && !SoundReader.isStuck, "a slow read is given up on after \(long) s")
+
+        // A run that is stopped does not wait for the minute to be over.
+        for (name, answer) in readers {
+            reader = Stopping(after: 5)
+            (SoundReader.next, SoundReader.patience) = (reader.next, patience)
+            let run = Task { await answer() }
+            try await waits { reader.waiting > 0 }
+            run.cancel()
+            var answer = ""
+            let took = await seconds { answer = await run.value }
+            expect(took < 5 && !SoundReader.isStuck && answer != said, "\(name) ends \(took) s after it was stopped, with: \(answer)")
+            // The read it left behind does not go on to the end of the sound: an hour of it would be under way beside the next command.
+            let asked = reader.asked
+            try await anew(reader)
+            expect(reader.asked <= asked + 2, "\(name) reads \(reader.asked - asked) more pieces after it was stopped")
+        }
+        // The read it left behind stays under the clock, so that the next command finds out.
+        reader = Stopping(after: 5)
+        (SoundReader.next, SoundReader.patience) = (reader.next, 1.5)
+        let run = Task { await LevelMeter.levels(of: one, from: 1, duration: 6) }
+        try await waits { reader.waiting > 0 }
+        run.cancel()
+        _ = await run.value
+        expect(!SoundReader.isStuck, "a stop alone is no standstill")
+        let late = try await seconds { try await waits { SoundReader.isStuck } }
+        expect(late < 10, "nobody hears of a read that a stopped run left behind, only after \(late) s")
+        try await anew(reader)
     }
 }
