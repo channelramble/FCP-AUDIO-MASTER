@@ -1,0 +1,191 @@
+import Foundation
+
+/// What an edit did, in words: which lines are gone though they were said only once, where it was close, and what was not
+/// taken over. The author asked for exactly this list when an earlier cut was made for them: "for everything else you
+/// censor and want to remove, let me know exactly each one".
+struct EditReport {
+    var project: String
+    var name: String
+    var event: String
+    var style: EditStyle
+    var mind: String
+    var shoot: EditShoot
+    var phrases: [EditPhrase]
+    var decision: EditDecision
+    var pieces: [EditPiece]
+    var leaveCuts = false
+    var notes = [String]()
+
+    /// "1:02:03" or "2:03".
+    static func clock(_ seconds: Double) -> String {
+        let whole = Int(max(0, seconds).rounded(.down))
+        return whole >= 3600 ? String(format: "%d:%02d:%02d", whole / 3600, whole / 60 % 60, whole % 60) : String(format: "%d:%02d", whole / 60, whole % 60)
+    }
+
+    /// Length of the new project's video, in seconds: what is switched off does not count.
+    var seconds: Double { Double(pieces.filter(\.isOn).reduce(0) { $0 + $1.frames }) / shoot.fps }
+
+    // MARK: Places
+
+    /// Where in the new project each piece begins, in frames.
+    private var starts: [Int] {
+        var at = 0
+        return pieces.map { piece in defer { at += piece.frames }; return at }
+    }
+
+    /// A place in the new project as Final Cut shows it under the playhead. Its clock counts to 30 also where a second has
+    /// 29.97 frames, and after an hour and a half it is five seconds behind the real time. Somebody who goes to a place by the
+    /// real time finds another line there.
+    private func shown(_ frame: Int) -> String { Self.clock(Double(frame) / shoot.fps.rounded()) }
+
+    /// Where a phrase is in the new project.
+    func place(of phrase: EditPhrase) -> String {
+        place(Int(shoot.place(of: phrase.stretch.start, in: phrase.recording).rounded()), of: phrase.recording) { $0.phrases.contains(phrase.id) }
+    }
+
+    /// Where a frame of a recording is in the new project, going by the pieces it can be in. One that went was in the cut that
+    /// is there now: at the end of the last piece before it, or at the beginning of the video, after a teaser.
+    private func place(_ first: Int, of recording: Int, where isIn: (EditPiece) -> Bool) -> String {
+        let starts = self.starts
+        var cut = pieces.firstIndex { !$0.isOpening }.map { starts[$0] } ?? 0, own: Int?
+        for (index, piece) in pieces.enumerated() where !piece.isOpening {
+            // A line with a gap in the footage is in two pieces. It begins in the first.
+            if own == nil, isIn(piece) { own = starts[index] + min(max(0, first - piece.first), piece.frames - 1) }
+            if (piece.recording, piece.first) <= (recording, first) { cut = starts[index] + piece.frames }
+        }
+        return shown(own ?? cut)
+    }
+
+    // MARK: Words
+
+    /// What was said, in quotation marks. A long one is cut after a whole word.
+    private static func quoted(_ phrases: [EditPhrase], longest: Int = .max) -> String {
+        let text = phrases.map(\.text).filter { !$0.isEmpty }.joined(separator: " ")
+        guard !text.isEmpty else { return "" }
+        guard text.count > longest else { return "“\(text)”" }
+        let start = text.prefix(longest)
+        return "“\((start.lastIndex(of: " ").map { start[..<$0] } ?? start).trimmingCharacters(in: CharacterSet(charactersIn: " ,;:.–-")))…”"
+    }
+
+    /// Lines that follow each other with nothing between them that is not in the list are one entry, because they are one cut.
+    /// After three lines of text a new one begins, so that its place in the clip can be found.
+    private static func joined(_ spoken: [EditPhrase], where isIn: (EditPhrase) -> Bool) -> [[EditPhrase]] {
+        var out = [[EditPhrase]](), isOpen = false, length = 0
+        for phrase in spoken {
+            guard isIn(phrase) else { isOpen = false; continue }
+            if isOpen, length < 300, let last = out.last?.last, last.recording == phrase.recording { out[out.count - 1].append(phrase) } else { out.append([phrase]); length = 0 }
+            length += phrase.text.count + 1
+            isOpen = true
+        }
+        return out
+    }
+
+    var text: String {
+        let known = Dictionary(phrases.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let spoken = phrases.filter { !$0.isSilent }, kept = spoken.filter { decision.keep.contains($0.id) }
+        func those(_ ids: [Int]) -> [EditPhrase] { ids.compactMap { known[$0] } }
+        func source(_ phrase: EditPhrase) -> String { "\(shoot.recordings[phrase.recording].name) \(Self.clock(phrase.stretch.start))" }
+        /// The entries of a list that comes with reasons: the place, the words, why, and where they are in the footage.
+        func reasons(_ cuts: [EditDecision.Cut], between: String) -> [String] {
+            cuts.map { (those($0.ids), $0.why) }.filter { !$0.0.isEmpty }.sorted { $0.0[0].id < $1.0[0].id }.map { said, why in
+                let length = said.reduce(0) { $0 + $1.stretch.length }, words = [Self.quoted(said, longest: 240), why].filter { !$0.isEmpty }.joined(separator: between)
+                return "  \(place(of: said[0]))  \(words) (\(source(said[0]))\(length >= 20 ? ", \(Self.clock(length)) long" : ""))"
+            }
+        }
+
+        var lines = ["\(style.title): \(name)", String(repeating: "=", count: min(60, style.title.count + name.count + 2)), ""]
+        lines.append("Made from “\(project)”, which was not changed. The new project is in the event “\(event)”.")
+        lines.append("\(Self.clock(seconds)) long, from \(Self.clock(shoot.seconds)) of footage in \(MixReport.count(shoot.recordings.count, "clip")). \(kept.count) of \(MixReport.count(spoken.count, "line")) stayed.")
+        if pieces.contains(where: { !$0.isOn }) { lines.append("Its timeline is \(shown(pieces.reduce(0) { $0 + $1.frames })) long, because the lines that went are still in it, switched off.") }
+        lines.append("Decided by \(mind).")
+        lines += notes
+        if !shoot.left.isEmpty {
+            lines += ["", "NOT TAKEN OVER. Copy these across yourself:"]
+            for item in shoot.left { lines.append("  \(EditShoot.count(item.count, item.what))") }
+        }
+        let opening = those(pieces.filter(\.isOpening).flatMap(\.phrases))
+        if let first = opening.first {
+            let words = Self.quoted(opening)
+            lines += ["", "OPENS WITH a copy of \(words.isEmpty ? "a moment from the video" : words) (\(source(first)))."]
+        }
+        lines += ["", "In the lists below the time in front is the place in the new project, and the time in brackets the place in the clip."]
+
+        lines += ["", (style == .vlog ? "EXCHANGES THAT WENT, WITH THE REASON" : "LINES THAT WENT THOUGH THEY WERE SAID ONLY ONCE") + ". These are the ones to look over."]
+        let once = reasons(decision.once, between: "\n        ")
+        if once.isEmpty { lines.append("  None.") } else {
+            lines.append(leaveCuts ? "They are still in the timeline, switched off. To have one back, select it and press V."
+                : "Each has a marker in the timeline. To have one back, pull out the end of the clip before the marker, or the beginning of the clip after it. Begin with the last one: then the other places stay right. A clip that went as a whole has to be copied from “\(project)”.")
+        }
+        lines += once
+
+        // Clips in which nobody says a word are in no list of lines, and they go. Of two such clips, a minute and half a minute
+        // long, the author had used nineteen seconds.
+        let voiced = Set(spoken.map(\.recording)), seen = Set(pieces.filter(\.isOn).map(\.recording))
+        let wordless = shoot.recordings.indices.filter { !voiced.contains($0) && !seen.contains($0) }, long = wordless.filter { shoot.recordings[$0].seconds >= 1 }
+        if !long.isEmpty {
+            let isLeft = pieces.contains { wordless.contains($0.recording) }
+            lines += ["", "CLIPS WITHOUT A WORD. There is nothing to judge them by, so they " + (isLeft ? "are switched off. Select what the video needs and press V:" : "went as a whole. Copy across from “\(project)” what the video needs:")]
+            lines += long.map { index in "  \(place(shoot.parts(of: index).first?.lowerBound ?? 0, of: index) { $0.recording == index })  \(shoot.recordings[index].name), \(Self.clock(shoot.recordings[index].seconds)) long" }
+            if wordless.count > long.count { lines.append("  and \(MixReport.count(wordless.count - long.count, "clip")) of less than a second") }
+        }
+
+        // Two within a couple of seconds are found together. The ones that are switched off nobody will hear.
+        let starts = self.starts, tones = pieces.indices.filter { pieces[$0].isBleeped }, audible = tones.filter { pieces[$0].isOn }.map { starts[$0] }
+        if !tones.isEmpty {
+            let places = audible.reduce(into: [Int]()) { if let last = $0.last, Double($1 - last) < 2 * shoot.fps { return } else { $0.append($1) } }
+            let off = tones.count - audible.count
+            lines += ["", places.isEmpty ? "BLEEPED only in what is switched off." : "BLEEPED. The places come from the transcript, so listen to each: \(places.map(shown).joined(separator: ", "))." + (off > 0 ? " There \(off == 1 ? "is one more" : "are \(off) more") in what is switched off." : "")]
+        }
+        // Only a language model notices these. That nobody looked must not read as if there was nothing.
+        let looked = [EditJudge.Mind.claude, .codex].contains { $0.title == mind }
+        // The teaser is a copy. Bleeped only in its place, what is private would still be heard there.
+        let copied = Set(opening.map(\.id))
+        let careful = reasons(decision.careful.map { cut in
+            copied.isDisjoint(with: cut.ids) ? cut : .init(ids: cut.ids, why: [cut.why, "also in the teaser"].filter { !$0.isEmpty }.joined(separator: ", "))
+        }, between: " – ")
+        if !careful.isEmpty {
+            lines += ["", "PRIVATE THINGS SAID ALOUD in what stayed. Bleep or cut them if they are not for everybody."] + careful
+        } else {
+            lines += ["", looked ? "PRIVATE THINGS SAID ALOUD: \(mind) noticed none in what stayed." : "PRIVATE THINGS SAID ALOUD were not looked for, because the rules on this Mac do not know what is said. Listen for names, addresses and numbers yourself."]
+        }
+        let close = Self.joined(spoken) { decision.keep.contains($0.id) && decision.unsure.contains($0.id) }
+        if !close.isEmpty {
+            lines += ["", "CLOSE CALLS THAT STAYED. If the video feels long, start with these."]
+            for said in close {
+                let length = said[said.count - 1].stretch.end - said[0].stretch.start
+                lines.append("  \(place(of: said[0]))  \(Self.quoted(said, longest: 240))\(length >= 10 ? " (\(Self.clock(length)) long)" : "")")
+            }
+        }
+
+        let named = Set(decision.once.flatMap(\.ids))
+        let rest = Self.joined(spoken) { !decision.keep.contains($0.id) && !named.contains($0.id) }
+        lines += ["", "EVERYTHING ELSE THAT WENT\(style == .vlog ? "" : ": earlier tries, broken-off lines and scraps"). \(MixReport.count(rest.reduce(0) { $0 + $1.count }, "line")), clip by clip."]
+        let used = Set(kept.map(\.recording))
+        var last = -1
+        for said in rest {
+            if said[0].recording != last {
+                last = said[0].recording
+                lines.append("  \(shoot.recordings[last].name)\(used.contains(last) ? "" : ", of which nothing stayed")")
+            }
+            lines.append("    \(place(of: said[0]))  \(Self.quoted(said)) (\(Self.clock(said[0].stretch.start)))")
+        }
+        return lines.joined(separator: "\n") + "\n"
+    }
+
+    // MARK: Files
+
+    /// Where reports and project files go.
+    static var folder: URL { FileManager.default.urls(for: .moviesDirectory, in: .userDomainMask)[0].appendingPathComponent("AI Edits", isDirectory: true) }
+
+    /// A place for this edit's files, named after the new project and the time.
+    static func file(_ name: String, date: Date = Date(), in folder: URL = EditReport.folder) throws -> URL {
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let stamp = DateFormatter()
+        stamp.locale = Locale(identifier: "en_US_POSIX")
+        stamp.dateFormat = "yyyy-MM-dd HHmm"
+        var plain = name.replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: "-")
+        if plain.hasPrefix(".") { plain = "-" + plain.dropFirst() }
+        while plain.utf8.count > 200 { plain.removeLast() }
+        return folder.appendingPathComponent("\(plain) \(stamp.string(from: date))")
+    }
+}

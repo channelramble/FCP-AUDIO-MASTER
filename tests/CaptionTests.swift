@@ -38,6 +38,16 @@ import Foundation
         expect(split.first?.text.hasPrefix("\"Yeah,") == true, "first caption is capitalized: \(split.first?.text ?? "")")
         expect(split.last?.text == "\"okay\"", "pause starts a caption: \(split.last?.text ?? "")")
 
+        // The first caption begins with a capital, but a name that is written with a small letter keeps it. An "&" that arrives by
+        // itself is a word, and punctuation belongs to the word before it. Until 3.4.2 these were "IPhone" and "salt& pepper".
+        func said(_ list: [String]) -> [String] {
+            CaptionBuilder.titles(words: list.enumerated().map { SpokenWord(text: $0.element, start: Double($0.offset) * 0.3, end: Double($0.offset) * 0.3 + 0.3) }, clipStart: 0, clipFrames: list.count * 18, frame: frame).map(\.text)
+        }
+        for (heard, caption) in [
+            (["iPhone", "cases", "are", "slippery."], "\"iPhone cases are slippery.\""), (["eSIM", "only."], "\"eSIM only.\""), (["it", "is", "an", "iPhone."], "\"It is an iPhone.\""),
+            (["ähm,", "nein."], "\"Ähm, nein.\""), (["salt", "&", "pepper", "."], "\"Salt & pepper.\""), (["AT&T", "store"], "\"AT&T store\""), (["wait", ",", "what", "?"], "\"Wait, what?\""),
+        ] { expect(said(heard) == [caption], "\(heard): \(said(heard)), not \(caption)") }
+
         // A word cut by the edit counts only when at least half of it is heard.
         let edge = words([(0.0, 0.4, "Hello"), (0.9, 1.3, "there")])
         expect(CaptionBuilder.words(edge, from: 0.3, to: 1.2).map(\.text) == ["there"], "half-heard words")

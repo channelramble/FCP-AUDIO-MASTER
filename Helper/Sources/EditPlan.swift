@@ -1,0 +1,285 @@
+import Foundation
+
+/// The two ways the author cuts, learned from their raw footage laid beside their finished videos.
+enum EditStyle: String, CaseIterable {
+    /// Alone at the desk with a device: every line said until it is right, and only the last good one stays.
+    case tech
+    /// Out with friends: nothing is said twice, and whole moments stay or go.
+    case vlog
+
+    var title: String { self == .tech ? "Edit Tech" : "Edit Vlog" }
+}
+
+/// What was decided about a shoot, in phrase numbers.
+struct EditDecision: Equatable {
+    /// The phrases that are in the video. Numbers of wordless sounds may be among them.
+    var keep = Set<Int>()
+    /// Finished lines that were said only once and are cut all the same, with the reason. These are the ones worth a second look.
+    var once = [Cut]()
+    /// How long the picture runs on after a phrase, in seconds.
+    var hold = [Int: Double]()
+    /// The phrases that open the video as a teaser. They stay in their place as well.
+    var opening = [Int]()
+    /// Where it was close.
+    var unsure = Set<Int>()
+    /// What stays and says something in public that may be meant for nobody: an address, a phone number, a full name.
+    var careful = [Cut]()
+
+    struct Cut: Equatable {
+        var ids: [Int]
+        var why: String
+    }
+
+    /// Takes out what the reports would only be longer for. An answer once called half of all lines a close call, and listed
+    /// every earlier try among the lines that were said only once.
+    mutating func tidy(_ phrases: [EditPhrase]) {
+        let spoken = phrases.filter { !$0.isSilent }
+        if unsure.count * 6 > spoken.count { unsure = [] }
+        guard !once.isEmpty else { return }
+        let lines = spoken.map { EditWords.plain($0.text) }, again = EditWords.again(lines)
+        let place = Dictionary(spoken.enumerated().map { ($0.element.id, $0.offset) }, uniquingKeysWith: { first, _ in first })
+        /// Whether a line comes back in one that stays, nearly word for word.
+        func isRetake(_ id: Int) -> Bool {
+            guard let index = place[id], lines[index].count >= 3, let found = again[index], found.share >= 0.75 else { return false }
+            return spoken[found.at..<min(spoken.count, found.at + 3)].contains { keep.contains($0.id) }
+        }
+        once.removeAll { cut in !cut.ids.isEmpty && cut.ids.allSatisfy { place[$0] == nil || isRetake($0) } }
+    }
+
+    /// Names the finished lines that go though nothing like them is said again, for a decision that came without them: the
+    /// rules on this Mac give no reasons.
+    mutating func nameOnce(_ phrases: [EditPhrase]) {
+        let spoken = phrases.filter { !$0.isSilent }, again = EditWords.again(spoken.map { EditWords.plain($0.text) })
+        for (index, phrase) in spoken.enumerated() where !keep.contains(phrase.id) && phrase.words.count >= 4 && (again[index]?.share ?? 0) < 0.5 {
+            // One that breaks off is a false start, whatever comes after it.
+            if !phrase.text.hasSuffix("-"), !phrase.text.hasSuffix("–"), !phrase.text.hasSuffix("..."), !phrase.text.hasSuffix("…") { once.append(Cut(ids: [phrase.id], why: "")) }
+        }
+    }
+
+    /// Numbers written as "3-7, 9, 12–14". Anything else in the text is passed over.
+    static func numbers(_ text: String, upTo last: Int) -> [Int] {
+        var out = [Int]()
+        for part in text.replacingOccurrences(of: "–", with: "-").replacingOccurrences(of: "#", with: "").split(whereSeparator: { ",; \n\t".contains($0) }) {
+            let ends = part.split(separator: "-", omittingEmptySubsequences: false).map { Int($0) }
+            guard let first = ends.first, let from = first, let end = ends.last, let to = end, ends.count <= 2, from >= 1, to >= from else { continue }
+            if from <= last { out += Array(from...min(to, last)) }
+        }
+        return out
+    }
+}
+
+/// How a line is cut out of the sound around it.
+struct EditRhythm: Equatable {
+    /// A pause up to this long between two lines that stay is left as it is. A longer one goes.
+    var pause: Double
+    /// How much is left before the first sound of a piece and after its last.
+    var lead = 0.06
+    var tail = 0.08
+    /// Nothing shorter than this becomes a piece.
+    var shortest = 0.2
+    /// How long the picture stays after the very last line.
+    var ending = 2.5
+
+    /// Measured on the author's own cuts: these come closest to where they put the blade, on nine videos at a desk and
+    /// two outside. At the desk 0.7 to 0.9 s fits every one of them; outside, pauses are part of the talk, and a voice that
+    /// trails off is let go to its end.
+    static func of(_ style: EditStyle) -> EditRhythm {
+        style == .tech ? EditRhythm(pause: 0.85) : EditRhythm(pause: 1.8, lead: 0.1, tail: 0.2, ending: 1.5)
+    }
+}
+
+/// A stretch of a recording as it goes into the new project.
+struct EditPiece: Equatable {
+    var recording: Int
+    /// The first frame and the one after the last, counted in the project's frames from the start of the recording's file.
+    var first: Int
+    var end: Int
+    /// False for a piece that is left in the timeline switched off.
+    var isOn = true
+    /// The phrases in it, and the frame each of them begins on, as far as that is known.
+    var phrases: [Int]
+    var begins = [Int]()
+    /// A copy at the very start, as a teaser.
+    var isOpening = false
+    /// A word that is not to be heard: the piece is silent, with a tone over it.
+    var isBleeped = false
+
+    var frames: Int { end - first }
+}
+
+/// Words that get a tone, as the author does it: slurs wherever they are said, and the F-word in the teaser only, where
+/// YouTube counts it against a video. Everything else stays as it was said.
+enum EditBleep {
+    /// The beginnings of those words, turned by thirteen letters, so that nobody has to read them here.
+    private static let slurs = ["avttre", "avttn", "avttu", "a1ttre", "a1ttn"], swearing = ["shpx", "zbgureshpx", "zbgunshpx"]
+
+    private static func turned(_ text: String) -> String {
+        String(String.UnicodeScalarView(text.unicodeScalars.map { scalar in
+            (97...122).contains(scalar.value) ? UnicodeScalar((scalar.value - 97 + 13) % 26 + 97)! : scalar
+        }))
+    }
+
+    static func hides(_ word: String, inOpening: Bool) -> Bool {
+        let plain = turned(word.lowercased().filter { $0.isLetter || $0.isNumber })
+        return slurs.contains { plain.hasPrefix($0) } || (inOpening && swearing.contains { plain.hasPrefix($0) })
+    }
+
+    /// Where the tone lies, in seconds: over the words, with a little on both sides, because recognizers place words loosely
+    /// and most of the word has to be gone. Two that nearly touch are one.
+    static func stretches(_ words: [SpokenWord], inOpening: Bool) -> [EditStretch] {
+        var out = [EditStretch]()
+        for word in words where hides(word.text, inOpening: inOpening) {
+            var stretch = EditStretch(start: word.start - 0.05, end: min(word.end, word.start + 0.8) + 0.07)
+            // Nobody says it in under a third of a second. A shorter one was placed badly.
+            if stretch.length < 0.36 { stretch.end = stretch.start + 0.36 }
+            if let last = out.last, stretch.start - last.end < 0.12 { out[out.count - 1].end = max(last.end, stretch.end) } else { out.append(stretch) }
+        }
+        return out
+    }
+}
+
+/// Turns the phrases that stay into pieces of the recordings.
+enum EditPlanner {
+    /// A phrase on the project's frames, as numbers with a rest, counted like those of a piece.
+    private struct Line {
+        var id: Int
+        var start: Double
+        var end: Double
+        /// How long the picture runs on after it.
+        var hold = 0.0
+        var stays: Bool
+    }
+
+    /// Lines in a row that become one piece.
+    private struct Run {
+        var lines: [Line]
+        /// Up to where there is only silence around them: to a line that goes, or to the end of the part.
+        var low: Double
+        var high: Double
+        /// Whether it has to be a piece of its own, however near the one before it is.
+        var isParted: Bool
+        var first = 0
+        var end = 0
+    }
+
+    /// The pieces, in the order of the recordings.
+    ///
+    /// Lines that follow each other stay joined over a short pause, and are parted where something that was said between
+    /// them goes. With `leaveCuts`, what goes stays in the timeline switched off, line by line, without the silence.
+    static func pieces(_ shoot: EditShoot, phrases: [EditPhrase], decision: EditDecision, rhythm: EditRhythm, leaveCuts: Bool = false) -> [EditPiece] {
+        let said = Dictionary(grouping: phrases, by: \.recording), last = phrases.last { decision.keep.contains($0.id) && !$0.isSilent }?.id
+        var out = [EditPiece]()
+        for (index, recording) in shoot.recordings.enumerated() {
+            let own = said[index] ?? [], parts = shoot.parts(of: index).filter { !$0.isEmpty }
+            func whole(isOn: Bool) -> [EditPiece] { parts.map { EditPiece(recording: index, first: $0.lowerBound, end: $0.upperBound, isOn: isOn, phrases: []) } }
+            // Nothing to go by. It stays whole.
+            if recording.isMute { out += whole(isOn: true); continue }
+            var found = [EditPiece]()
+            for part in parts {
+                // A noise in a pause goes or stays with the pause. Words that go part the lines around them.
+                let lines = own.compactMap { phrase in decision.keep.contains(phrase.id) || !phrase.isSilent ? line(phrase, in: part, of: shoot, decision) : nil }
+                let kept = runs(lines, in: part, rhythm, fps: shoot.fps, last: last)
+                func piece(_ run: Run, isOn: Bool) -> EditPiece { EditPiece(recording: index, first: run.first, end: run.end, isOn: isOn, phrases: run.lines.map(\.id), begins: run.lines.map { Int($0.start) }) }
+                found += kept.map { piece($0, isOn: true) }
+                guard leaveCuts else { continue }
+                // What goes, in the room the kept pieces leave. So nothing said is missing, and nothing is there twice.
+                for (low, high) in zip([part.lowerBound] + kept.map(\.end), kept.map(\.first) + [part.upperBound]) where high > low {
+                    let gone = lines.filter { !$0.stays }.compactMap { line -> Line? in
+                        let start = max(line.start, Double(low)), end = min(line.end, Double(high))
+                        return end - start < 0.5 ? nil : Line(id: line.id, start: start, end: end, stays: true)
+                    }
+                    let apart = EditRhythm(pause: 0.8, lead: 0.08, tail: 0.12, shortest: rhythm.shortest, ending: 0)
+                    found += runs(gone, in: low..<high, apart, fps: shoot.fps, longest: 12).map { piece($0, isOn: false) }
+                }
+            }
+            // A shot in which nobody speaks has no lines to leave. Without it nothing in the timeline would say that there was one.
+            if leaveCuts, found.isEmpty, own.allSatisfy(\.isSilent) { found = whole(isOn: false) }
+            out += found.sorted { $0.first < $1.first }
+        }
+        return out
+    }
+
+    /// A phrase in a part of its recording. Nil when it lies in another part.
+    private static func line(_ phrase: EditPhrase, in part: Range<Int>, of shoot: EditShoot, _ decision: EditDecision) -> Line? {
+        let low = Double(part.lowerBound), high = Double(part.upperBound)
+        let start = shoot.place(of: phrase.stretch.start, in: phrase.recording), end = shoot.place(of: phrase.stretch.end, in: phrase.recording)
+        guard min(end, high) - max(start, low) > min(1, (end - start) * 0.4) else { return nil }
+        return Line(id: phrase.id, start: max(start, low), end: min(end, high), hold: max(0, min(decision.hold[phrase.id] ?? 0, phrase.after)) * shoot.fps, stays: decision.keep.contains(phrase.id))
+    }
+
+    /// The lines that stay, as pieces with a little air on both sides: whole frames, inside `room`, none over another.
+    ///
+    /// The air ends where a line begins that goes. After the last line of a video there often is a "was that good?", and it would
+    /// be the last thing everybody hears: of six real cuts three ended in such a line before this was looked at.
+    private static func runs(_ lines: [Line], in room: Range<Int>, _ rhythm: EditRhythm, fps: Double, longest: Double = .infinity, last: Int? = nil) -> [Run] {
+        var found = [Run](), gone: Double?
+        for line in lines {
+            guard line.stays else {
+                if gone == nil, !found.isEmpty { found[found.count - 1].high = line.start }
+                gone = max(gone ?? 0, line.end)
+                continue
+            }
+            if gone == nil, let run = found.last, let before = run.lines.last, line.start - before.end - before.hold <= rhythm.pause * fps {
+                if line.end - run.lines[0].start <= longest * fps { found[found.count - 1].lines.append(line); continue }
+                found[found.count - 1].high = line.start
+                gone = before.end
+            }
+            found.append(Run(lines: [line], low: gone ?? Double(room.lowerBound), high: Double(room.upperBound), isParted: gone != nil))
+            gone = nil
+        }
+        // The next line that goes can come after another one that stays.
+        for index in found.indices.dropLast().reversed() where !found[index + 1].isParted { found[index].high = found[index + 1].high }
+
+        var out = [Run]()
+        for var run in found {
+            let opens = run.lines[0].start, closes = run.lines.map(\.end).max()!, holds = run.lines.map { $0.end + $0.hold }.max()!
+            let ending = run.lines.contains { $0.id == last } ? rhythm.ending : 0
+            // Rounded outwards, so that nothing of a line is cut off.
+            run.first = max(room.lowerBound, Int((min(opens, max(opens - rhythm.lead * fps, run.low)) + 0.001).rounded(.down)))
+            run.end = min(room.upperBound, Int((max(closes, min(holds + (rhythm.tail + ending) * fps, run.high)) - 0.001).rounded(.up)))
+            if let before = out.last, run.first <= before.end {
+                if !run.isParted {
+                    out[out.count - 1].lines += run.lines
+                    (out[out.count - 1].end, out[out.count - 1].high) = (max(before.end, run.end), run.high)
+                    continue
+                }
+                run.first = before.end
+            }
+            if run.end > run.first { out.append(run) }
+        }
+
+        // A short one gets more of the silence around it, and where there is none, of what goes beside it.
+        let least = max(1, Int((rhythm.shortest * fps).rounded()))
+        for index in out.indices {
+            let low = index > 0 ? out[index - 1].end : room.lowerBound, high = index + 1 < out.count ? out[index + 1].first : room.upperBound
+            for (low, high) in [(max(low, Int(out[index].low.rounded(.up))), min(high, Int(out[index].high))), (low, high)] {
+                out[index].end = max(out[index].end, min(high, out[index].first + least))
+                out[index].first = min(out[index].first, max(low, out[index].end - least))
+            }
+        }
+        return out
+    }
+
+    /// The teaser in its place. What is switched off before the first line of the video goes in front of the teaser, so that
+    /// the teaser stands right beside the beginning and can dissolve into it.
+    static func joined(_ opening: [EditPiece], _ pieces: [EditPiece]) -> [EditPiece] {
+        guard !opening.isEmpty, let first = pieces.firstIndex(where: \.isOn) else { return opening + pieces }
+        return Array(pieces[..<first]) + opening + Array(pieces[first...])
+    }
+
+    /// The teaser: a copy of the chosen lines, to stand before everything else. Lines from one recording that follow each
+    /// other are one piece.
+    static func opening(_ shoot: EditShoot, phrases: [EditPhrase], decision: EditDecision, rhythm: EditRhythm) -> [EditPiece] {
+        guard !decision.opening.isEmpty else { return [] }
+        var only = EditDecision()
+        only.keep = Set(decision.opening)
+        var tight = rhythm
+        tight.ending = 0
+        // The other lines have to be known here too, or one that lies between two of these would be heard with them.
+        return pieces(shoot, phrases: phrases, decision: only, rhythm: tight).filter { !$0.phrases.isEmpty }.map { piece in
+            var piece = piece
+            piece.isOpening = true
+            return piece
+        }
+    }
+}

@@ -344,6 +344,8 @@ final class WhisperServer: @unchecked Sendable {
     /// When the server last died by itself, such as on a model it cannot load. It is not started again for a while,
     /// or every caption would wait on a server that is not coming.
     private var failed: Date?
+    /// How many questions of an edit in a row got no answer.
+    private var misses = 0
 
     /// The server program: beside the command-line tool, where Homebrew puts both.
     static var tool: URL? {
@@ -382,10 +384,10 @@ final class WhisperServer: @unchecked Sendable {
         if process?.isRunning == true, self.language == short { lock.unlock(); return }
         // It was started and is gone: it died by itself.
         if process != nil, process?.isRunning == false { failed = Date() }
-        let recently = failed.map { Date().timeIntervalSince($0) < 300 } ?? false
+        let isResting = isResting
         lock.unlock()
         stop()
-        guard !recently else { return }
+        guard !isResting else { return }
         guard let tool = Self.tool, let model = SecondOpinion.model else { return }
         let port = Self.freePort()
         guard port > 0 else { return }
@@ -414,6 +416,20 @@ final class WhisperServer: @unchecked Sendable {
         // Closing the leash is what ends the server: the watcher in the shell does it, and the shell follows.
         try? held?.fileHandleForWriting.close()
         _ = running
+    }
+
+    /// When it last died it is not started again for a while.
+    private var isResting: Bool { failed.map { Date().timeIntervalSince($0) < 300 } ?? false }
+
+    /// Told how each question of an edit ended. A server that gave no answer is let go of, and the next question starts a new
+    /// one. After three in a row without an answer it rests, as if it had died: on a Mac where it takes minutes for half a minute of
+    /// sound, an edit would wait for it for hours.
+    func note(answered: Bool) {
+        lock.lock()
+        misses = answered || isResting ? 0 : misses + 1
+        if misses >= 3 { (failed, misses) = (Date(), 0) }
+        lock.unlock()
+        if !answered { stop() }
     }
 
     private var address: URL? {
@@ -445,8 +461,9 @@ final class WhisperServer: @unchecked Sendable {
         return false
     }
 
-    /// The words the server hears in a 16 kHz sound file. Throws when it has not answered within the time.
-    func hear(_ sound: URL, within seconds: Double = 40) async throws -> [String] {
+    /// The words the server hears in a 16 kHz sound file. Throws when it has not answered within the time. `prompt` is text
+    /// in the manner the words should be written down in: Whisper goes on in the style of what it believes came before.
+    func hear(_ sound: URL, within seconds: Double = 40, prompt: String? = nil) async throws -> [String] {
         guard let address else { throw CaptionError("Whisper is not running.") }
         let boundary = "fcp-audio-master-\(UUID().uuidString)"
         var body = Data()
@@ -456,6 +473,7 @@ final class WhisperServer: @unchecked Sendable {
         field("response_format", "json")
         field("no_timestamps", "true")
         field("temperature", "0.0")
+        if let prompt { field("prompt", prompt) }
         body += Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"file\"; filename=\"clip.wav\"\r\nContent-Type: audio/wav\r\n\r\n".utf8)
         body += try Data(contentsOf: sound)
         body += Data("\r\n--\(boundary)--\r\n".utf8)

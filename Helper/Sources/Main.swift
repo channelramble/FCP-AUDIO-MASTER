@@ -32,8 +32,35 @@ final class CaptionService: NSObject, NSApplicationDelegate {
     private var levels = BalanceLevels()
     /// The Voice Isolation Amount for an echo run started from the command line. Nil asks on screen.
     private var echoAmount: Int?
-    /// How long the helper stays running with nothing to do, once it has served a command.
-    private static let linger: TimeInterval = 900
+    /// The edit that is running, Edit Tech or Edit Vlog. It has a place of its own beside `job`: it takes a quarter of an
+    /// hour and needs Final Cut only at both ends, so captions and balances work in between.
+    private var edit: Task<Void, Never>?
+    private var editStyle = EditStyle.tech
+    /// Counts edits, so that one that was given up on is not listened to any more.
+    private var editNumber = 0
+    /// What the edit has Final Cut in use for: at its beginning the timeline and the clipboard, at its end the import.
+    private var editTurn: AIEdit.Turn?
+    /// What the edit said last, which step of it was on the screen last and when, and until when choosing its command once more
+    /// stops it.
+    private var editSaid = (text: "", stage: "", at: Date.distantPast)
+    private var editStops = Date.distantPast
+    /// Until when the result of another command is on the screen. The edit neither talks over it nor begins its import.
+    private var resultEnds = Date.distantPast
+    /// True from the moment it was told to stop.
+    private var editEnds = false
+    /// Says how the last edit ended (`tell`), and until somebody has read it.
+    private var telling: Task<Void, Never>?
+    /// What an edit starts from. The checks put stand-ins for its window and for Final Cut in here.
+    var newEdit: (EditStyle) -> AIEdit = { AIEdit(style: $0) }
+    /// How long an edit may take to stop.
+    var stopsWithin: TimeInterval = 20
+    /// For runs from the command line that must not put a window on the screen.
+    private var noWindow = false
+    /// Something in this process does not come back, such as the system's sound reader when it stands still, and what comes after
+    /// it would wait for it too. The helper goes as soon as it has nothing to do, and begins nothing more (`hasToWait`).
+    private var isStuck = false
+    /// How long the helper stays running with nothing to do, once it has served a command. The checks set less.
+    static var linger: TimeInterval = 900
 
     func applicationWillFinishLaunching(_ notification: Notification) {
         NSApp.servicesProvider = self
@@ -44,6 +71,8 @@ final class CaptionService: NSObject, NSApplicationDelegate {
     @objc private func editorQuit(_ notification: Notification) {
         guard let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
               let identifier = app.bundleIdentifier, finalCutIDs.contains(identifier), FinalCut.running == nil else { return }
+        // An edit goes on without Final Cut, and still needs Whisper.
+        guard edit == nil else { return }
         WhisperServer.shared.stop()
         if job == nil { leave() } else { quit(after: 1) }
     }
@@ -56,8 +85,9 @@ final class CaptionService: NSObject, NSApplicationDelegate {
     /// nothing is running, and the next command starts whatever is in the app's place. Only for a helper that has
     /// served a Services command: a run from the command line never changes the app it was started from.
     private func leave() {
-        // Not while one of the helper's windows is up: whoever is at it is still choosing.
-        if asking { quit(after: 30); return }
+        // Not while one of the helper's windows is up: whoever is at it is still choosing. And not while an edit runs, or before
+        // somebody has seen how it ended.
+        if asking || edit != nil || telling != nil { quit(after: 30); return }
         guard fromService, job == nil, !replaced, let version = Updater.apply() else { NSApp.terminate(nil); return }
         replaced = true
         WhisperServer.shared.stop()
@@ -81,7 +111,7 @@ final class CaptionService: NSObject, NSApplicationDelegate {
         editorWatch = Timer.scheduledTimer(withTimeInterval: 10, repeats: true) { _ in
             Task { @MainActor in
                 if FinalCut.running != nil { self.sawEditor = true; return }
-                guard self.sawEditor else { return }
+                guard self.sawEditor, self.edit == nil else { return }
                 WhisperServer.shared.stop()
                 if self.job == nil { self.leave() }
             }
@@ -128,6 +158,10 @@ final class CaptionService: NSObject, NSApplicationDelegate {
             echoAmount = value
             arguments.removeSubrange(index...(index + 1))
         }
+        if let index = arguments.firstIndex(of: "--no-window") {
+            noWindow = true
+            arguments.remove(at: index)
+        }
         if let index = arguments.firstIndex(of: "--again") {
             again = true
             arguments.remove(at: index)
@@ -151,6 +185,15 @@ final class CaptionService: NSObject, NSApplicationDelegate {
             startEcho(rehearsal: nil)
         case "--echo-plan" where arguments.count > 1:
             startEcho(rehearsal: URL(fileURLWithPath: arguments[1], isDirectory: true))
+        case "--edit-tech", "--edit-vlog":
+            startEdit(arguments[0] == "--edit-vlog" ? .vlog : .tech, rehearsal: nil)
+        case "--edit-tech-plan" where arguments.count > 1, "--edit-vlog-plan" where arguments.count > 1:
+            startEdit(arguments[0] == "--edit-vlog-plan" ? .vlog : .tech, rehearsal: URL(fileURLWithPath: arguments[1], isDirectory: true))
+        case "--ask-edit-tech" where arguments.count > 1, "--ask-edit-vlog" where arguments.count > 1:
+            // A picture of the window an edit starts with. Like --check it shows nothing on the screen.
+            let message = EditDialog.picture(arguments[0] == "--ask-edit-vlog" ? .vlog : .tech, to: URL(fileURLWithPath: arguments[1])) ? "Saved a picture of the window." : "Could not draw the window."
+            if let statusFile { try? message.write(to: statusFile, atomically: true, encoding: .utf8) } else { print(message) }
+            quit(after: 0.1)
         case "--ask-echo" where arguments.count > 1:
             report(EchoDialog.picture(to: URL(fileURLWithPath: arguments[1])) ? "Saved a picture of the screen." : "Could not draw the screen.", final: true)
             quit(after: 0.1)
@@ -223,7 +266,7 @@ final class CaptionService: NSObject, NSApplicationDelegate {
         case "--check":
             // Says which version this is and whether macOS lets it drive Final Cut. It never asks for the permission.
             let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"
-            let message = "FCP Audio Master \(version). Accessibility is \(AXIsProcessTrusted() ? "on" : "off"). Captions: \(CaptionFonts.inUse(CaptionStyle.saved)). \(SecondOpinion.state) \(Updater.state)"
+            let message = "FCP Audio Master \(version). Accessibility is \(AXIsProcessTrusted() ? "on" : "off"). Captions: \(CaptionFonts.inUse(CaptionStyle.saved)). \(SecondOpinion.state) \(EditJudge.state) \(Updater.state)"
             if let statusFile { try? message.write(to: statusFile, atomically: true, encoding: .utf8) } else { print(message) }
             quit(after: 0.1)
         case "--save-clipboard" where arguments.count > 1:
@@ -245,6 +288,7 @@ final class CaptionService: NSObject, NSApplicationDelegate {
     func quoteCaptions(_ pasteboard: NSPasteboard, userData: String?, error: AutoreleasingUnsafeMutablePointer<NSString?>) {
         fromService = true
         guard !asking else { pointToWindow(); return }
+        guard !hasToWait() else { return }
         if job != nil {
             // Apple's speech model is on its way. Starting over would only wait for the same one.
             if captionBegan != nil, SpeechModel.isFetching { notice.show(SpeechModel.notice); return }
@@ -289,6 +333,7 @@ final class CaptionService: NSObject, NSApplicationDelegate {
     func customizeCaptions(_ pasteboard: NSPasteboard, userData: String?, error: AutoreleasingUnsafeMutablePointer<NSString?>) {
         fromService = true
         guard !asking else { pointToWindow(); return }
+        guard !hasToWait() else { return }
         if job != nil {
             notice.show(captionBegan != nil ? "A caption is being made. Choose Customize Captions again in a moment." : "A balance is running. Choose Customize Captions when it has finished.", lasting: 4)
             return
@@ -313,6 +358,7 @@ final class CaptionService: NSObject, NSApplicationDelegate {
         // Before anything else: while the echo window is up its run counts as running, and choosing the command again to
         // find that window stopped the run instead.
         guard !asking else { pointToWindow(); return }
+        guard !hasToWait() else { return }
         if let job {
             if captionBegan != nil { notice.show("A caption is being made. Choose the command again in a moment.", lasting: 4) }
             else if userData == running { job.cancel() } else { notice.show("Another balance is still running. Choose it again to stop it, or wait.", lasting: 4) }
@@ -345,6 +391,157 @@ final class CaptionService: NSObject, NSApplicationDelegate {
             levels = chosen
             startBalance(undo: false, rehearsal: nil, scope: .voices)
         }
+    }
+
+    /// True, and says so, when a command cannot begin now. An edit has Final Cut in use for a few seconds at its beginning and at its
+    /// end. And a helper that is stuck makes way for a new one as soon as its edit is over: what is begun in it would not come back
+    /// either, and the edit would wait for that.
+    private func hasToWait() -> Bool {
+        if isStuck, job == nil {
+            if edit == nil {
+                telling?.cancel()
+                telling = nil
+                notice.show("FCP Audio Master has to restart. Choose the command again in a few seconds.", lasting: 4)
+                quit(after: 3)
+            } else { notice.show("\(editStyle.title) is running. Choose the command again when it has finished.", lasting: 4) }
+            return true
+        }
+        guard let editTurn else { return false }
+        notice.show("\(editStyle.title) is \(editTurn == .reading ? "reading the timeline" : "handing its project to Final Cut"). Try again in a moment.", lasting: 3)
+        return true
+    }
+
+    /// Edit Tech and Edit Vlog.
+    @objc(aiEdit:userData:error:)
+    func aiEdit(_ pasteboard: NSPasteboard, userData: String?, error: AutoreleasingUnsafeMutablePointer<NSString?>) {
+        fromService = true
+        guard !asking else { pointToWindow(); return }
+        let style = userData.flatMap(EditStyle.init) ?? .tech
+        if edit != nil {
+            let name = editStyle.title, said = editSaid.text.isEmpty ? "\(name) is running." : editSaid.text
+            // The next message about the same step does not wipe the answer off.
+            editSaid.at = Date()
+            // Once the new project is on its way into Final Cut there is nothing left to stop.
+            if editEnds || editTurn == .importing { notice.show(editEnds ? "\(name) is stopping. One moment." : said, lasting: 4); return }
+            guard style == editStyle else { notice.show("\(said) Choose \(style.title) when that is done.", lasting: 6); return }
+            // An edit runs for a quarter of an hour. Whoever chooses it again most likely wants to know how far it is.
+            guard Date() < editStops else {
+                editStops = Date().addingTimeInterval(8)
+                notice.show("\(said) Choose \(name) once more to stop it.", lasting: 6)
+                return
+            }
+            stopEdit()
+            return
+        }
+        guard job == nil else {
+            notice.show(captionBegan != nil ? "A caption is being made. Choose the command again in a moment." : "A balance is running. Choose \(style.title) when it has finished.", lasting: 4)
+            return
+        }
+        guard !hasToWait() else { return }
+        startEdit(style, rehearsal: nil)
+    }
+
+    private func startEdit(_ style: EditStyle, rehearsal: URL?) {
+        guard job == nil, edit == nil else { return }
+        exit?.invalidate()
+        telling?.cancel()
+        telling = nil
+        editNumber += 1
+        let mine = editNumber
+        // In use from now on, and not from the moment the task gets its turn: another command could come in between.
+        (editStyle, editTurn, editSaid, editStops, editEnds, resultEnds) = (style, .reading, ("", "", .distantPast), .distantPast, false, .distantPast)
+        edit = Task { @MainActor [weak self] in
+            guard let self else { return }
+            var run = newEdit(style)
+            let ask = run.ask, idle = run.idle
+            run.status = { [weak self] in if self?.editNumber == mine { self?.sayEdit($0) } }
+            run.borrows = { [weak self] in if self?.editNumber == mine { self?.editTurn = $0 } }
+            run.isBusy = { [weak self] in self?.isTaken ?? true }
+            // A caption needs Whisper. A balance does not.
+            run.keepsWhisper = { [weak self] in self?.captionBegan != nil }
+            run.stands = { [weak self] in self?.isStuck = true }
+            run.rehearsal = rehearsal
+            run.onlyProject = onlyProject
+            run.ask = { [weak self] style, subject, minds in
+                if self?.noWindow == true { return EditOptions.remembered(style, minds: minds) }
+                self?.asking = true
+                defer { self?.asking = false }
+                self?.notice.hide()
+                return ask(style, subject, minds)
+            }
+            var message: String, lasting = 10.0
+            do { message = try await run.run() } catch {
+                message = error is CancellationError ? "\(style.title) stopped. Nothing was changed." : error.localizedDescription
+                if error is AIEdit.Cancelled { lasting = 4 }
+            }
+            if editNumber == mine { endEdit(message, lasting: lasting, idle: idle) }
+        }
+    }
+
+    /// Stops the edit. It comes back at once from nearly everything, but a drive that was asleep can take a moment. One that has
+    /// not come back after `stopsWithin` is left to itself, and the next command is for a new helper.
+    private func stopEdit() {
+        editEnds = true
+        edit?.cancel()
+        notice.show("Stopping \(editStyle.title)…")
+        let mine = editNumber
+        Task { @MainActor [weak self] in
+            guard let seconds = self?.stopsWithin else { return }
+            try? await Task.sleep(nanoseconds: UInt64(seconds * 1e9))
+            guard let self, editNumber == mine, edit != nil else { return }
+            isStuck = true
+            // An edit left behind may never get to where it lets go of Whisper.
+            if captionBegan == nil { WhisperServer.shared.stop() }
+            endEdit("\(editStyle.title) stopped. Nothing was changed, and what was heard so far is kept.", lasting: 10)
+        }
+    }
+
+    private func endEdit(_ message: String, lasting seconds: TimeInterval, idle: @escaping () -> Double = AIEdit.sinceInput) {
+        editNumber += 1
+        (edit, editTurn, editEnds) = (nil, nil, false)
+        // From the command line nobody is waited for.
+        if fromService { tell(message, lasting: seconds, idle: idle) } else { report(message, final: true, lasting: seconds) }
+        quit(after: fromService ? Self.linger : 6)
+    }
+
+    /// Another command is at work or asks something, or its result has not been on the screen for long enough.
+    private var isTaken: Bool { job != nil || asking || Date() < resultEnds }
+
+    /// Says how an edit ended when somebody can see it: not among the messages of a balance that is running, and not to an empty
+    /// chair. Nobody knows when to look for the end of something that takes a quarter of an hour, and when it went wrong this
+    /// message is all there is of it.
+    private func tell(_ message: String, lasting seconds: TimeInterval, idle: @escaping () -> Double) {
+        telling = Task { @MainActor [weak self] in
+            guard let self else { return }
+            func wait(while condition: () -> Bool) async throws { while condition() { try await Task.sleep(nanoseconds: 500_000_000) } }
+            do {
+                if isTaken { try await wait { self.isTaken || self.notice.isShowing } }
+                if idle() > 15 {
+                    report(message, final: false)
+                    try await wait { idle() > 15 }
+                }
+                report(message, final: true, lasting: seconds)
+                try await Task.sleep(nanoseconds: UInt64(seconds * 1e9))
+                telling = nil
+            } catch {}
+        }
+    }
+
+    /// What an edit says while it runs. It runs for long, and its message must not stand over the timeline all that time: each
+    /// new step is shown for a few seconds, and the step it is at once a minute.
+    private func sayEdit(_ message: String) {
+        guard edit != nil, !editEnds else { return }
+        UserDefaults.standard.set(message, forKey: "lastStatus")
+        editSaid.text = message
+        // What comes before the first number says which step it is. The rest changes all along.
+        let stage = String(message.prefix { !$0.isNumber && $0 != "," && $0 != "…" })
+        // A caption or a balance that is at work says more important things, and so does its result. A step that began meanwhile
+        // is shown after that.
+        if !isTaken, editTurn != nil || stage != editSaid.stage || Date().timeIntervalSince(editSaid.at) > 60 {
+            (editSaid.stage, editSaid.at) = (stage, Date())
+            notice.show(message, lasting: editTurn == nil ? 5 : nil)
+        }
+        if let stopAt, message.contains(stopAt) { self.stopAt = nil; stopEdit() }
     }
 
     /// Balances the open project's audio, or undoes the last balance. These runs take minutes, not seconds.
@@ -462,6 +659,7 @@ final class CaptionService: NSObject, NSApplicationDelegate {
     private func report(_ message: String, final: Bool, lasting: TimeInterval = 7) {
         UserDefaults.standard.set(message, forKey: "lastStatus")
         notice.show(message, lasting: final ? lasting : nil)
+        if final { resultEnds = Date().addingTimeInterval(lasting) }
         if final, let statusFile { try? message.write(to: statusFile, atomically: true, encoding: .utf8) }
         if !final, let stopAt, message.contains(stopAt) {
             self.stopAt = nil
@@ -471,8 +669,9 @@ final class CaptionService: NSObject, NSApplicationDelegate {
 
     private func quit(after seconds: TimeInterval) {
         exit?.invalidate()
-        // A helper that has put an update in its own place is the old version, and does not stay around.
-        exit = Timer.scheduledTimer(withTimeInterval: replaced ? min(seconds, 4.3) : seconds, repeats: false) { _ in
+        // A helper that has put an update in its own place is the old version, and does not stay around. Nor does one that is
+        // stuck, beyond its last message.
+        exit = Timer.scheduledTimer(withTimeInterval: replaced ? min(seconds, 4.3) : isStuck ? min(seconds, 12) : seconds, repeats: false) { _ in
             Task { @MainActor in if self.job == nil { self.leave() } }
         }
         // After a command is the time to look for an update: once a day, in the background, and it only goes in

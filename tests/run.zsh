@@ -13,6 +13,12 @@
 #   run         whole balances, echo runs and Undo against a stand-in for Final Cut Pro
 #   updater     version numbers, the release feed, what an archive may hold
 #   window      commands that arrive while a window of the helper is open (nothing is shown)
+#   phrases     Edit Tech and Edit Vlog: the sound as numbered phrases, what was heard, the windows for Whisper
+#   cut         the same: what is read from the timeline, pieces, captions, the project file for Final Cut
+#   judge       the same: the question, the answer and the rules on this Mac, the window and the report
+#   lines       the same: captions on quiet lines, and the rules that decide on this Mac
+#   edit        the same: whole edits, their way into Final Cut Pro, and other commands meanwhile, against stand-ins for Final
+#               Cut Pro, Claude and Codex
 #   notice      the message on the screen. It shows one for a few seconds, so it only runs when asked for
 #   app         the whole helper compiles
 #
@@ -26,6 +32,10 @@ caption=($S/{BinaryPlist,KeyedArchive,ClipArchive,MediaLocator,TitleArchive,Capt
 common=($S/{Accessibility,BinaryPlist,KeyedArchive,ClipArchive,MediaLocator,TitleArchive,Captions,MixTimeline,MixLevels,MixPlan,MixReport,MixUndo,MixCurve,MixRides,MixLoudness,MixEcho,MixWorkflow,EchoWorkflow,Speech,SecondOpinion,LevelsDialog,CaptionStyleDialog}.swift)
 # The run checks bring a stand-in for these three.
 mix=($common $S/{FinalCut,MixDriver,Clipboard}.swift)
+# Everything but the part that starts the helper, for the checks of the edits.
+whole=(${${(@)$(print -l $S/*.swift)}:#*/Main.swift})
+# That part, for the checks that give commands. They start by themselves.
+sed 's/^@main struct/struct/' $S/Main.swift > "$O/App.swift"
 
 # check <name> <argument for the program or ""> <compiler arguments>
 check() {
@@ -41,7 +51,7 @@ check() {
   fi
 }
 
-known=(caption listening service balance plan reading run updater window notice app)
+known=(caption listening service balance plan reading run updater window phrases cut judge lines edit notice app)
 wanted=("$@"); (( $# )) || wanted=(${known:#notice})
 for name in $wanted; do
   (( ${known[(Ie)$name]} )) || { print -u2 "There is no check called $name. There are: $known"; exit 2; }
@@ -50,14 +60,18 @@ for name in $wanted; do
   case $name in
     caption)   check caption Helper/Resources/ConnectedTitle.plist $caption tests/{ClipFixture,CaptionTests}.swift & ;;
     listening) check listening "" $caption $S/{Speech,SecondOpinion,Clipboard}.swift tests/ListeningTests.swift & ;;
-    service)   sed 's/^@main struct/struct/' $S/Main.swift > "$O/App.swift"
-               check service "" -swift-version 5 ${${(@)$(print -l $S/*.swift)}:#*/(Main|Notice|Workflow).swift} "$O/App.swift" tests/CaptionServiceTests.swift & ;;
+    service)   check service "" -swift-version 5 ${whole:#*/(Notice|Workflow).swift} "$O/App.swift" tests/CaptionServiceTests.swift & ;;
     balance)   check balance "" $mix tests/{ClipFixture,MixTests}.swift & ;;
     plan)      check plan "" $mix tests/PlanTests.swift & ;;
     reading)   check reading "" $mix tests/{ClipFixture,ReadingTests}.swift & ;;
     run)       check run "" -O $common tests/{ClipFixture,StandIn,RunTests}.swift & ;;
     updater)   check updater "" $S/{Updater,CaptionLog}.swift tests/UpdaterTests.swift & ;;
     window)    check window "" $S/LevelsDialog.swift tests/WindowTests.swift & ;;
+    phrases)   check phrases "" -swift-version 5 $whole tests/EditListenTests.swift & ;;
+    cut)       check cut "" -swift-version 5 $whole tests/EditProjectTests.swift & ;;
+    judge)     check judge "" -swift-version 5 $whole tests/EditJudgeTests.swift & ;;
+    lines)     check lines Helper/Resources/edit-model.json -swift-version 5 $whole tests/EditCaptionTests.swift & ;;
+    edit)      check edit "" -swift-version 5 ${whole:#*/(Notice|Workflow|FinalCut|MixDriver|Clipboard).swift} "$O/App.swift" tests/{ClipFixture,StandIn,EditFlowTests}.swift & ;;
     notice)    check notice "" $S/Notice.swift tests/NoticeTests.swift & ;;
     app)       if swiftc -typecheck -parse-as-library -swift-version 5 $S/*.swift > "$O/app.build" 2>&1; then print "app: compiles"
                else print "app: DOES NOT COMPILE"; grep "error:" "$O/app.build" | head -5; : > "$O/app.failed"; fi & ;;

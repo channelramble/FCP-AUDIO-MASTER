@@ -1,9 +1,11 @@
 # FCP Toolkit
 
-Tools for Final Cut Pro, in one helper app called **FCP Audio Master**. It mixes a project's audio, sets the music under the voices, takes a room's echo off the voices, and writes captions automatically. It adds six commands to **Final Cut Pro → Services**:
+Tools for Final Cut Pro, in one helper app called **FCP Audio Master**. It cuts raw footage into a first edit, mixes a project's audio, sets the music under the voices, takes a room's echo off the voices, and writes captions automatically. It adds eight commands to **Final Cut Pro → Services**:
 
 | Command | What it does |
 | --- | --- |
+| **Edit Tech** | A first cut of a video made at the desk: one person, one device, every line said until it was right. Listens to the footage you select, keeps the last good take of every line, takes out what does not carry the video, and hands you the result as a new project. |
+| **Edit Vlog** | A first cut of a day out with friends, by whole exchanges instead of lines. What goes stays in the timeline, switched off. |
 | **Balance Project Audio** | Audio mixing. Every speaking clip is brought to one level with Final Cut's own Loudness, set for each clip, under a limit you choose. It never touches music. |
 | **Balance Project Music** | Music mixing. Every music track is set under the speech. It never touches anything else. |
 | **Reduce Project Echo** | Echo. Measures how echoey the room of your recordings is and sets Final Cut's own Voice Isolation on every speaking clip, at an amount you confirm. |
@@ -11,7 +13,7 @@ Tools for Final Cut Pro, in one helper app called **FCP Audio Master**. It mixes
 | **Generate Quoted Captions** (⇧⌘J) | Automatic captions. Transcribes the selected clip on your Mac and adds editable titles with the spoken words in quotation marks. |
 | **Customize Captions…** | Chooses the font, style and size the captions get, with a preview. |
 
-Everything runs on your Mac. Nothing is uploaded.
+Everything runs on your Mac. Nothing is uploaded, with one exception that is yours to choose each time: Edit Tech and Edit Vlog can let Claude or ChatGPT decide what stays, and then the text of what was said goes there. Sound and picture never do.
 
 This project was called SF Outline Captions before version 2.2, and its page on GitHub was called FCP-AUDIO-MASTER until December 2026. The helper app, its commands and its updates keep the name FCP Audio Master, and links to the old page still work. See [Updating from SF Outline Captions](#updating-from-sf-outline-captions).
 
@@ -54,9 +56,54 @@ macOS starts the helper when you choose one of its commands. It stays running fo
 | The caption title | `~/Movies/Motion Templates.localized/Titles.localized/Outline Captions/SF Outline` |
 | The speech model, the records Undo uses, and an update while it waits | `~/Library/Application Support/FCP Audio Master` |
 | Reports of each balance | `~/Movies/Audio Balance Reports` |
+| Reports and project files of each edit | `~/Movies/AI Edits` |
+| What was heard in raw footage, for a month | `~/Library/Caches/FCP Audio Master` |
 | A log of how long each caption took | `~/Library/Logs/FCP Audio Master.log` |
 
 To remove it, delete those and take **FCP Audio Master** out of the Accessibility list. Titles already in your projects keep working as long as the caption title stays.
+
+## Cut raw footage
+
+1. Put the footage in a project, in the order it was shot. Select the clips you want cut, or nothing for the whole timeline.
+2. Choose **Final Cut Pro → Services → Edit Tech** or **Edit Vlog**. A window says what was found and how long it will take, and asks who decides, whether the video opens with a teaser, how loud the voices should be, whether what goes stays in the timeline switched off, and for a note about this video ("keep the whole battery test").
+3. Go on working. The helper listens to the footage, about eight times as fast as it plays, and needs Final Cut again only for a moment at the end. The cut arrives as a **new project** beside the first one, named “Your Project – Edit Tech”. Your project is not changed.
+4. A report opens with what is worth a second look.
+
+Choosing the command again while it runs says how far it is, and choosing it once more stops it. What was heard is kept on your Mac for a month, so a second try on the same footage takes only the time to decide.
+
+### What you get
+
+- **The cut.** False starts, repeated lines, dead air and what does not carry the video are gone. Pauses that belong to the talk stay.
+- **A teaser**, when you want one: a moment from the video at the very start, in black and white, marked “COMING UP…”, dissolving into the beginning.
+- **Voices at one level**, as Balance Project Audio sets them, so you can go straight to the music.
+- **A marker** where a line went that was said only once, with the line and the reason: “Cut: “…” – same point again”. The timeline index lists them all. With “Leave what goes in the timeline” the cuts are clips of their own instead, switched off and named “CUT · …”: select one and press **V** to have it back.
+- **Bleeps** on slurs, and on the F-word in the teaser. The places come from the transcript, so listen to each; the report lists them.
+- **Captions** in a vlog for the voices that are hard to hear, in the font you chose with Customize Captions… Claude or ChatGPT reads them over with the whole conversation in view, which sets many misheard words right.
+- **The report**, in **Movies → AI Edits**, together with the project file: every line that was said only once and went, close calls that stayed, private things said aloud (a phone number, a full name), what else went, and what was not taken over from your timeline.
+
+### Who decides
+
+| In the window | What it takes | What leaves your Mac |
+| --- | --- | --- |
+| **Claude** | [Claude Code](https://claude.com/claude-code), installed and signed in | The text of what was said, and your note |
+| **ChatGPT (Codex)** | [Codex](https://developers.openai.com/codex/cli), installed and signed in | The same |
+| **This Mac only** | Nothing | Nothing |
+
+Only what is installed is offered. The question counts against your own plan with that service: one question for each edit, with a transcript as long as the footage is, and a second one when there are captions to read over. Without either, Edit Tech still works, with rules learned from finished videos instead of an understanding of what is said; expect more to fix by hand. Edit Vlog needs one of the two.
+
+### How good is it
+
+The two styles are the author's own, learned from the raw footage of nine desk videos and two vlogs laid beside what became of them. Asked about footage at the desk, Claude decided 89 % of the time as the author had. ChatGPT came within a point of it on the three videos it was tried on, and the rules on this Mac reached 84 %. Vlogs are far more a matter of taste: about 80 %. So it is a first cut, not a finished video. What it mostly gets wrong are lines that could go either way, and those are in the report.
+
+### Make it yours
+
+- Rules of your own go into `edit-tech.md` and `edit-vlog.md` in `~/Library/Application Support/FCP Audio Master`, in plain words ("Never cut the price", "I always say my name in the first line"). They count for more than the built-in ones, which are in [Helper/Resources](Helper/Resources).
+- A card of your own for the teaser: call the picture `coming up.png` and import it into the library, or name another with `defaults write com.channelramble.sf-outline-captions.quotes teaserCard "my card.png"`. `teaserCardPosition "-42.8 40.9"` places it, in percent of the frame's height from the middle.
+- A bleep of your own: `defaults write com.channelramble.sf-outline-captions.quotes bleepSound "my bleep.mp3"`, for a sound that is in the library.
+
+### What it leaves alone
+
+It cuts video clips with sound that lie in the main storyline at normal speed. Connected clips, titles, still images, compound and multicam clips, clips with a speed change and clips that are switched off are not taken over; the window and the report say how many there were. Effects and color on the clips do not come along either, so cut first and dress up afterwards. The order is always the order of your timeline.
 
 ## Mix a project's audio
 
@@ -251,6 +298,13 @@ The settings domain keeps its old name, `com.channelramble.sf-outline-captions.q
 
 `Helper/Sources` holds the Swift helper.
 
+**Edits.** Edit Tech and Edit Vlog copy the selected clips and read which files they are, and which part of each is used (`EditSource.swift`). Then they work without Final Cut:
+
+1. `EditListen.swift` hears every recording twice, as captions do: Whisper for the wording, asked to write down false starts as well, and Apple's recognizer for the place of each word. `EditSound.swift` finds the runs of sound between pauses of 0.3 seconds or more, and the lines said too quietly to count as sound. These phrases, numbered, are the transcript.
+2. `EditJudge.swift` hands the transcript and the rules of the style (`Helper/Resources/edit-tech.md`, `edit-vlog.md`) to Claude Code or Codex in an empty folder, without any tools, and gets back the numbers of the phrases that stay, with a reason for every line that was said only once and goes. `EditModel.swift` decides on this Mac alone.
+3. `EditPlan.swift` turns the numbers into pieces: 0.06 seconds before a sound and 0.08 after it, pauses up to 0.85 seconds left alone (in a vlog 0.1, 0.2 and 1.8). `EditCaptions.swift` picks the voices that need a caption, `MixLoudness.swift` sets the levels, and `EditProject.swift` writes everything as a Final Cut project file (FCPXML).
+4. `EditLibrary.swift` checks that file against Final Cut's own description of the format, hands it over in the background, and waits until the new project is in its event.
+
 **Audio balance.** The balancer reads the whole timeline by copying it (`MixTimeline.swift`), measures each clip's stretch of its media file (`MixLevels.swift`), decides a change per clip (`MixPlan.swift`), and applies it through Final Cut's own commands: **Modify → Adjust Volume**, the Gain effect, and the Audio inspector (`MixDriver.swift`). Final Cut only lets another app select clips it is currently drawing, so the balancer zooms and scrolls the timeline as it goes and puts the view back afterwards. `MixWorkflow.swift` runs and undoes a balance, `MixUndo.swift` keeps each project's undo record, and `MixReport.swift` writes the report. `MixRides.swift` finds the stretches of speech inside a clip and `MixCurve.swift` reads and writes a clip's volume line. Final Cut has no command that sets a volume line, but it will paste one: the balancer copies the clip, rewrites the copy's volume, and uses **Edit → Paste Attributes** with only Volume ticked to put it back on the same clip.
 
 Since 3.0 the voices are balanced with Final Cut's Loudness enhancement. `MixLoudness.swift` holds what Loudness does to a sound at each Amount, measured from an export, and chooses the Amount per clip. `MixDriver.swift` sets it through the Audio inspector and the timeline is read again to confirm every clip.
@@ -323,6 +377,7 @@ The helper has flags for trying things without changing a project. Run it as `"/
 - `--balance-plan <folder>` rehearses an audio balance on the open project. It measures and writes the report it would produce into that folder, and changes nothing. It also writes `clips.tsv`, every clip's measurements and planned change, and `timeline.archive`, the copy of the timeline it read.
 - `--balance-music-plan <folder>` does the same for **Balance Project Music**.
 - `--echo-plan <folder>` does the same for **Reduce Project Echo** and writes `echo-plan.txt`. Add `--echo-amount <number>` to rehearse a given amount.
+- `--edit-tech-plan <folder>` and `--edit-vlog-plan <folder>` rehearse an edit of the selected clips: the report and the project file go into that folder, and Final Cut gets nothing. `--no-window` takes the choices of the last edit instead of asking.
 - `--rehearse <folder>` rehearses captions for the selected clip. It writes the recognized words and the titles it would paste into that folder.
 
 `Tools/Plan.swift` plans a balance from a saved `timeline.archive` without contacting Final Cut at all, which is the quickest way to try a change to the meter or the planner against a real project. Build and usage are at the top of the file.

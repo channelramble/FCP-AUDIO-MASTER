@@ -160,8 +160,50 @@
 			<key>NSUserData</key>
 			<string>undo</string>
 		</dict>
+		<dict>
+			<key>NSPortName</key>
+			<string>FCPAudioMaster</string>
+			<key>NSRequiredContext</key>
+			<dict>
+				<key>NSApplicationIdentifier</key>
+				<array>
+					<string>com.apple.FinalCutApp</string>
+					<string>com.apple.FinalCut</string>
+				</array>
+			</dict>
+			<key>NSMenuItem</key>
+			<dict>
+				<key>default</key>
+				<string>Edit Tech</string>
+			</dict>
+			<key>NSMessage</key>
+			<string>aiEdit</string>
+			<key>NSUserData</key>
+			<string>tech</string>
+		</dict>
+		<dict>
+			<key>NSPortName</key>
+			<string>FCPAudioMaster</string>
+			<key>NSRequiredContext</key>
+			<dict>
+				<key>NSApplicationIdentifier</key>
+				<array>
+					<string>com.apple.FinalCutApp</string>
+					<string>com.apple.FinalCut</string>
+				</array>
+			</dict>
+			<key>NSMenuItem</key>
+			<dict>
+				<key>default</key>
+				<string>Edit Vlog</string>
+			</dict>
+			<key>NSMessage</key>
+			<string>aiEdit</string>
+			<key>NSUserData</key>
+			<string>vlog</string>
+		</dict>
 	</array>
 	<key>NSSpeechRecognitionUsageDescription</key>
-	<string>Transcribes the selected Final Cut Pro clip on this Mac to write its captions.</string>
+	<string>Transcribes Final Cut Pro clips on this Mac, to write captions and to cut footage by what is said in it.</string>
 </dict>
 </plist>

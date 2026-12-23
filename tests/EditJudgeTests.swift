@@ -1,0 +1,759 @@
+import AppKit
+
+/// Checks for what goes on between an edit and whoever decides what stays: finding the tools, the question, the answer, running
+/// a tool and ending it, the rules on this Mac, the window and the report.
+///
+/// Shell scripts stand in for Claude Code and Codex, in a home folder made for this run. Nothing is asked for real and nothing
+/// is shown. It takes a quarter of a minute, most of it waiting for tools that do not want to stop. The times it allows are
+/// generous, because the other checks keep the Mac busy meanwhile.
+/// Run: tests/run.zsh judge
+@main struct EditJudgeTests {
+    typealias Mind = EditJudge.Mind
+    typealias Kind = EditJudge.Trouble.Kind
+
+    static var failures = 0
+    static let files = FileManager.default
+    static let home = files.homeDirectoryForCurrentUser
+    static let desk = home.appendingPathComponent("desk", isDirectory: true)
+    /// Stands in the rules and the transcript of this run, to find them where they should not be. Other checks run beside it.
+    static let mark = "MARK-\(getpid())"
+
+    static func expect(_ condition: @autoclosure () -> Bool, _ message: @autoclosure () -> String, line: Int = #line) {
+        if !condition() { failures += 1; print("FAILED line \(line): \(message())") }
+    }
+
+    static func sleep(_ seconds: Double) async { try? await Task.sleep(nanoseconds: UInt64(seconds * 1e9)) }
+
+    // MARK: Stand-ins
+
+    static func put(_ text: String?, _ name: String) {
+        let file = desk.appendingPathComponent(name)
+        if let text { try? text.write(to: file, atomically: true, encoding: .utf8) } else { try? files.removeItem(at: file) }
+    }
+    static func got(_ name: String) -> String { (try? String(contentsOf: desk.appendingPathComponent(name), encoding: .utf8)) ?? "" }
+
+    /// Writes a script that can be run. `$here` is the folder of the stand-ins.
+    @discardableResult static func script(_ place: URL, _ lines: String, by shell: String = "/bin/sh") -> URL {
+        try? files.createDirectory(at: place.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? "#!\(shell)\nhere='\(desk.path)'\n\(lines)\n".write(to: place, atomically: true, encoding: .utf8)
+        try? files.setAttributes([.posixPermissions: 0o755], ofItemAtPath: place.path)
+        return place
+    }
+
+    /// Makes these the tools. One without a script is one that is not there: a name in the settings that leads nowhere would
+    /// let the real ones in, and this Mac may have them.
+    static func use(claude: String? = nil, codex: String? = nil, more: [String: String] = [:]) {
+        var set = more
+        for (name, lines) in [("claude", claude), ("codex", codex)] { set[name + "Tool"] = script(desk.appendingPathComponent(name), lines ?? "exit 127").path }
+        UserDefaults.standard.setVolatileDomain(set, forName: UserDefaults.argumentDomain)
+    }
+
+    /// What Claude Code says when asked about itself. What follows is for the question.
+    static func claude(_ rest: String = "", version: String = "2.9.0", signedIn: String = #"{"loggedIn": true, "authMethod": "claude.ai"}"#) -> String {
+        "[ \"$1\" = --version ] && { echo '\(version) (Claude Code)'; exit 0; }\n[ \"$1 $2\" = 'auth status' ] && { echo '\(signedIn)'; exit 0; }\n\(rest)"
+    }
+    static func codex(_ rest: String = "", version: String = "0.900.0", signedIn: String = "Logged in using ChatGPT") -> String {
+        "[ \"$1\" = --version ] && { echo 'codex-cli \(version)'; exit 0; }\n[ \"$1 $2\" = 'login status' ] && { echo '\(signedIn)' >&2; exit 0; }\n\(rest)"
+    }
+
+    static let kept = #"{"keep":"1-3","once":[],"hold":[],"cold_open":"","unsure":"","careful":[]}"#
+
+    static func ask(_ mind: Mind, transcript: String = "    1 0.5 +0.5 2.0s | Hello there\n", within seconds: Double = 20) async -> Result<EditDecision, any Error> {
+        do { return .success(try await EditJudge.ask(mind, guide: "Decide what stays. \(mark)", transcript: transcript, upTo: 3, within: seconds)) } catch { return .failure(error) }
+    }
+    /// What kept it from answering.
+    static func trouble(_ result: Result<EditDecision, any Error>) -> Kind? {
+        if case .failure(let error as EditJudge.Trouble) = result { return error.kind }
+        return nil
+    }
+    static func isKept(_ result: Result<EditDecision, any Error>) -> Bool { (try? result.get())?.keep == [1, 2, 3] }
+
+    static func openFiles() -> Int { (0..<512).filter { fcntl(Int32($0), F_GETFD) != -1 }.count }
+    /// Waits for something that takes a moment, and tells whether it came.
+    static func comes(within seconds: Double = 20, _ isThere: () -> Bool) async -> Bool {
+        let end = Date().addingTimeInterval(seconds)
+        while !isThere() { if Date() > end { return false }; await sleep(0.02) }
+        return true
+    }
+    /// The folders of questions that were not cleared away.
+    static func leftovers() -> [String] {
+        ((try? files.contentsOfDirectory(at: files.temporaryDirectory, includingPropertiesForKeys: nil)) ?? []).filter { folder in
+            folder.lastPathComponent.hasPrefix("fcp-audio-master-") && ((try? String(contentsOf: folder.appendingPathComponent("rules.txt"), encoding: .utf8)) ?? "").contains(mark)
+        }.map(\.lastPathComponent)
+    }
+    /// A stand-in that wrote down its number, "one" itself and "two" what it started.
+    static func number(_ name: String) -> Int32? { Int32(got(name).trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0 > 1 ? $0 : nil } }
+    static func isRunning(_ name: String) -> Bool { number(name).map { kill($0, 0) == 0 } ?? false }
+
+    @MainActor static func main() async throws {
+        guard ["/tmp/", "/private/tmp/", "/var/folders/", "/private/var/folders/"].contains(where: home.path.hasPrefix) else {
+            print("This writes tools into the home folder. Run it as tests/run.zsh judge, which gives it one of its own.")
+            exit(2)
+        }
+        try files.createDirectory(at: desk, withIntermediateDirectories: true)
+        unsetenv("CODEX_HOME")
+        // Should a tool not be ended any more, this would wait for it forever.
+        DispatchQueue.global().asyncAfter(deadline: .now() + 240) {
+            for name in ["one", "two"] { if let number = number(name) { kill(number, SIGKILL) } }
+            print("FAILED: after four minutes it was still waiting for a tool")
+            exit(1)
+        }
+        answers()
+        captions()
+        troubles()
+        places()
+        await standings()
+        await questions()
+        await endings()
+        try guides()
+        try rules()
+        window()
+        try report()
+        print(failures == 0 ? "All checks of who decides passed." : "\(failures) checks of who decides failed.")
+        exit(failures == 0 ? 0 : 1)
+    }
+
+    // MARK: The answer
+
+    static func answers() {
+        // However the numbers are written, no line gets lost.
+        for text in ["3-7,9", "3 - 7, 9", "3–7; 9", "3—7 9", "3 to 7, 9", "3..7,9", "[3-7, 9]", "3-7, 9.", "#3-#7, #9", "7-3,9", "3-7\n9", "lines 3-7 and 9"] {
+            expect(EditJudge.numbers(text, upTo: 30) == [3, 4, 5, 6, 7, 9], "“\(text)” is \(EditJudge.numbers(text, upTo: 30))")
+        }
+        expect(EditJudge.numbers([3, "4-6", 7.0, ["9"]], upTo: 30) == [3, 4, 5, 6, 7, 9] && EditJudge.numbers(12, upTo: 30) == [12], "numbers and lists of them")
+        expect(EditJudge.numbers("28-99,31,0,-4,1-99999999999999999999999", upTo: 30) == [28, 29, 30] + Array(1...30), "nothing beyond the last line: \(EditJudge.numbers("28-99,31,0,-4,1-99999999999999999999999", upTo: 30))")
+        expect([nil, "", "none", "all of it", ["a": 1]].allSatisfy { EditJudge.numbers($0, upTo: 30).isEmpty }, "words are no numbers")
+
+        func read(_ answer: [String: Any]) -> EditDecision { (try? EditJudge.decision(from: answer, upTo: 40)) ?? EditDecision() }
+        func fault(_ answer: [String: Any]) -> String { do { _ = try EditJudge.decision(from: answer, upTo: 40); return "" } catch { return error.localizedDescription } }
+        var decision = read(["keep": "1-20", "once": [["ids": "22-24", "why": " a side fact,\nnot\ttaken up "], ["ids": "18-21,24", "why": "late"]], "careful": [["ids": 7, "why": "a street"], ["ids": "30", "why": "gone anyway"]],
+                             "hold": [["after": 5, "seconds": 2.5], ["after": "6", "seconds": "30"], ["after": 25, "seconds": 3], ["after": 7, "seconds": -1]], "cold_open": "15-16", "unsure": "3,35"])
+        expect(decision.keep == Set(1...20) && decision.opening == [15, 16] && decision.unsure == [3, 35], "what stays: \(decision)")
+        expect(decision.once == [.init(ids: [22, 23, 24], why: "a side fact, not taken up"), .init(ids: [21], why: "late")], "what went holds no line that stays, and none twice: \(decision.once)")
+        expect(decision.careful == [.init(ids: [7], why: "a street")] && decision.hold == [5: 2.5, 6: 8], "private things and pauses only of what stays: \(decision.careful) \(decision.hold)")
+        expect(read(["keep": "1-9", "careful": [["ids": "2", "why": String(repeating: "very ", count: 80)]]]).careful[0].why.count <= 121, "a reason fits on a marker")
+
+        // The teaser is in the video too, whatever else the answer says of it. Until this was so, a line could be in the video
+        // and in the list of those that went.
+        decision = read(["keep": "1-5,20", "once": [["ids": "10-11", "why": "a side fact"]], "cold_open": "10"])
+        expect(decision.keep.contains(10) && decision.opening == [10] && decision.once == [.init(ids: [11], why: "a side fact")], "a teaser line that was cut elsewhere: \(decision)")
+        expect(read(["keep": "1-20", "cold_open": "1-2"]).opening.isEmpty && read(["keep": "4-20", "cold_open": "6"]).opening.isEmpty, "the beginning is no teaser")
+        expect(read(["keep": "1-20", "cold_open": "8-16"]).opening.isEmpty && read(["keep": "1-20", "cold_open": "5,19"]).opening.isEmpty, "nor is half the video, nor two places far apart")
+        expect(read(["keep": "1-20", "cold_open": "9,8"]).opening == [8, 9], "it is in the order it was shot")
+
+        expect(fault(["keep": ""]) == "Nothing in these clips was found worth keeping." && fault(["keep": "50-60"]) == "The answer could not be read." && !fault([:]).isEmpty, "an answer that keeps nothing: \(fault(["keep": ""])) \(fault(["keep": "50-60"]))")
+        expect(read(["keep": "1-40"]).keep.count == 40, "everything can stay")
+    }
+
+    static func captions() {
+        let texts = ["Can you pass me the table?", "a case made of letter", "this is some b*****it"]
+        func fixes(_ n: Any, _ text: Any) -> [Int: String] { EditJudge.fixes(from: ["fixes": [["n": n, "text": text]]], for: texts) }
+        expect(fixes(1, "Can you pass me the cable?") == [0: "Can you pass me the cable?"] && fixes("2", "a case made of leather") == [1: "a case made of leather"], "a word misheard is put right")
+        expect(fixes(2, "2. [clip 1, 3.5] a case made of leather") == [1: "a case made of leather"] && fixes(2, "2. a case made of leather") == [1: "a case made of leather"], "the number in front is not a part of it: \(fixes(2, "2. [clip 1, 3.5] a case made of leather"))")
+        expect(fixes(2, " a case\nmade  of\u{0}\u{7} \u{1B} leather\r\n") == [1: "a case made of leather"], "it is one line of plain text: \(fixes(2, " a case\nmade  of\u{0}\u{7} \u{1B} leather\r\n"))")
+        expect(fixes(1, "He was asking for something on the table over there, I think.").isEmpty && fixes(1, "").isEmpty && fixes(1, " \n").isEmpty && fixes(1, texts[0]).isEmpty && fixes(1, 5).isEmpty, "a retelling, nothing at all and no change are no corrections")
+        for n in [0, 4, -1, Int.min, Int.max, "x"] as [Any] { expect(fixes(n, "a case made of leather").isEmpty, "there is no caption \(n)") }
+        // Nobody is made to speak more politely than they do.
+        expect(fixes(2, "a c**e made of leather").isEmpty && fixes(3, "that is some b*****it") == [2: "that is some b*****it"], "stars stay as they are")
+        expect(EditJudge.fixes(from: ["fixes": "none"], for: texts).isEmpty && EditJudge.fixes(from: [:], for: []).isEmpty, "an answer in another form")
+        // Whatever is in it, the project file can be read by Final Cut.
+        for text in ["a \"case\" <made> & \u{FFFE}lea]]>ther", "“a case” made’s of 'leather'", "a case &amp; made of <b>leather</b>"] {
+            let caption = fixes(2, text)[1].map { EditCaptions.quoted($0, inOpening: false) } ?? ""
+            expect(caption.hasPrefix("\"") && caption.hasSuffix("\"") && (try? XMLDocument(xmlString: "<a b=\"\(EditProject.escaped(caption))\">\(EditProject.escaped(caption))</a>")) != nil, "as a caption: \(caption)")
+        }
+    }
+
+    // MARK: What can go wrong
+
+    static func troubles() {
+        // The words the two tools really use, and what the editor reads.
+        let renewing = "Failed to refresh OAuth token: another Claude Code process is refreshing it or exited mid-refresh. This is usually transient; retry in a minute, or sign in again"
+        let table: [(Mind, String, Kind)] = [
+            (.claude, "Not logged in · Please run /login", .sign(app: nil)),
+            (.claude, "Invalid API key · Fix external API key", .sign(app: nil)),
+            (.claude, "Failed to authenticate: OAuth session expired and could not be refreshed", .sign(app: nil)),
+            (.claude, renewing, .other(renewing)),
+            (.claude, "You've hit your limit · resets 7:49am (Europe/Berlin)", .plan(until: "7:49am")),
+            (.claude, "You've hit your weekly limit · resets at Dec 26, 3pm (Europe/Berlin)", .plan(until: "Dec 26, 3pm")),
+            (.claude, "You've hit your limit", .plan(until: nil)),
+            (.claude, "You're out of usage credits · /usage-credits to buy more", .plan(until: nil)),
+            (.claude, "Credit balance is too low", .credit),
+            (.claude, "Prompt is too long · 1204000 tokens", .long),
+            (.claude, "API Error: 529 Overloaded. This is a server-side issue, usually temporary.", .busy),
+            (.claude, "API Error: Request rejected (429) · This may be a temporary capacity issue.", .busy),
+            (.claude, "API Error: Server is temporarily limiting requests (not your usage limit) · Try again in a moment.", .busy),
+            (.claude, "API Error: Connection refused (ECONNREFUSED)", .offline),
+            (.claude, "API Error: Claude Code is unable to respond to this request, which appears to violate our Usage Policy", .refusal),
+            (.claude, "error: unknown option '--json-schema'", .update),
+            (.claude, "API Error: 403 Your account does\nnot have access.", .other("API Error: 403 Your account does not have access.")),
+            (.claude, "", .unread),
+            (.codex, "ERROR: You’ve hit your usage limit. Upgrade to Pro, or try again at 7:52 AM.", .plan(until: "7:52 AM")),
+            (.codex, "ERROR: unexpected status 401 Unauthorized: Missing bearer or basic authentication in header, url: https://example.com/v1, cf-ray: 9a529c0", .sign(app: "ChatGPT")),
+            (.codex, "ERROR: unexpected status 403 Forbidden: no, cf-ray: 9a503b429-X", .other("ERROR: unexpected status 403 Forbidden: no, cf-ray: 9a503b429-X")),
+            (.codex, "ERROR: Quota exceeded. Check your plan and billing details.", .credit),
+            (.codex, "ERROR: Codex ran out of room in the model's context window.", .long),
+            (.codex, "ERROR: Selected model is at capacity. Please try a different model.", .busy),
+            (.codex, "ERROR: Rate limit reached for the model on tokens per min.", .busy),
+            (.codex, "ERROR: Connection failed: error sending request", .offline),
+            (.codex, "error: unexpected argument '--ignore-user-config' found", .update),
+        ]
+        for (mind, said, kind) in table {
+            let found = EditJudge.trouble(said, app: mind == .codex ? "ChatGPT" : nil)
+            expect(found == kind, "“\(said)” is \(found)")
+        }
+        // The message on the screen has room for ninety characters, and it has to say something.
+        let kinds: [Kind] = [.gone, .start, .update, .sign(app: nil), .sign(app: "ChatGPT"), .plan(until: nil), .plan(until: "Dec 26, 3:30pm"), .credit, .busy, .offline, .long, .late, .refusal, .unread]
+        for mind in [Mind.claude, .codex] {
+            let texts = kinds.map { EditJudge.Trouble(mind: mind, kind: $0).localizedDescription }
+            expect(Set(texts).count == kinds.count && texts.allSatisfy { (20...90).contains($0.count) && $0.hasSuffix(".") && !$0.contains("Optional") }, "each trouble has its words: \(texts)")
+        }
+        func text(_ mind: Mind, _ kind: Kind) -> String { EditJudge.Trouble(mind: mind, kind: kind).localizedDescription }
+        expect(text(.claude, .sign(app: nil)) == "Claude Code is not signed in. Type “claude auth login” in Terminal." && text(.codex, .sign(app: "ChatGPT")) == "Codex is not signed in. Open the ChatGPT app and sign in there.", "how to sign in")
+        expect(text(.claude, .plan(until: "7:49am")) == "Your Claude plan is used up until 7:49am.", "when the plan is back")
+        expect([Kind.busy, .offline, .late, .unread, .other("x")].allSatisfy { !EditJudge.Trouble(mind: .claude, kind: $0).isLasting } && [Kind.sign(app: nil), .plan(until: nil), .long, .update, .credit].allSatisfy { EditJudge.Trouble(mind: .claude, kind: $0).isLasting }, "what is worth asking again")
+
+        // Codex writes the whole question down before its complaint. What was said on camera is no complaint.
+        let echo = "user\n    12 3.4 +0.2 2.0s | error: not logged in, it says\nerror: the usage limit\n\nReconnecting...\n\u{1B}[31mERROR: Connection failed: error sending request\u{1B}[0m\n"
+        expect(EditJudge.complaint(echo) == "ERROR: Connection failed: error sending request" && EditJudge.trouble(EditJudge.complaint(echo)) == .offline, "the last complaint counts: \(EditJudge.complaint(echo))")
+        expect(EditJudge.complaint("env: node: No such file or directory\n") == "env: node: No such file or directory" && EditJudge.complaint("\n \n").isEmpty, "or the last line")
+    }
+
+    // MARK: Finding the tools
+
+    static func places() {
+        let home = desk.appendingPathComponent("somebody", isDirectory: true)
+        func found(_ mind: Mind) -> [String] { EditJudge.tools(mind, home: home).map(\.path).filter { $0.hasPrefix(home.path) }.map { String($0.dropFirst(home.path.count + 1)) } }
+        UserDefaults.standard.setVolatileDomain([:], forName: UserDefaults.argumentDomain)
+        // Where the installers and package managers put them.
+        for place in [".local/bin", ".claude/local", ".npm-global/bin", ".npm-packages/bin", ".bun/bin", ".volta/bin", "Library/pnpm", ".yarn/bin", ".asdf/shims", ".local/share/mise/shims", "bin", ".nvm/versions/node/v22.1.0/bin",
+                      ".local/share/fnm/node-versions/v22.1.0/installation/bin", "Library/Application Support/fnm/node-versions/v22.1.0/installation/bin"] {
+            script(home.appendingPathComponent(place + "/claude"), "")
+            expect(found(.claude) == [place + "/claude"], "in \(place): \(found(.claude))")
+            try? files.removeItem(at: home)
+        }
+        script(home.appendingPathComponent("Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex"), "")
+        expect(found(.codex).count == 1 && EditJudge.app(of: EditJudge.tools(.codex, home: home).first { $0.path.hasPrefix(home.path) }!) == "ChatGPT" && EditJudge.app(of: URL(fileURLWithPath: "/usr/local/bin/codex")) == nil, "the one in the ChatGPT app: \(found(.codex))")
+        // npm's own setting.
+        for (line, place) in [("prefix=~/tools", "tools"), ("prefix = ${HOME}/my tools", "my tools"), ("registry=https://example.com\nprefix=\"\(home.path)/node\"", "node")] {
+            script(home.appendingPathComponent(place + "/bin/claude"), "")
+            try? line.write(to: home.appendingPathComponent(".npmrc"), atomically: true, encoding: .utf8)
+            expect(found(.claude) == [place + "/bin/claude"], "npm with \(line): \(found(.claude))")
+            try? files.removeItem(at: home)
+        }
+        // A folder of that name is none, nor is a file that cannot be run. The newest Node comes first.
+        try? files.createDirectory(at: home.appendingPathComponent(".local/bin/claude"), withIntermediateDirectories: true)
+        for version in ["v9.1.0", "v22.1.0", "v20.11.1"] { script(home.appendingPathComponent(".nvm/versions/node/\(version)/bin/claude"), "") }
+        try? files.setAttributes([.posixPermissions: 0o644], ofItemAtPath: home.appendingPathComponent(".nvm/versions/node/v20.11.1/bin/claude").path)
+        expect(found(.claude) == [".nvm/versions/node/v22.1.0/bin/claude", ".nvm/versions/node/v9.1.0/bin/claude"], "only what can be run: \(found(.claude))")
+        // Homebrew's Node of a certain version, which is in none of the usual folders.
+        try? files.createDirectory(at: home.appendingPathComponent("brew/opt/node@22/bin"), withIntermediateDirectories: true)
+        expect(EditJudge.folders(home: home, brew: [home.path + "/brew"]).contains(home.path + "/brew/opt/node@22/bin"), "a Node that Homebrew keeps apart")
+        try? files.removeItem(at: home)
+        expect(EditJudge.tools(.own, home: home).isEmpty && EditJudge.tool(.own) == nil, "nobody is no tool")
+
+        // What a tool learns of where it was started from.
+        let tool = URL(fileURLWithPath: "/somewhere/bin/claude")
+        let told = EditJudge.environment(for: tool, from: ["HOME": "/x", "PATH": "/mine", "CLAUDECODE": "1", "CLAUDE_CODE_ENTRYPOINT": "cli", "CLAUDE_CODE_SSE_PORT": "1", "CLAUDE_CONFIG_DIR": "/y", "ANTHROPIC_API_KEY": "k", "CODEX_HOME": "/z"])
+        expect(Set(told.keys) == ["HOME", "PATH", "CLAUDE_CONFIG_DIR", "ANTHROPIC_API_KEY", "CODEX_HOME"], "a session of Claude Code around the helper stays out of it: \(told.keys.sorted())")
+        let path = (told["PATH"] ?? "").split(separator: ":")
+        expect(path.first == "/somewhere/bin" && path.last == "/mine" && path.contains("/opt/homebrew/bin") && path.contains("/usr/bin"), "it finds what it runs on, its own first: \(path)")
+    }
+
+    // MARK: Who can be asked
+
+    static func standings() async {
+        func who(_ mind: Mind) -> EditJudge.Standing? { EditJudge.standings[mind] }
+        for (said, version) in [("2.1.357 (Claude Code)", "2.1.357"), ("codex-cli 0.166.0-alpha.6", "0.166.0"), ("a warning 1.2.3\nv0.9.1", "0.9.1"), ("{\"keep\":\"1.2.3\"}", nil), ("", nil)] as [(String, String?)] {
+            expect(EditJudge.version(in: said) == version, "the version in “\(said)”: \(EditJudge.version(in: said) ?? "none")")
+        }
+
+        use(claude: claude(), codex: codex())
+        var minds = await EditJudge.ready(within: 40)
+        expect(minds == [.claude, .codex, .own] && who(.claude)?.version == "2.9.0" && who(.codex)?.version == "0.900.0" && who(.claude)?.isMetered == false && who(.codex)?.isMetered == false, "both are ready: \(minds) \(EditJudge.standings)")
+        expect(EditJudge.state == "For edits, Claude Code and Codex are on this Mac.", EditJudge.state)
+
+        use(claude: claude(signedIn: "{\n  \"loggedIn\": false,\n  \"authMethod\": \"none\"\n}"), codex: codex(signedIn: "Not logged in"))
+        minds = await EditJudge.ready(within: 40)
+        expect(minds == [.own] && who(.claude)?.trouble?.kind == .sign(app: nil) && who(.codex)?.trouble?.kind == .sign(app: nil), "neither is signed in: \(minds) \(EditJudge.standings)")
+
+        // With a key every question costs money, and the window says so. Codex has changed its words for it.
+        for words in ["Logged in using an API key - sk-***", "API key configured - sk-***"] {
+            use(claude: claude(signedIn: #"{"loggedIn": true, "authMethod": "api_key", "apiKeySource": "ANTHROPIC_API_KEY"}"#), codex: codex(signedIn: words))
+            minds = await EditJudge.ready(within: 40)
+            expect(minds.count == 3 && who(.claude)?.isMetered == true && who(.codex)?.isMetered == true, "signed in with a key, “\(words)”: \(EditJudge.standings)")
+        }
+
+        // The last versions that cannot be called as they are here, and the first ones that can.
+        use(claude: claude(version: "2.1.100"), codex: codex(version: "0.144.6"))
+        minds = await EditJudge.ready(within: 40)
+        expect(minds == [.own] && who(.claude)?.trouble?.kind == .update && who(.codex)?.trouble?.kind == .update, "just too old: \(minds) \(EditJudge.standings)")
+        use(claude: claude(version: "2.1.101"), codex: codex(version: "0.145.0"))
+        minds = await EditJudge.ready(within: 40)
+        expect(minds == [.claude, .codex, .own], "just new enough: \(minds) \(EditJudge.standings)")
+
+        // One that does not know the question, or answers something else, is taken to be ready. An old one is not: it knows none of
+        // the options, and would take "auth status" for something to talk about.
+        use(claude: "[ \"$1\" = --version ] && exit 1\necho 'What would you like to know?'", codex: codex(version: "0.98.0"))
+        minds = await EditJudge.ready(within: 40)
+        expect(minds == [.claude, .own] && who(.codex)?.trouble?.kind == .update, "one that cannot say, and an old one: \(minds) \(EditJudge.standings)")
+        use(claude: claude("exit 1", version: "2.0.30"), codex: "nonsense")
+        minds = await EditJudge.ready(within: 40)
+        expect(minds == [.own] && who(.claude)?.trouble?.kind == .update && who(.codex)?.trouble?.kind == .start, "an old one, and one that finds nothing to run on: \(minds) \(EditJudge.standings)")
+        script(desk.appendingPathComponent("claude"), "", by: "/nowhere/node")
+        minds = await EditJudge.ready(within: 40)
+        expect(who(.claude)?.trouble?.kind == .start, "a script whose program is gone: \(EditJudge.standings)")
+        use(claude: "kill -9 $$", codex: codex())
+        minds = await EditJudge.ready(within: 40)
+        expect(minds == [.codex, .own] && who(.claude)?.trouble?.kind == .start, "one that macOS ends at its first step, as it does with a damaged file: \(minds) \(EditJudge.standings)")
+
+        // The window waits for this. Neither may hold it up, and a tool that answers late is not to blame.
+        use(claude: "[ \"$1\" = --version ] || exit 0\necho $$ > \"$here/one\"; exec sleep 50", codex: codex())
+        var began = Date()
+        minds = await EditJudge.ready(within: 1)
+        expect(minds == [.claude, .codex, .own] && (0.9...20).contains(Date().timeIntervalSince(began)), "one that hangs: \(minds) after \(Date().timeIntervalSince(began)) s")
+        expect(isRunning("one"), "it is not cut off: it may be renewing its sign-in")
+        if let one = number("one") { kill(one, SIGKILL) }
+        // Asked all the same, it is looked at first: an old one does harm when it is called as the new ones are.
+        use(claude: "[ \"$1\" = --version ] && [ -e \"$here/late\" ] && { echo '2.0.30 (Claude Code)'; exit 0; }\n[ \"$1\" = -p ] && { printf x >> \"$here/calls\"; exit 1; }\n[ \"$1\" = --version ] || exit 0\n: > \"$here/late\"; echo $$ > \"$here/one\"; exec sleep 50", codex: codex())
+        minds = await EditJudge.ready(within: 1)
+        let late = await ask(.claude)
+        expect(minds.first == .claude && trouble(late) == .update && got("calls").isEmpty, "an old one that was too slow to say so: \(minds) \(late)")
+        if let one = number("one") { kill(one, SIGKILL) }
+        // One that never says its version, as when macOS holds a program whose maker's signature is not valid any more, is not
+        // waited for a quarter of an hour. It hangs twice here and is ended the third time, or this would take a minute.
+        use(claude: "[ \"$1\" = -p ] && { printf x >> \"$here/calls\"; exit 1; }\nprintf x >> \"$here/starts\"; [ \"$(cat \"$here/starts\")\" = xxx ] && kill -9 $$\necho $$ > \"$here/one\"; exec sleep 50", codex: codex())
+        minds = await EditJudge.ready(within: 1)
+        if let one = number("one") { kill(one, SIGKILL) }
+        put(nil, "one")
+        let waiting = Task { await ask(.claude) }
+        let isWaiting = await comes { number("one") != nil }
+        waiting.cancel()
+        let stopped = await waiting.value, held = await ask(.claude)
+        expect(isWaiting && { if case .failure(let error) = stopped { return error is CancellationError }; return false }(), "stopped while it waits for the version: \(stopped)")
+        expect(minds.first == .claude && trouble(held) == .start && got("calls").isEmpty, "one that never says its version: \(minds) \(held)")
+        use(claude: claude(), codex: codex())
+        began = Date()
+        _ = await EditJudge.ready(within: 40)
+        expect(Date().timeIntervalSince(began) < 20, "tools that answer are not waited for: \(Date().timeIntervalSince(began)) s")
+
+        // An old copy left behind in a place that is looked in first. (Only here is a home folder searched for real.)
+        UserDefaults.standard.setVolatileDomain(["codexTool": desk.appendingPathComponent("codex").path], forName: UserDefaults.argumentDomain)
+        let old = script(home.appendingPathComponent(".local/bin/claude"), claude("exit 1", version: "1.0.60")), new = script(home.appendingPathComponent(".npm-global/bin/claude"), claude(version: "2.8.1"))
+        minds = await EditJudge.ready(within: 40)
+        expect(minds.first == .claude && who(.claude)?.version == "2.8.1" && EditJudge.tool(.claude)?.path == new.path, "the copy that is new enough is asked: \(EditJudge.standings)")
+        try? files.removeItem(at: new)
+        expect(EditJudge.tool(.claude)?.path == old.path, "one that went away is not")
+        try? files.removeItem(at: old)
+    }
+
+    // MARK: The question
+
+    static func questions() async {
+        /// Writes down everything it gets, and answers what is in a file.
+        let listens = """
+        printf '%s\\n' "$@" > "$here/told"
+        env > "$here/around"; pwd > "$here/where"; ls -A > "$here/there"
+        cat > "$here/asked"
+        printf x >> "$here/calls"
+        """
+        let answers = "while [ $# -gt 0 ]; do [ \"$1\" = --system-prompt-file ] && cat \"$2\" > \"$here/rules\"; [ \"$1\" = --output-schema ] && cat \"$2\" > \"$here/form\"; [ \"$1\" = -o ] && out=\"$2\"; shift; done\n"
+        use(claude: claude(listens + "\n" + answers + "cat \"$here/answer\"\n"), codex: codex(listens + "\n" + answers + "cat \"$here/answer\" > \"$out\"\n"), more: ["claudeModel": "best", "codexEffort": "low"])
+        func told() -> [String] { got("told").components(separatedBy: "\n").dropLast() }
+        let transcript = "== clip 1, IMG_1, 9 s\n    1 0.5 +0.5 2.0s | Hello, “\(mark)” é 漢 –\n", before = openFiles()
+
+        put("{\"type\":\"result\",\"structured_output\":\(kept)}", "answer")
+        var result = await ask(.claude, transcript: transcript)
+        expect(isKept(result), "Claude's answer: \(result)")
+        expect(got("asked") == transcript && got("rules") == "Decide what stays. \(mark)", "it gets the rules and the transcript as they are")
+        // The command line can be read by everybody who uses this Mac.
+        expect(!got("told").contains(mark), "neither is on the command line: \(got("told"))")
+        for (option, value) in [("--tools", ""), ("--setting-sources", ""), ("--output-format", "json"), ("--effort", "high"), ("--model", "best"), ("--json-schema", EditJudge.schema)] {
+            expect(told().firstIndex(of: option).map { told().indices.contains($0 + 1) && told()[$0 + 1] == value } ?? false, "\(option) is “\(value)”: \(told())")
+        }
+        expect(["-p", "--no-session-persistence", "--disable-slash-commands", "--strict-mcp-config"].allSatisfy(told().contains), "no tools, no history, nothing of its owner's: \(told())")
+        expect(got("there").isEmpty && got("where").contains("/fcp-audio-master-"), "it is started in an empty folder: \(got("where")) \(got("there"))")
+        expect(got("around").contains("HOME=\(home.path)"), "it knows its home, where its sign-in is")
+        // With "verbose output" switched on the answer is the last of a list. It used to be thrown away.
+        put("[{\"type\":\"system\"},{\"type\":\"assistant\",\"structured_output\":{\"keep\":\"9\"}},{\"type\":\"result\",\"is_error\":false,\"structured_output\":\(kept)}]", "answer")
+        result = await ask(.claude)
+        expect(isKept(result), "Claude's answer with everything that happened: \(result)")
+
+        put(kept, "answer")
+        result = await ask(.codex, transcript: transcript)
+        expect(isKept(result), "the answer of Codex: \(result)")
+        expect(got("asked").hasSuffix(transcript) && got("asked").hasPrefix("Decide what stays. \(mark)") && got("form") == EditJudge.schema, "it gets the same")
+        expect(!got("told").contains(mark) && !got("told").contains("cli_auth") && told().first == "exec" && told().last == "-", "through its input: \(told())")
+        // None of what it could do harm with: a shell, the internet, its owner's settings and tool servers.
+        for one in ["--ignore-user-config", "--ignore-rules", "--ephemeral", "read-only", "features.shell_tool=false", "features.unified_exec=false", "web_search=\"disabled\"", "features.apps=false", "features.plugins=false", "features.multi_agent=false", "agents.enabled=false", "features.hooks=false", "features.unbounded_connection_retries=false", "model_reasoning_effort=low"] {
+            expect(told().contains(one), "Codex is called with \(one)")
+        }
+        // Where the sign-in is kept is the one setting of its owner's that has to come along.
+        let settings = home.appendingPathComponent(".codex/config.toml")
+        try? files.createDirectory(at: settings.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? "model = \"mine\"\ncli_auth_credentials_store = \"keyring\"\n[tools]\n".write(to: settings, atomically: true, encoding: .utf8)
+        result = await ask(.codex)
+        expect(isKept(result) && told().filter { $0.contains("cli_auth") } == ["cli_auth_credentials_store = \"keyring\""] && !got("told").contains("mine"), "a sign-in in the Keychain: \(told())")
+        try? files.removeItem(at: settings)
+        let isTidy = await comes(within: 5) { leftovers().isEmpty && openFiles() == before }
+        expect(isTidy, "nothing is left behind: \(leftovers()), \(openFiles() - before) open files")
+
+        // Captions to read over: numbered, each on one line, with the place.
+        put("{\"structured_output\":{\"fixes\":[{\"n\":2,\"text\":\"2. a case made of leather\"}]}}", "answer")
+        let fixes = try? await EditJudge.proofread(.claude, [.init(recording: 0, second: 1.25, text: "Hello"), .init(recording: 2, second: 61, text: "a case\nmade of letter")], transcript: transcript)
+        expect(fixes == [1: "a case made of leather"] && got("asked").hasSuffix("\n\nCAPTIONS\n1. [clip 1, 1.2] Hello\n2. [clip 3, 61.0] a case made of letter\n"), "captions read over: \(String(describing: fixes)) \(got("asked").suffix(120))")
+        put(nil, "calls")
+        let none = try? await EditJudge.proofread(.claude, [], transcript: transcript)
+        expect(none == [:] && got("calls").isEmpty, "nothing to read over, nobody asked")
+
+        // What Claude Code says in place of an answer.
+        func said(_ words: String, _ more: String = "") -> String { "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":true,\"result\":\"\(words)\"\(more)}" }
+        for (answer, kind) in [(said("Credit balance is too low"), .credit), ("[{\"type\":\"system\"},\(said("Credit balance is too low"))]", .credit), (said("You've hit your limit · resets 7:49am (Europe/Berlin)"), .plan(until: "7:49am")), ("{\"type\":\"result\",\"is_error\":false,\"result\":\"I would keep the network line.\"}", .unread),
+                               ("{\"type\":\"result\",\"subtype\":\"error_max_structured_output_retries\",\"is_error\":true,\"errors\":[\"Failed after 5 attempts\"]}", .unread), ("{\"type\":\"result\",\"subtype\":\"error_during_execution\",\"is_error\":true,\"errors\":[\"Something else\"]}", .other("Something else")),
+                               ("", .unread), ("{\"structured_output\": {\"keep\": \"1-", .unread)] as [(String, Kind)] {
+            put(answer, "answer")
+            result = await ask(.claude)
+            expect(trouble(result) == kind, "“\(answer)” is \(result)")
+        }
+        // Codex leaves an empty file and says it among its other messages.
+        for (lines, kind) in [("echo 'error: not logged in | said on camera' >&2; echo 'ERROR: Quota exceeded. Check your plan.' >&2; exit 1", .credit), ("echo 'tokens used: 5120' >&2", .unread), ("exit 127", .start), ("printf '{\"keep\":\"1-' > \"$out\"", .unread),
+                              ("echo 'ERROR: unexpected status 401 Unauthorized: x' >&2; exit 1", .sign(app: nil))] as [(String, Kind)] {
+            use(codex: codex(answers + ": > \"$out\"\n" + lines))
+            result = await ask(.codex)
+            expect(trouble(result) == kind, "“\(lines)” is \(result)")
+        }
+
+        // A sign-in that is a part of its owner's settings, as a company's gateway is. The settings come in on the second try, in
+        // the mode that keeps everything else out, and only where there is one.
+        let gateway = listens + "\ncase \"$*\" in *'--setting-sources user'*) [ \"$CLAUDE_CODE_SAFE_MODE\" = 1 ] && cat \"$here/answer\" ;; *) echo '{\"type\":\"result\",\"is_error\":true,\"result\":\"Not logged in · Please run /login\"}' ;; esac"
+        put("{\"structured_output\":\(kept)}", "answer")
+        for (version, works) in [("2.1.357", true), ("2.1.150", false)] {
+            use(claude: claude(gateway, version: version), codex: codex())
+            _ = await EditJudge.ready(within: 40)
+            put(nil, "calls")
+            result = await ask(.claude)
+            expect(works ? isKept(result) && got("calls") == "xx" : trouble(result) == .sign(app: nil) && got("calls") == "x", "signed in through its settings, version \(version): \(result) after \(got("calls").count) calls")
+        }
+    }
+
+    // MARK: Running and ending
+
+    static func endings() async {
+        let before = openFiles()
+        /// Asks, waits until the stand-in is at work, and stops the edit.
+        func stopped(_ name: String) async {
+            for file in ["one", "two"] { put(nil, file) }
+            let task = Task { await ask(.claude, within: 60) }
+            let isAtWork = await comes { number("one") != nil && number("two") != nil }, began = Date()
+            task.cancel()
+            let result = await task.value, seconds = Date().timeIntervalSince(began)
+            var isStopped = false
+            if case .failure(let error) = result { isStopped = error is CancellationError }
+            expect(isAtWork && isStopped && seconds < 30, "\(name): it ends as stopped, after \(seconds) s: \(result)")
+            let isGone = await comes { !isRunning("one") && !isRunning("two") }
+            expect(isGone, "\(name): the tool and what it started are gone")
+        }
+        // A script that starts its real program and waits for it, as npm's are.
+        use(claude: claude("sleep 50 &\necho $$ > \"$here/one\"; echo $! > \"$here/two\"\nwait"))
+        await stopped("a script with a program")
+        // One that does not listen. It used to go on for good, and with it the edit.
+        use(claude: claude("trap '' TERM\n(trap '' TERM; while :; do sleep 1; done) &\necho $$ > \"$here/one\"; echo $! > \"$here/two\"\nwhile :; do sleep 1; done"))
+        await stopped("one that does not listen")
+        // Its program does not listen, while the script itself ends at once.
+        use(claude: claude("(trap '' TERM; while :; do sleep 1; done) &\necho $$ > \"$here/one\"; echo $! > \"$here/two\"\nwait"))
+        await stopped("a program that does not listen")
+        // Stopped before the tool is there.
+        put(nil, "one")
+        var began = Date()
+        let early = Task { await ask(.claude, within: 60) }
+        early.cancel()
+        let ended = await early.value, isGone = await comes { !isRunning("one") }
+        expect(isGone && Date().timeIntervalSince(began) < 30 && { if case .failure(let error) = ended { return error is CancellationError }; return false }(), "stopped at once, after \(Date().timeIntervalSince(began)) s: \(ended)")
+
+        // The time is up.
+        use(claude: claude("exec sleep 50"))
+        began = Date()
+        var result = await ask(.claude, within: 1)
+        expect(trouble(result) == .late && (0.9...30).contains(Date().timeIntervalSince(began)), "one that never answers: \(result) after \(Date().timeIntervalSince(began)) s")
+        // One that asks something back finds the end of its input, and nobody to wait for.
+        use(claude: claude("cat > /dev/null; printf 'Continue? (y/n) '; read answer; exit 1"))
+        began = Date()
+        result = await ask(.claude, within: 60)
+        expect(Date().timeIntervalSince(began) < 40 && trouble(result) == .unread, "one that asks something back does not wait forever: \(result)")
+        // Megabytes on both outputs, and a transcript of a day.
+        put(kept, "kept")
+        use(claude: claude("cat > /dev/null; yes 'a warning of some length that nobody reads' | head -c 12000000 >&2; printf '{\"padding\":\"'; yes x | head -c 8000000 | tr -d '\\n'; printf '\",\"structured_output\":'; cat \"$here/kept\"; printf '}'"))
+        result = await ask(.claude, transcript: String(repeating: "    1 0.5 +0.5 2.0s | Hello there\n", count: 100_000), within: 90)
+        expect(isKept(result), "megabytes both ways: \(trouble(result).map { "\($0)" } ?? "read wrongly")")
+        // One that is no program at all.
+        use(claude: claude())
+        try? Data().write(to: desk.appendingPathComponent("claude"))
+        result = await ask(.claude)
+        expect(trouble(result) == .start, "an empty file in its place: \(result)")
+
+        let isTidy = await comes(within: 5) { leftovers().isEmpty && openFiles() == before }
+        expect(isTidy, "nothing is left behind: \(leftovers()), \(openFiles() - before) open files")
+        use(claude: claude(), codex: codex())
+    }
+
+    // MARK: The rules
+
+    static let resources = Bundle(path: files.currentDirectoryPath + "/Helper/Resources")!
+
+    static func guides() throws {
+        for style in EditStyle.allCases {
+            let plain = try EditJudge.guide(style, bundle: resources)
+            expect(["== clip N, file name, length", "<id> <start in the clip, s> +<pause before it, s> <length>s [quiet] [again at #id] | <words>", "~ sounds without words #a-b", "COLD OPEN", "ORDER is always shooting order"].allSatisfy(plain.contains), "the rules for \(style.title)")
+            expect(["licence", "neighbour", "colour", "labelled"].allSatisfy { !plain.lowercased().contains($0) }, "they are in American English")
+            try files.createDirectory(at: EditJudge.notes(style).deletingLastPathComponent(), withIntermediateDirectories: true)
+            try "Always keep the cat.".write(to: EditJudge.notes(style), atomically: true, encoding: .utf8)
+            let whole = try EditJudge.guide(style, note: "Keep the battery test.", bundle: resources)
+            try files.removeItem(at: EditJudge.notes(style))
+            let places = [String(plain.suffix(40)), "Always keep the cat.", "Keep the battery test."].map { whole.range(of: $0)?.lowerBound }
+            expect(whole.hasPrefix(plain) && places.allSatisfy { $0 != nil } && places[0]! < places[1]! && places[1]! < places[2]!, "the editor's own rules come after, and the note last")
+        }
+        expect((try? EditJudge.guide(.tech, bundle: Bundle(path: desk.path)!)) == nil, "an app without its rules says so")
+        // What the rules say about the transcript has to be what the transcript looks like.
+        var said = phrases([[("So this is the new lamp and-", 1, 3), ("So this is the new lamp and it is bright.", 5, 8.5), ("", 9, 9.5), ("", 10, 12), ("Good.", 14, 14.4)]])
+        said[4].level = -20
+        let text = EditTranscript(recordings: [.init(name: "IMG_1", seconds: 20)], phrases: said).text
+        expect(text == """
+
+        == clip 1, IMG_1, 20 s
+            1 1.0 +1.0 2.0s [again at #2] | So this is the new lamp and-
+            2 5.0 +2.0 3.5s | So this is the new lamp and it is bright.
+              ~ sounds without words #3-4, 9.0-12.0
+            5 14.0 +2.0 0.4s quiet | Good.
+
+        """, "the transcript: \(text)")
+    }
+
+    /// Lines as an edit has them. Each is its text, where it begins and where it ends; one without words is a sound.
+    static func phrases(_ recordings: [[(String, Double, Double)]]) -> [EditPhrase] {
+        var out = [EditPhrase]()
+        for (index, lines) in recordings.enumerated() {
+            for (place, line) in lines.enumerated() {
+                let words = line.0.split(separator: " ").map(String.init), each = (line.2 - line.1) / Double(max(1, words.count))
+                out.append(EditPhrase(id: out.count + 1, recording: index, stretch: .init(start: line.1, end: line.2), words: words.enumerated().map { SpokenWord(text: $1, start: line.1 + Double($0) * each, end: line.1 + Double($0 + 1) * each) },
+                                      before: line.1 - (place > 0 ? lines[place - 1].2 : 0), after: (place + 1 < lines.count ? lines[place + 1].1 : line.2 + 2) - line.2, level: line.0.isEmpty ? -20 : -4, peak: 0))
+            }
+        }
+        return out
+    }
+
+    static func rules() throws {
+        let said = phrases([[("So this is the new battery and it holds-", 1, 3), ("So this is the new battery and it holds all day long.", 5, 8.5), ("It costs forty dollars, which is a fair price for that.", 9.2, 12.8), ("", 14, 14.2)],
+                            [("Then we charge it for one hour and see what happens.", 1, 4.5), ("And after an hour it is full, so that works really well.", 6, 10)]])
+        let recordings = [EditTranscript.Recording(name: "IMG_1", seconds: 16), .init(name: "IMG_2", seconds: 12)]
+        let decision = try EditModel.decision(said, recordings: recordings, bundle: resources)
+        expect(!decision.keep.contains(1) && decision.keep.isSuperset(of: [2, 3, 5, 6]), "a line that was broken off goes, the good one stays: \(decision.keep.sorted())")
+        expect(decision.keep.isSubset(of: Set(said.map(\.id))) && decision.opening.isEmpty && decision.careful.isEmpty, "and nothing is made up: \(decision)")
+        expect((try? EditModel.decision([], recordings: [], bundle: resources))?.keep.isEmpty == true, "nothing said, nothing kept")
+        for broken in ["", "{}", #"{"features":["len"],"keep":0.5,"start":0,"trees":[[0,1]]}"#, #"{"features":["unknown"],"keep":0.5,"start":0,"trees":[[0,1,-1,1,-1,2]]}"#] {
+            expect((try? EditModel.decision(said, recordings: recordings, model: Data(broken.utf8))) == nil, "a file of rules that is not whole is refused: \(broken)")
+        }
+    }
+
+    // MARK: The window
+
+    /// Settings that are kept nowhere but here. A real set of them leaves a file in the library of whoever runs this, whatever
+    /// home the program was given.
+    final class Memory: UserDefaults {
+        private var values = [String: Any]()
+        override func object(forKey name: String) -> Any? { values[name] }
+        override func string(forKey name: String) -> String? { values[name] as? String }
+        override func set(_ value: Any?, forKey name: String) { values[name] = value }
+        override func set(_ value: Bool, forKey name: String) { values[name] = value }
+    }
+
+    @MainActor static func window() {
+        NSApplication.shared.setActivationPolicy(.prohibited)
+        // What was chosen last time is offered again, for each kind by itself.
+        let defaults = Memory(), all: [Mind] = [.claude, .codex, .own]
+        func remembered(_ style: EditStyle, _ minds: [Mind] = all) -> EditOptions { .remembered(style, minds: minds, in: defaults) }
+        var first = EditOptions(mind: .claude)
+        expect(remembered(.tech) == first, "the first time: \(remembered(.tech))")
+        (first.leaveCuts, first.captions) = (true, true)
+        expect(remembered(.vlog) == first && remembered(.vlog, [.own]).mind == .own, "and for a vlog: \(remembered(.vlog))")
+        EditOptions(mind: .own, opening: false, balance: false, levels: .init(speech: -8, limit: -2), leaveCuts: true, note: "for one video").remember(.tech, in: defaults)
+        EditOptions(mind: .codex, leaveCuts: false, captions: false).remember(.vlog, in: defaults)
+        expect(remembered(.tech) == EditOptions(mind: .own, opening: false, balance: false, leaveCuts: true), "the levels and the note begin afresh: \(remembered(.tech))")
+        expect(remembered(.vlog) == EditOptions(mind: .codex), "a vlog is asked about elsewhere, and a tech video stays on this Mac: \(remembered(.vlog)) \(remembered(.tech).mind)")
+        expect(remembered(.vlog, [.claude]).mind == .claude && EditOptions.last(.vlog, in: defaults) == .codex, "one that is not there today cannot be chosen")
+
+        // What it says. The names of the clips go out with the transcript, so that is said too.
+        let tool = desk.appendingPathComponent("claude")
+        func lacking(_ mind: Mind, _ kind: Kind) -> EditJudge.Standing { .init(tool: tool, trouble: .init(mind: mind, kind: kind)) }
+        expect(EditDialog.explain(.claude).hasPrefix("What was said, the names of the clips and your note go to Claude as text") && !EditDialog.explain(.claude).contains("API key") && EditDialog.explain(.codex, isMetered: true).contains("An API key pays for it."), "who sees what: \(EditDialog.explain(.codex, isMetered: true))")
+        let out = [Mind.claude: lacking(.claude, .sign(app: nil)), .codex: lacking(.codex, .update)]
+        func advice(_ minds: [Mind], _ last: Mind?) -> String { EditDialog.advice(minds: minds, last: last, standings: out) ?? "" }
+        expect(advice([.own], nil) == "Claude Code is not signed in. Type “claude auth login” in Terminal. Codex is too old for this. Install the newest one.", "with nobody else to ask: \(advice([.own], nil))")
+        expect(EditDialog.advice(minds: [.own], last: nil, standings: [:]) == "To have one of them decide, install Claude Code or Codex and sign in.", "with neither on this Mac")
+        expect(advice([.codex, .own], nil).isEmpty && advice([.codex, .own], .codex).isEmpty && advice([.codex, .own], .claude).contains("claude auth login"), "with another one, only when it is missed")
+        let left = [("clip that is switched off", 1), ("title", 34)]
+        var subject = EditDialog.Subject(name: "Lamps – Edit Tech", clips: 1, seconds: 61, isWhole: false, left: left, takes: 30)
+        expect(EditDialog.describe(.tech, subject) == "The selection: 1 clip, 1:01. The cut becomes a new project, “Lamps – Edit Tech”. This one stays as it is.\nNot taken over: 1 clip that is switched off, 34 titles.\nTakes about 1 minute. You can go on working meanwhile.", EditDialog.describe(.tech, subject))
+        subject.name = String(repeating: "Verpackungsgeschichte ", count: 30) + "– Edit Vlog"
+        expect(EditDialog.shortened(subject.name).count <= 81 && EditDialog.shortened(subject.name).hasSuffix("– Edit Vlog") && EditDialog.shortened("Lamps") == "Lamps", "a very long name: \(EditDialog.shortened(subject.name))")
+
+        // The choices, without showing them.
+        let screen = EditDialog.Screen(.tech, subject, EditOptions(mind: .own, note: "Keep the test"), minds: [.claude, .own], last: .codex, standings: [.claude: .init(tool: tool, isMetered: true), .codex: lacking(.codex, .sign(app: "ChatGPT"))], message: nil)
+        expect(screen.popup.itemArray.map(\.title) == ["Claude", "This Mac only", "ChatGPT (Codex), not signed in"] && screen.popup.itemArray.map(\.isEnabled) == [true, true, false] && screen.popup.indexOfSelectedItem == 1, "who can be asked, and who cannot: \(screen.popup.itemArray.map(\.title))")
+        // The rules on this Mac cannot follow a note and have no teaser to offer. The window must not promise either.
+        expect(!screen.note.isEnabled && !screen.opening.isEnabled && screen.opening.state == .on && screen.note.stringValue == "Keep the test" && screen.note.placeholderString?.contains("Claude or ChatGPT") == true && EditDialog.explain(.own).contains("choose no teaser, read no note"), "what the rules on this Mac cannot do is off")
+        expect([screen.popup, screen.speech, screen.limit, screen.note].allSatisfy { !($0.accessibilityLabel() ?? "").isEmpty } && screen.popup.accessibilityHelp()?.contains("Nothing leaves this Mac") == true, "every field has a name for VoiceOver")
+        let height = screen.alert.accessoryView?.fittingSize.height
+        screen.popup.selectItem(at: 0)
+        screen.popup.sendAction(screen.popup.action, to: screen.popup.target)
+        expect(screen.alert.accessoryView?.fittingSize.height == height, "nothing jumps when somebody else is chosen")
+        expect(screen.note.isEnabled && screen.opening.isEnabled && screen.note.placeholderString?.contains("battery test") == true && screen.popup.accessibilityHelp()?.contains("go to Claude as text") == true, "with somebody else chosen they are back")
+        (screen.opening.state, screen.leave.state, screen.speech.stringValue, screen.limit.stringValue, screen.note.stringValue) = (.off, .on, "−8,5", "2 dB", " Keep the end \n")
+        var (options, problem) = screen.read(EditOptions())
+        expect(options == EditOptions(mind: .claude, opening: false, levels: .init(speech: -8.5, limit: -2), leaveCuts: true, note: "Keep the end") && problem == nil, "what was chosen: \(options) \(problem ?? "")")
+        // A slip in the levels is explained, and nothing else gets lost over it.
+        for (speech, limit, words) in [("loud", "-4", "Type each level as a number"), ("", "-4", "Type each level as a number"), ("-3", "-4", "cannot be above the limiter"), ("-20", "-4", "8 dB under the limiter"), ("-5.5", "-60", "The limiter cannot be lower")] {
+            (screen.speech.stringValue, screen.limit.stringValue) = (speech, limit)
+            (options, problem) = screen.read(EditOptions())
+            expect(problem?.contains(words) == true && options.note == "Keep the end" && options.mind == .claude, "\(speech) and \(limit): \(problem ?? "taken")")
+            let again = EditDialog.Screen(.tech, subject, options, minds: [.claude, .own], message: problem)
+            expect(again.alert.informativeText.hasPrefix(problem ?? "-") && again.alert.informativeText.contains("The selection: 1 clip") && again.note.stringValue == "Keep the end" && again.alert.window.initialFirstResponder === again.speech, "asked once more: \(again.alert.informativeText)")
+        }
+        screen.balance.performClick(nil)
+        (options, problem) = screen.read(EditOptions())
+        expect(!options.balance && problem == nil && !screen.speech.isEnabled && !screen.limit.isEnabled, "without balancing the levels do not matter")
+
+        // Drawn at every size it can have. It is never wider than an alert is, and never higher than a small screen.
+        subject.left = [("clip that is switched off", 12), ("clip with a speed change", 3), ("compound, multicam or synchronized clip", 2), ("connected clip", 57), ("still image", 21), ("title", 34)]
+        (subject.clips, subject.seconds, subject.takes) = (400, 23_456, 5400)
+        for style in EditStyle.allCases {
+            for (minds, note, message) in [(all, "", nil), ([.claude, .codex], String(repeating: "Die ganze Unterhaltung behalten. ", count: 12), "The speech level cannot be more than 8 dB under the limiter."), ([.own], "", nil)] as [([Mind], String, String?)] {
+                let picture = desk.appendingPathComponent("window.png")
+                expect(EditDialog.picture(style, to: picture, subject: subject, options: EditOptions(mind: minds[0], note: note), minds: minds, standings: out, message: message), "a picture of the window")
+                let size = NSImageRep(contentsOf: picture).map { NSSize(width: $0.pixelsWide, height: $0.pixelsHigh) } ?? .zero
+                expect((400...1100).contains(size.width) && size.height > size.width * 0.8 && size.height < size.width * 1.6, "its size: \(size)")
+            }
+        }
+        expect(EditDialog.picture(.vlog, to: desk.appendingPathComponent("plain.png")), "and as the command line asks for it")
+    }
+
+    // MARK: The report
+
+    static func report() throws {
+        /// Four clips: the third has no word in it, of the last nothing stays.
+        func shoot(_ frame: RationalTime, _ lengths: [Double]) -> EditShoot {
+            var shoot = EditShoot(frame: frame, width: 1920, height: 1080)
+            for (index, seconds) in lengths.enumerated() {
+                let asset = EditAsset(identifier: "media-\(index)", name: "IMG_\(index + 1)", start: .init(0, 1), length: .init(Int64(seconds * 1000), 1000))
+                shoot.recordings.append(.init(name: asset.name, asset: asset, media: MediaReference(), parts: [.init(start: 0, end: seconds)]))
+                shoot.seconds += seconds
+            }
+            return shoot
+        }
+        let said = phrases([[("So this is-", 2, 3), ("Okay.", 3.4, 3.8), ("So this is the new lamp.", 5, 8), ("", 9, 9.5), ("It has three levels.", 10, 13), ("I would not buy it again.", 20, 23), ("Wait, it is on fire!", 25, 27)],
+                            [("Hello?", 0.5, 1), ("Call me on five five five.", 4, 7), ("That is it.", 9, 11)], [("", 3, 4)], [("Test, test.", 1, 3)]])
+        var decision = EditDecision()
+        (decision.keep, decision.opening, decision.unsure) = ([3, 5, 7, 9, 10], [7], [9, 10])
+        (decision.once, decision.careful) = ([.init(ids: [6], why: "an opinion")], [.init(ids: [9], why: "a phone number")])
+        /// The cut, put down by hand so that these checks are about the report alone: each line without any air around it.
+        func piece(_ recording: Int, _ first: Double, _ end: Double, _ phrases: [Int], isOn: Bool = true, isOpening: Bool = false) -> EditPiece {
+            EditPiece(recording: recording, first: Int((first * 30).rounded()), end: Int((end * 30).rounded()), isOn: isOn, phrases: phrases, isOpening: isOpening)
+        }
+        let teaser = piece(0, 25, 27, [7], isOpening: true), lamp = [piece(0, 5, 8, [3]), piece(0, 10, 13, [5])], fire = piece(0, 25, 27, [7]), call = [piece(1, 4, 7, [9]), piece(1, 9, 11, [10])]
+        let cut = [teaser] + lamp + [fire] + call
+        // With what went left in: 0:01.8 before the teaser, 0:03 in the middle, a word, a clip without one, and a test at the end.
+        let full = [piece(0, 2, 3.8, [1, 2], isOn: false), teaser] + lamp + [piece(0, 20, 23, [6], isOn: false), fire, piece(1, 0.5, 1, [8], isOn: false)] + call + [piece(2, 0, 20, [], isOn: false), piece(3, 1, 3, [12], isOn: false)]
+        func report(_ style: EditStyle = .tech, leaveCuts: Bool = false, mind: String = "Claude", _ change: (inout EditReport) -> Void = { _ in }) -> EditReport {
+            var report = EditReport(project: "Lamps", name: "Lamps – \(style.title)", event: "Day 1", style: style, mind: mind, shoot: shoot(.init(1, 30), [30, 12, 20, 5]), phrases: said, decision: decision, pieces: leaveCuts ? full : cut, leaveCuts: leaveCuts)
+            change(&report)
+            return report
+        }
+
+        // The whole of it, once. The video: a teaser of 2 s, then 3 s, 3 s and 2 s of the first clip and 3 s and 2 s of the second.
+        expect(report { $0.notes = ["Voices balanced."]; $0.shoot.left = [("title", 2)] }.text == """
+        Edit Tech: Lamps – Edit Tech
+        ============================
+
+        Made from “Lamps”, which was not changed. The new project is in the event “Day 1”.
+        0:15 long, from 1:07 of footage in 4 clips. 5 of 10 lines stayed.
+        Decided by Claude.
+        Voices balanced.
+
+        NOT TAKEN OVER. Copy these across yourself:
+          2 titles
+
+        OPENS WITH a copy of “Wait, it is on fire!” (IMG_1 0:25).
+
+        In the lists below the time in front is the place in the new project, and the time in brackets the place in the clip.
+
+        LINES THAT WENT THOUGH THEY WERE SAID ONLY ONCE. These are the ones to look over.
+        Each has a marker in the timeline. To have one back, pull out the end of the clip before the marker, or the beginning of the clip after it. Begin with the last one: then the other places stay right. A clip that went as a whole has to be copied from “Lamps”.
+          0:08  “I would not buy it again.”
+                an opinion (IMG_1 0:20)
+
+        CLIPS WITHOUT A WORD. There is nothing to judge them by, so they went as a whole. Copy across from “Lamps” what the video needs:
+          0:15  IMG_3, 0:20 long
+
+        PRIVATE THINGS SAID ALOUD in what stayed. Bleep or cut them if they are not for everybody.
+          0:10  “Call me on five five five.” – a phone number (IMG_2 0:04)
+
+        CLOSE CALLS THAT STAYED. If the video feels long, start with these.
+          0:10  “Call me on five five five. That is it.”
+
+        EVERYTHING ELSE THAT WENT: earlier tries, broken-off lines and scraps. 4 lines, clip by clip.
+          IMG_1
+            0:02  “So this is- Okay.” (0:02)
+          IMG_2
+            0:10  “Hello?” (0:00)
+          IMG_4, of which nothing stayed
+            0:15  “Test, test.” (0:01)
+
+        """, "the report:\n\(report { $0.notes = ["Voices balanced."]; $0.shoot.left = [("title", 2)] }.text)")
+
+        expect(report().place(of: said[6]) == "0:08", "a line of the teaser is where it comes in the video: \(report().place(of: said[6]))")
+
+        // With what went still in the timeline, its places are those of the switched-off clips: the one before the teaser at the
+        // beginning, the opinion after 1.8 + 2 + 3 + 3 s, the clip without a word after 20.3 s, and the test 20 s later.
+        var text = report(leaveCuts: true).text
+        expect(text.contains("0:15 long, from 1:07 of footage") && text.contains("Its timeline is 0:42 long") && text.contains("switched off. To have one back, select it and press V."), "with the cuts left in: \(text)")
+        expect(text.contains("  0:09  “I would not buy it again.”") && text.contains("    0:00  “So this is- Okay.” (0:02)") && text.contains("  0:15  “Call me on five five five.”") && text.contains("    0:40  “Test, test.” (0:01)"), "their places: \(text)")
+        expect(text.contains("so they are switched off. Select what the video needs and press V:\n  0:20  IMG_3, 0:20 long"), "a clip without a word that was left in: \(text)")
+        text = report { $0.shoot = shoot(.init(1, 30), [30, 12, 20, 5, 0.5, 0.4]) }.text
+        expect(text.contains("  0:15  IMG_3, 0:20 long\n  and 2 clips of less than a second\n"), "scraps without a word: \(text)")
+        // What is private and in the teaser is heard twice.
+        text = report { $0.decision.careful = [.init(ids: [7], why: "a street")] }.text
+        expect(text.contains("  0:08  “Wait, it is on fire!” – a street, also in the teaser (IMG_1 0:25)\n"), "private and in the teaser: \(text)")
+        // Out with friends nothing is a try. And the rules on this Mac do not notice what is private.
+        text = report(.vlog).text
+        expect(text.contains("EXCHANGES THAT WENT, WITH THE REASON. These") && !text.contains("SAID ONLY ONCE") && !text.contains("earlier tries"), "for a vlog: \(text)")
+        text = report(mind: "the rules on this Mac") { $0.decision.careful = []; $0.decision.once = [.init(ids: [6], why: "")] }.text
+        expect(text.contains("PRIVATE THINGS SAID ALOUD were not looked for") && text.contains("  0:08  “I would not buy it again.” (IMG_1 0:20)\n"), "decided on this Mac: \(text)")
+        text = report { $0.decision.careful = []; $0.decision.once = []; $0.decision.unsure = [] }.text
+        expect(text.contains("Claude noticed none in what stayed.") && text.contains("look over.\n  None.\n") && !text.contains("CLOSE CALLS"), "with nothing to say: \(text)")
+        expect(text.contains("    0:02  “So this is- Okay.” (0:02)\n    0:08  “I would not buy it again.” (0:20)\n"), "two cuts with a line between them are two entries: \(text)")
+        // A sound without words has no quotation, and a line that got a tone is found where it is.
+        text = report { $0.decision.careful = [.init(ids: [4], why: "a name")]; $0.pieces[1].isBleeped = true; $0.pieces[2].isBleeped = true; $0.pieces[4].isBleeped = true; $0.pieces[5].isOn = false; $0.pieces[5].isBleeped = true }.text
+        expect(!text.contains("“”") && text.contains("  0:05  a name (IMG_1 0:09)") && text.contains("BLEEPED. The places come from the transcript, so listen to each: 0:02, 0:05, 0:10. There is one more in what is switched off."), "without words, and with tones: \(text)")
+
+        // Final Cut's clock counts 30 frames to a second where there are 29.97. After an hour and a half that is five seconds.
+        let long = phrases([[("The first line.", 1, 3), ("The last line.", 5405.4, 5408), ("One that went.", 5409, 5410)]])
+        var far = report { $0.shoot = shoot(.init(1001, 30000), [6000]); $0.phrases = long; $0.decision = EditDecision(); $0.decision.keep = [1, 2]; $0.decision.unsure = [2] }
+        far.pieces = [EditPiece(recording: 0, first: 0, end: 162_300, phrases: [1, 2])]
+        expect(far.text.contains("  1:30:00  “The last line.”") && far.text.contains("1:30:10  “One that went.” (1:30:09)"), "as the playhead shows it: \(far.text)")
+        // That is so as long as the new project counts without dropping frames.
+        let project = EditProject(name: "Lamps", event: "Day 1", library: desk, shoot: far.shoot, pieces: far.pieces, files: [desk])
+        expect(project.document().contains("tcStart=\"0s\" tcFormat=\"NDF\""), "the clock of the new project")
+
+        // An exchange that goes on for minutes: every word of what went is there, with a new entry every few lines.
+        let talk = phrases([(0..<200).map { ("Line number \($0) of a long talk.", Double($0) * 3, Double($0) * 3 + 2) }])
+        far = report(.vlog) { $0.shoot = shoot(.init(1, 25), [600]); $0.phrases = talk; $0.decision = EditDecision(); $0.decision.keep = [1]; $0.decision.once = [.init(ids: Array(150...200), why: "about people who are not there")] }
+        far.pieces = [EditPiece(recording: 0, first: 0, end: 50, phrases: [1])]
+        text = far.text
+        expect((1..<149).allSatisfy { text.contains("Line number \($0) of a long talk.") } && (30..<40).contains(text.components(separatedBy: "\n").count), "nothing is left out, in \(text.components(separatedBy: "\n").count) lines")
+        expect(text.contains("148 lines, clip by clip.") && text.contains("Line number 156…”\n        about people who are not there (IMG_1 7:27, 1:42 long)"), "a long one that is named is cut short after a word, with its length: \(text)")
+
+        // Their files. A name can hold what a file name cannot.
+        let folder = desk.appendingPathComponent("reports"), date = Date(timeIntervalSince1970: 1_800_000_000)
+        func file(_ name: String) -> String { (try? EditReport.file(name, date: date, in: folder).lastPathComponent) ?? "" }
+        expect(file("Day 1/2: Lamps").hasPrefix("Day 1-2- Lamps 20") && file(".hidden").hasPrefix("-hidden 20") && file(String(repeating: "漢", count: 300)).utf8.count < 230 && files.fileExists(atPath: folder.path), "file names")
+        expect(EditReport.clock(59.9) == "0:59" && EditReport.clock(3600) == "1:00:00" && EditReport.clock(-1) == "0:00", "times")
+    }
+}

@@ -12,6 +12,7 @@ This file is the handoff. **Keep it current and push it with your work**, so ano
 - **Undo Audio Balance**: puts every clip back, voices, music and Voice Isolation alike.
 - **Generate Quoted Captions** (⇧⌘J): transcribes the selected clip on device, with Whisper as a second listener when it is installed, and pastes editable SF Outline titles with the words in straight quotes.
 - **Customize Captions…**: the font, style and size new captions get.
+- **Edit Tech** and **Edit Vlog** (3.5.0, not published yet): cut the selected raw footage the way the author does and lay the result beside the original as a new project. See "AI edit".
 
 The repository is **FCP-TOOLKIT** since 2026-12-23, when the user asked for the rename ("rename the repo to FCP TOOLKIT"). Until then it was FCP-AUDIO-MASTER. The helper app, its file names and its releases keep the name FCP Audio Master. **Never make another repository called FCP-AUDIO-MASTER**: helpers from 3.3.0 to 3.4.2 ask for updates at the old address and depend on GitHub sending them on to the new one. That was tried with the published 3.3.0 right after the rename: it found, fetched and installed 3.4.2 by itself.
 
@@ -142,6 +143,40 @@ Looked into for 2.6.0 and **not** adopted. Do not redo these without a new reaso
 
 - **Counting only the stretches that hold sound**, so that uncut and tightly cut footage read alike. Tried offline on both of the user's timelines, with the loudness taken from the 50 ms stretches within 20 dB of the plain figure. On the finished 934-clip project it moved 203 of 827 speech clips by more than 0.5 dB, 99 by more than 1 dB and 41 by more than 2 dB. On the uncut project the median reading rose 3.3 dB, so every clip there would end up about 3 dB quieter. The targets were set by ear with the plain figure, and the user's complaint about the uncut project was that it was too quiet. Since 2.5.0 a clip with pauses is split and each stretch is measured on its own anyway.
 - **A limiter instead of clipping the crests of clicks.** Final Cut's Limiter effect (the Effects browser lists two with that name; the first shows one control in the inspector, "amount", and keeps the rest in its effect editor) was put on a clip recorded hot, and the clip's volume was raised 6 dB. The export still sat at 0.0 dBFS, trimmed and sustained peaks included: effects come before the clip's volume, so the limiter never saw the boost. On a clip peaking at -6 it changed the level by half a decibel at its default setting. To protect anything, the whole boost would have to move into a Gain effect placed before the limiter, on every such clip, with Undo switching both off. The crests it would save last under a millisecond and cannot be heard.
+
+## AI edit: Edit Tech and Edit Vlog (3.5.0, being built since 2026-12-23, NOT published)
+
+The user's words: "Let's build an AI edit feature … The AI edit feature should automatically clip up my footage when selected inside a project and do a complete review, cuts, similar to how the majority of my finalized projects … end up. The vlogs have a different style, so make two modes, "edit tech" and "edit vlog" … you must do your ABSOLUTE BEST to perfect this to be exactly how I would do it."
+
+Rulings of theirs on an earlier vlog cut that hold here: what goes is **disabled, not deleted** ("just disable them but don't move them under the main timeline … so it's extremely easy for me to re-add them"), captions on what is disabled are disabled with it, slurs are "okay as long as they're bleeped", "for everything else you censor and want to remove, let me know exactly each one", "sentences cut off too early", "captions linger for too long". They are "not good at presetting options": it has to work with everything left as it is.
+
+**The flow** (`EditWorkflow.swift`): copy the selection → `EditShoot` (which file, which part of it) → window → `EditListener` hears every file → `EditPhrase` cuts the sound into numbered phrases → `EditJudge` (Claude Code or Codex) or `EditModel` (trees, on this Mac) says which numbers stay → `EditPlanner` makes pieces → `EditCaptions`, `EditDress` (teaser card, bleep), `LoudnessPlanner` → `EditProject` writes FCPXML 1.11 → `EditLibrary` checks it against Final Cut's DTD and hands it over → report. Final Cut is needed for a few seconds at the start and at the end. Two commands can overlap: the edit gives Final Cut back while it listens, and other commands run meanwhile.
+
+**How the author cuts** (nine finished desk videos and two vlogs laid beside their raw footage, 15,000 and 3,300 phrases):
+
+- Shooting order never changes. The decision falls on whole phrases between pauses of 0.3 s or more (98 to 99 %).
+- The blade sits 0.06 s before the sound and 0.08 s after it, whatever the recognizer says about the last word. In a vlog 0.1 and 0.2.
+- Pauses under 0.6 s stay, over 1 s go; even odds at 0.85 s. In a vlog 1.5 to 2 s.
+- A line that is said again later is never kept in its earlier version (0 to 1 %). Of lines said only once, 56 to 85 % stay.
+- A first cut by a program kept a third of what they wanted from a vlog. Vlogs have to be cut generously, by whole exchanges.
+- **The teaser** (all eight finished videos that have one): black and white by Color Adjustments, Saturation -100; a card of theirs over the whole of it in a connected storyline, fading out with a dissolve; the teaser dissolves into the beginning (0.43 to 1.0 s). The F-word is bleeped there and nowhere else.
+- Next to nothing else is on the main storyline: no zooms, no speed changes, no effects. Loudness is on every clip.
+
+**Who decides, and what was tried.** One question with the whole transcript: Claude 89 % of the time decided as the author (F1 .90 over nine videos), Codex the same within a point (three videos, two to three times as slow), trees learned from the same footage 84 to 85 % on videos they had not seen. Vlogs .70 to .80. No gain from: maximum effort, agents that work for an hour, examples from other videos, three answers put to the vote, a second reading, mixing the trees in. What is left are lines that could go either way. So do not spend more on the question; spend it on what the question is given.
+
+**What the judge does not see it cannot keep.** Two things were missing from the transcript until they were looked for: a last word whose time the recognizer had drawn out over the silence after it (`EditSound.settled`, one word in ninety), and lines said more quietly than the recording's own line between sound and silence (`EditSound.faint`; a quarter of them are in the finished vlogs). With both, overlap with the finished cut went up by 2 points for talk among friends and stayed the same at the desk.
+
+**Proofreading captions** (`EditJudge.proofread`): the same tool reads the captions over with the whole transcript in view. Of 41 changes on 390 captions 33 came closer to what the author had written in the end and 1 moved away. The plain caption command could have that as well.
+
+**The project file:**
+
+- An imported file becomes a **new project**, in the background and without a question, when it names the library (`<import-options><option key="library location" …>`). A file that is not valid brings up an alert in Final Cut, so it is checked first.
+- `src` has to be the path Final Cut itself has for the file: the one in the library for a copied file, the target of the link for one left in place. **An import connects the library's clip anew to whatever path the file names.**
+- A mute is `<adjust-volume amount="-96dB"/>` on the clip. Inside `audio-channel-source` it does nothing. `adjust-loudness`, `adjust-voiceIsolation` and `adjust-volume` stand together in there otherwise.
+- Position numbers in a stored project are the ones `adjust-transform` takes.
+- The sound of a phone's film can start half a second after its picture. The project counts from the picture (`Transcriber.extract` pads it), and the padding is not the quiet of the room (`EditSound.init`).
+
+**Not tried in Final Cut yet.** First thing to do when it is free, on the scratch project: copying a selection; whether the DTD is where `EditLibrary.description` looks; the import without focus; Color Adjustments with `Saturation`, key 16 (else the effect "Black & White", which an earlier import took); the card's storyline with a dissolve at its end; the card and the tone as assets without a uid; Loudness and volume arriving; switched-off pieces with their captions and tones; `claude` and `codex` started by the helper in the user's session; the title without a `src`.
 
 ## Customize Captions (3.4.0)
 

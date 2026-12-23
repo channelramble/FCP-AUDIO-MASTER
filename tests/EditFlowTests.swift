@@ -1,0 +1,1104 @@
+import AppKit
+import os
+
+/// Checks for whole edits: from what was heard to the project file (`AIEdit.make`), the handing over, the library on disk, and the
+/// commands that come in while an edit runs (`CaptionService` in Main.swift).
+///
+/// The footage is made up here: small sound files, and what was heard in them, put where the helper keeps it, so that nothing
+/// is listened to. Shell scripts answer in the place of Claude Code and Codex, StandIn.swift stands in for Final Cut, and the
+/// library is a folder. Nothing is shown and nobody's clipboard is touched. Where Final Cut Pro is installed the project files
+/// are held against its own description of them too. Elsewhere, FCPXML_DTD can name a copy of its FCPXMLv1_11.dtd.
+///
+/// Much of it is waiting, for what comes a few seconds later or must not come. So the program starts itself once for each part,
+/// side by side, and takes as long as the longest: about twelve seconds. With the name of a part it runs that one alone.
+/// Run: tests/run.zsh edit
+@MainActor final class Notice {
+    static var said = [String]()
+    /// Whether the last message goes by itself.
+    static var passing = false
+    var isShowing: Bool { false }
+    func show(_ message: String, lasting seconds: TimeInterval? = nil) { Self.said.append(message); Self.passing = seconds != nil }
+    func hide() {}
+}
+
+@MainActor struct CaptionWorkflow {
+    static var work: () async throws -> String = { "Added" }
+    var status: (String) -> Void = { _ in }
+    var rehearsal: URL?
+    var again = false
+    var onlyProject: String?
+    var limit = CaptionLimit()
+    var limited: (CaptionLimit) -> Void = { _ in }
+    func run() async throws -> String { try await Self.work() }
+}
+
+/// What the helper asks of Final Cut beyond what the balance does.
+extension FinalCut {
+    static var running: NSRunningApplication? { nil }
+    var blockingWindow: String? { nil }
+}
+extension FinalCut.Process {
+    var bundleURL: URL? { EditFlowTests.application }
+    var bundleIdentifier: String? { nil }
+}
+
+/// The helper quits when it has nothing to do. That would end the checks, and look as if all had passed. Here it is counted.
+final class Host: NSObject, NSApplicationDelegate {
+    static var quits = 0
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply { Self.quits += 1; return .terminateCancel }
+}
+
+@main struct EditFlowTests {
+    static var failures = 0
+
+    static func expect(_ condition: @autoclosure () -> Bool, _ message: @autoclosure () -> String, line: Int = #line) {
+        if !condition() { failures += 1; print("FAILED line \(line): \(message())") }
+    }
+
+    /// What an attempt ends with: its error in words, or nothing.
+    static func fault(_ work: () async throws -> Void) async -> String {
+        do { try await work(); return "" } catch { return error is CancellationError ? "stopped" : error.localizedDescription }
+    }
+
+    static func sleep(_ seconds: Double) async { try? await Task.sleep(nanoseconds: UInt64(seconds * 1e9)) }
+
+    /// Waits for something to come true, and complains when it has not within the time.
+    @MainActor static func comes(_ message: @autoclosure () -> String, within seconds: Double = 20, line: Int = #line, _ condition: () -> Bool) async {
+        let ends = Date().addingTimeInterval(seconds)
+        while !condition() {
+            guard Date() < ends else { return expect(false, message(), line: line) }
+            await sleep(0.02)
+        }
+    }
+
+    /// A window of the helper that is open for a while. The run loop is in a mode of its own then, inside a turn of the main queue
+    /// that does not end, and nothing that waits for the main thread gets on.
+    @MainActor static func window(while isOpen: @escaping () -> Bool) async {
+        _ = NSApplication.shared
+        await withCheckedContinuation { continuation in
+            DispatchQueue.main.async {
+                while isOpen() { RunLoop.main.run(mode: .modalPanel, before: Date().addingTimeInterval(0.02)) }
+                continuation.resume()
+            }
+        }
+    }
+
+    // MARK: Footage
+
+    /// A line that is said in a recording.
+    struct Line {
+        var text: String, start: Double, end: Double, level: Float
+        init(_ text: String, _ start: Double, _ end: Double, _ level: Float = -20) { (self.text, self.start, self.end, self.level) = (text, start, end, level) }
+    }
+
+    static let footage = [
+        [Line("So this is the new lamp and it is-", 1, 3.5), Line("So this is the new lamp and it is really bright.", 6, 10), Line("It has three levels and a clip.", 12, 15), Line("Call me on five five five oh one two three.", 18, 21)],
+        [Line("The price is forty dollars.", 1, 4), Line("I would not buy it again, honestly.", 8, 12), Line("Can you pass me the cable?", 16, 18, -44), Line("That is it, see you next time.", 22, 25)],
+    ]
+    static let seconds = 30.0
+    /// Everything of this run is in here, and says so: other checks may be running beside this one.
+    static let room = URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true).appendingPathComponent("flow", isDirectory: true)
+    static let mark = "LAMP-\(UUID().uuidString.prefix(8))"
+
+    static func hearing(_ lines: [Line], seconds: Double = seconds) -> EditHearing {
+        var levels = [Float](repeating: -60, count: Int(seconds * 100)), words = [SpokenWord]()
+        for line in lines {
+            for index in Int(line.start * 100)..<Int(line.end * 100) { levels[index] = line.level }
+            let said = line.text.split(separator: " ").map(String.init), each = (line.end - line.start) / Double(said.count)
+            words += said.enumerated().map { SpokenWord(text: $1, start: line.start + Double($0) * each, end: line.start + Double($0 + 1) * each) }
+        }
+        return EditHearing(levels: levels, words: words, by: "whisper", parts: [EditStretch(start: 0, end: seconds)])
+    }
+
+    /// A sound file that is loud where something is said, and rises and falls there as speech does.
+    static func write(_ lines: [Line], to file: URL) throws {
+        let rate = 16000, count = Int(seconds) * rate
+        var samples = [Int16](repeating: 0, count: count), state: UInt32 = 7
+        for index in samples.indices {
+            state = state &* 1664525 &+ 1013904223
+            let time = Double(index) / Double(rate), level = lines.first { $0.start <= time && time < $0.end }.map { $0.level - (Int(time * 8) % 2 == 0 ? 0 : 14) } ?? -60
+            samples[index] = Int16((Double(Int32(bitPattern: state)) / 2147483648 * 1.7 * pow(10, Double(level) / 20) * 32767).rounded())
+        }
+        func little<T: FixedWidthInteger>(_ value: T) -> Data { withUnsafeBytes(of: value.littleEndian) { Data($0) } }
+        var data = Data("RIFF".utf8) + little(UInt32(36 + count * 2)) + Data("WAVEfmt ".utf8) + little(UInt32(16)) + little(UInt16(1)) + little(UInt16(1))
+        data += little(UInt32(rate)) + little(UInt32(rate * 2)) + little(UInt16(2)) + little(UInt16(16)) + Data("data".utf8) + little(UInt32(count * 2))
+        data += samples.withUnsafeBytes { Data($0) }
+        try data.write(to: file)
+    }
+
+    /// The recordings' files. They lie in the library.
+    static func files() -> [URL] { footage.indices.map { event.appendingPathComponent("Original Media/lamp-\($0 + 1).wav") } }
+
+    /// Those lines as an edit gets them.
+    static func shoot() -> (shoot: EditShoot, files: [URL]) {
+        var shoot = EditShoot(frame: RationalTime(1, 30), width: 1920, height: 1080)
+        for index in footage.indices {
+            var asset = EditAsset(identifier: "media-\(index + 1)", name: "IMG_\(index + 1) & \(mark)", start: RationalTime(3600, 1), length: RationalTime(Int64(seconds), 1))
+            (asset.format, asset.frame, asset.width, asset.height, asset.channels, asset.rate) = ("FFVideoFormat1080p30", RationalTime(100, 3000), 1920, 1080, 1, 16000)
+            var media = MediaReference()
+            (media.identifier, media.relativePath) = (asset.identifier, "Original Media/lamp-\(index + 1).wav")
+            shoot.recordings.append(.init(name: asset.name, asset: asset, media: media, parts: [EditStretch(start: 0, end: seconds)], role: "dialogue"))
+            shoot.seconds += seconds
+        }
+        return (shoot, files())
+    }
+
+    /// The number a line has in the transcript.
+    static func number(_ start: String) -> Int {
+        var phrases = [EditPhrase]()
+        for (index, lines) in footage.enumerated() {
+            let heard = hearing(lines)
+            phrases += EditPhrase.phrases(of: heard.sound, words: heard.spoken, recording: index, within: [EditStretch(start: 0, end: seconds)], from: phrases.count + 1)
+        }
+        return phrases.last { $0.text.hasPrefix(start) }?.id ?? -1
+    }
+
+    // MARK: The library
+
+    static let library = room.appendingPathComponent("Home.fcpbundle", isDirectory: true)
+    /// The event is called "Day 1/2". On disk a slash is a colon.
+    static let event = library.appendingPathComponent("Day 1:2", isDirectory: true)
+
+    /// A folder as Final Cut keeps an event or a project.
+    static func store(_ folder: URL) throws {
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data("db".utf8).write(to: folder.appendingPathComponent("CurrentVersion.fcpevent"))
+    }
+
+    static func make(library: URL, called id: String) throws {
+        try FileManager.default.createDirectory(at: library, withIntermediateDirectories: true)
+        try PropertyListSerialization.data(fromPropertyList: ["libraryID": id], format: .binary, options: 0).write(to: library.appendingPathComponent("Settings.plist"))
+        try Data("db".utf8).write(to: library.appendingPathComponent("CurrentVersion.flexolibrary"))
+    }
+
+    /// Final Cut taking a project file in: where the file says there is a new project after a moment.
+    static func takeIn(_ file: URL, after seconds: Double) async throws {
+        let document = try XMLDocument(contentsOf: file)
+        func said(_ path: String) -> String { (try? document.nodes(forXPath: path))?.first?.stringValue ?? "" }
+        guard let library = URL(string: said("//option[@key='library location']/@value")) else { return }
+        await sleep(seconds)
+        try store(library.appendingPathComponent(EditLibrary.stored(said("//event/@name"))).appendingPathComponent(EditLibrary.stored(said("//project/@name"))))
+    }
+
+    // MARK: Claude Code
+
+    /// The folder with the scripts. What they say and do is in files beside them.
+    static let desk = room.appendingPathComponent("desk", isDirectory: true)
+
+    static func put(_ text: String?, _ name: String) {
+        let file = desk.appendingPathComponent(name)
+        if let text { try? text.write(to: file, atomically: true, encoding: .utf8) } else { try? FileManager.default.removeItem(at: file) }
+    }
+    static func got(_ name: String) -> String { (try? String(contentsOf: desk.appendingPathComponent(name), encoding: .utf8)) ?? "" }
+
+    static func writeTools() throws {
+        try FileManager.default.createDirectory(at: desk, withIntermediateDirectories: true)
+        let claude = """
+        #!/bin/sh
+        here="$(dirname "$0")"
+        [ "$1" = "--version" ] && { echo "2.9.0 (Claude Code)"; exit 0; }
+        [ "$1 $2" = "auth status" ] && { cat "$here/signed.json"; sleep "$(cat "$here/slow")"; exit 0; }
+        kind=cut last= rules=
+        for word in "$@"; do
+            case "$word" in *'"fixes"'*) kind=fixes ;; esac
+            [ "$last" = "--system-prompt-file" ] && rules="$word"
+            last="$word"
+        done
+        printf x >> "$here/$kind.calls"
+        { printf '%s\\n' "$@"; [ -f "$rules" ] && cat "$rules"; } > "$here/$kind.told"
+        cat > "$here/$kind.asked"
+        echo $$ > "$here/pid"
+        [ -f "$here/hang" ] && exec sleep 600
+        [ -f "$here/stubborn" ] && { trap '' TERM; exec sleep 600; }
+        sleep "$(cat "$here/thinks")"
+        cat "$here/$kind.json"
+        """
+        let codex = """
+        #!/bin/sh
+        here="$(dirname "$0")"
+        [ "$1" = "--version" ] && { echo "codex-cli 0.900.0"; exit 0; }
+        [ "$1 $2" = "login status" ] && { cat "$here/signed.txt"; exit 0; }
+        while [ $# -gt 0 ]; do [ "$1" = "-o" ] && out="$2"; shift; done
+        cat > "$here/codex.asked"
+        cat "$here/codex.json" > "$out"
+        """
+        for (name, text) in [("claude", claude), ("codex", codex)] {
+            put(text, name)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: desk.appendingPathComponent(name).path)
+        }
+    }
+
+    /// Claude Code when something is wrong.
+    static func complain(_ words: String) { put("{\"type\": \"result\", \"is_error\": true, \"result\": \"\(words)\"}", "cut.json") }
+
+    /// The answer: which lines stay, which goes though it was said only once, and what opens the video.
+    static func answer(keep: [String]) -> String {
+        """
+        {"keep": "\(keep.map { String(number($0)) }.joined(separator: ","))", "once": [{"ids": "\(number("I would not"))", "why": "an opinion that is not needed"}], "hold": [],
+         "cold_open": "\(number("The price"))", "unsure": "\(number("It has three"))", "careful": [{"ids": "\(number("Call me"))", "why": "a phone number"}]}
+        """
+    }
+
+    /// Everything as it is at the beginning of a check.
+    static func reset() {
+        let kept = answer(keep: ["So this is the new lamp and it is really", "It has three", "Call me", "The price", "Can you", "That is it"])
+        put("{\"structured_output\": \(kept)}", "cut.json")
+        put(kept, "codex.json")
+        put("{\"structured_output\": {\"fixes\": []}}", "fixes.json")
+        put("0", "slow"); put("0", "thinks")
+        put("{\"loggedIn\": true, \"note\": \"\(mark)\"}", "signed.json"); put("Logged in", "signed.txt")
+        for name in ["hang", "stubborn", "cut.calls", "fixes.calls", "cut.asked", "fixes.asked", "codex.asked", "pid"] { put(nil, name) }
+    }
+
+    /// What of this run is in the folder for passing things, by name or by what is written in it.
+    static func leftovers() -> [String] {
+        let folder = FileManager.default.temporaryDirectory
+        return ((try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []).filter { $0.lastPathComponent.hasPrefix("fcp-audio-master-") }.flatMap { item -> [String] in
+            let inside = FileManager.default.enumerator(at: item, includingPropertiesForKeys: nil)?.allObjects as? [URL] ?? []
+            return inside.filter { ["txt", "json"].contains($0.pathExtension) && ((try? String(contentsOf: $0, encoding: .utf8))?.contains(mark) ?? false) }.map(\.path)
+        }
+    }
+
+    // MARK: Edits
+
+    static let form: URL? = ProcessInfo.processInfo.environment["FCPXML_DTD"].map { URL(fileURLWithPath: $0) }
+        ?? finalCutIDs.compactMap { NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0) }.compactMap(EditLibrary.description).first
+
+    static func job(_ style: EditStyle, _ change: (inout EditOptions) -> Void = { _ in }) -> AIEdit.Job {
+        let (shoot, files) = shoot()
+        var options = EditOptions()
+        (options.mind, options.balance) = (.claude, false)
+        change(&options)
+        return AIEdit.Job(project: "Lamps", shoot: shoot, files: files, home: EditHome(library: library, event: "Day 1/2"), name: "Lamps – \(style.title)", options: options, form: form)
+    }
+
+    /// The words of each piece of the new project, the teaser marked with > and what is switched off with -.
+    static func lines(_ result: AIEdit.Result) -> [String] {
+        result.project.pieces.map { piece in
+            (piece.isOpening ? "> " : piece.isOn ? "" : "- ") + result.report.phrases.filter { piece.phrases.contains($0.id) }.map(\.text).joined(separator: " / ")
+        }
+    }
+
+    @MainActor static var said = [String]()
+
+    @MainActor static func run(_ style: EditStyle, _ change: (inout EditOptions) -> Void = { _ in }, line: Int = #line) async throws -> AIEdit.Result {
+        said = []
+        var edit = AIEdit(style: style)
+        edit.status = { said.append($0) }
+        let job = job(style, change), result = try await edit.make(job)
+        let wrong = await fault { try EditLibrary.check(result.document, against: form) }
+        expect(wrong.isEmpty, "the project file is refused: \(wrong)", line: line)
+        expect(result.document.contains("<event name=\"Day 1/2\">") && result.document.contains("<project name=\"Lamps – \(style.title)\">"), "it names the event and the project", line: line)
+        // With a slash at its end the address would be that of a folder, and Final Cut could make a library in there.
+        expect(result.document.contains("<option key=\"library location\" value=\"file://\(library.path)\"/>"), "it names the library: \(result.document.prefix(400))", line: line)
+        expect(leftovers().isEmpty, "left behind: \(leftovers())", line: line)
+        return result
+    }
+
+    @MainActor static func edits() async throws {
+        reset()
+        let kept = ["So this is the new lamp and it is really bright.", "It has three levels and a clip.", "Call me on five five five oh one two three.", "The price is forty dollars.", "Can you pass me the cable?", "That is it, see you next time."]
+
+        // At the desk, balanced: the teaser, then what stays, in the order it was shot.
+        var result = try await run(.tech) { $0.balance = true; $0.note = "Keep the \(mark) price." }
+        expect(lines(result) == ["> " + kept[3]] + kept, "the pieces: \(lines(result))")
+        expect(result.project.dissolve > 0 && result.document.contains("COMING UP..."), "the teaser dissolves and says what it is")
+        expect(result.project.sounds.count == result.project.pieces.count && result.document.contains("<adjust-loudness"), "every piece has its Loudness: \(result.project.sounds.count) of \(result.project.pieces.count)")
+        expect(said == ["Edit Tech: Claude is reading what was said. This takes a minute or two…", "Edit Tech: measuring the voices…"], "what it said: \(said)")
+        expect(got("cut.asked").contains("== clip 2, IMG_2 & \(mark), 30 s") && got("cut.asked").contains("| The price is forty dollars."), "Claude gets the transcript: \(got("cut.asked"))")
+        expect(got("cut.told").contains("Keep the \(mark) price."), "and the note")
+        let report = result.report.text
+        for text in ["“I would not buy it again, honestly.”", "an opinion that is not needed", "IMG_2 & \(mark) 0:08", "“So this is the new lamp and it is-”", "“Call me on five five five oh one two three.”", "a phone number", "“Lamps”", "“Day 1/2”", "Claude", "Voices balanced to -5.5 dB, nothing over -4 dB."] {
+            expect(report.contains(text), "the report lacks “\(text)”:\n\(report)")
+        }
+        expect(result.project.marks.map(\.text) == ["Cut: “I would not buy it again, honestly.” – an opinion that is not needed"], "a marker where the line went: \(result.project.marks)")
+
+        // The sound of a piece is measured where its words are in the file, and brought to the levels that were chosen.
+        let louder = result.project.sounds, places = OSAllocatedUnfairLock(initialState: [(file: URL, start: Double, end: Double)]())
+        var measured = AIEdit(style: .tech)
+        measured.measure = { file, start, duration, tracks in
+            places.withLock { $0.append((file, start, start + duration)) }
+            return await LevelMeter.read(file, from: start, duration: duration, tracks: tracks)
+        }
+        result = try await measured.make(job(.tech) { $0.balance = true; $0.levels = BalanceLevels(speech: -12, limit: -8) })
+        for (index, piece) in result.project.pieces.enumerated() {
+            let words = result.report.phrases.filter { piece.phrases.contains($0.id) }.map(\.stretch), file = files()[piece.recording]
+            expect(places.withLock { $0 }.contains { $0.file == file && abs($0.start - words[0].start) < 1 && (0..<3).contains($0.end - words.last!.end) }, "piece \(index) is not measured where it plays: \(words) \(places.withLock { $0 })")
+            let loud = louder[index]?.volume ?? 0, quiet = result.project.sounds[index]?.volume ?? 0
+            expect(quiet < loud - 2, "piece \(index) is not brought to the levels that were chosen: \(loud) dB and \(quiet) dB")
+        }
+
+        // The F-word gets a tone in the teaser, and not where it stands in the video.
+        let word = String(String.UnicodeScalarView("shpxvat".unicodeScalars.map { UnicodeScalar(($0.value - 97 + 13) % 26 + 97)! }))
+        var rude = job(.tech)
+        rude.shoot.recordings[1].asset.identifier = "rude"
+        EditListener.remember(hearing([Line("The \(word) price is forty dollars.", 1, 4)] + footage[1].dropFirst()), as: AIEdit.key("rude"))
+        result = try await AIEdit(style: .tech).make(rude)
+        expect(result.project.pieces.filter(\.isBleeped).map(\.isOpening) == [true] && result.document.contains("<asset-clip ref=\"tone\""), "a word that gets a tone: \(result.project.pieces)")
+
+        // What goes stays in the timeline, switched off.
+        result = try await run(.tech) { $0.leaveCuts = true; $0.opening = false }
+        expect(lines(result) == ["- So this is the new lamp and it is-", kept[0], kept[1], kept[2], kept[3], "- I would not buy it again, honestly.", kept[4], kept[5]], "with the cuts left in: \(lines(result))")
+        expect(result.document.contains("name=\"CUT · I would not buy it again, honestly.\"") && result.report.text.contains("switched off"), "they are named, and the report says where they are")
+        expect(result.project.sounds.isEmpty && !result.document.contains("<adjust-loudness"), "nothing is balanced unasked")
+
+        // A day out with captions: the one quiet line gets one, and Claude reads it over.
+        put("{\"structured_output\": {\"fixes\": [{\"n\": 1, \"text\": \"Can you pass me the table?\"}]}}", "fixes.json")
+        result = try await run(.vlog) { $0.captions = true }
+        expect(result.project.captions.map(\.text) == ["\"Can you pass me the table?\""], "the captions: \(result.project.captions)")
+        expect(result.document.contains("Can you pass me the table?") && got("fixes.asked").contains("1. [clip 2, 15.9] Can you pass me the cable?") && got("fixes.asked").contains("== clip 1"), "it was read over with the talk in view: \(got("fixes.asked").suffix(200))")
+        expect(said == ["Edit Vlog: Claude is reading what was said. This takes a minute or two…", "Edit Vlog: Claude is checking 1 caption…"], "what it said: \(said)")
+        // When that fails, the captions are as they were heard, and the edit is none the worse.
+        put("{\"is_error\": true, \"result\": \"Overloaded\"}", "fixes.json")
+        result = try await run(.vlog) { $0.captions = true; $0.leaveCuts = true; $0.balance = true }
+        expect(result.project.captions.map(\.text) == ["\"Can you pass me the cable?\""] && result.report.notes.contains("Claude could not read the captions over, so they are as they were heard."), "captions nobody read over: \(result.project.captions) \(result.report.notes)")
+        put(nil, "fixes.calls")
+        result = try await run(.vlog)
+        expect(result.project.captions.isEmpty && got("fixes.calls").isEmpty && !result.document.contains("Can you pass me"), "no captions unasked")
+
+        // The rules on this Mac ask nobody, and say that there is no teaser.
+        put(nil, "cut.calls")
+        result = try await run(.tech) { $0.mind = .own }
+        expect(!result.project.pieces.isEmpty && got("cut.calls").isEmpty, "nobody is asked")
+        expect(result.report.notes.contains("There is no teaser: the rules on this Mac cannot choose one.") && result.report.text.contains("the rules on this Mac."), "the report says who decided: \(result.report.notes)")
+
+        // Codex takes the question another way.
+        result = try await run(.tech) { $0.mind = .codex }
+        expect(lines(result) == ["> " + kept[3]] + kept && got("codex.asked").contains("| The price is forty dollars.") && got("codex.asked").contains("THE TRANSCRIPT"), "decided by Codex: \(lines(result))")
+
+        // Without the title there are no captions, and the report says how to get it.
+        var bare = job(.vlog) { $0.captions = true }
+        bare.hasTitle = false
+        result = try await AIEdit(style: .vlog).make(bare)
+        expect(result.project.captions.isEmpty && !result.document.contains("<title") && result.report.notes.contains { $0.contains("has no captions. Run the installer again") }, "without the title: \(result.report.notes)")
+
+        // A recording without sound has nothing to judge it by. It stays whole.
+        var mute = job(.tech)
+        mute.shoot.recordings[0].isMute = true
+        put("{\"structured_output\": {\"keep\": \"1\", \"once\": [], \"hold\": [], \"cold_open\": \"\", \"unsure\": \"\", \"careful\": []}}", "cut.json")
+        result = try await AIEdit(style: .tech).make(mute)
+        expect(result.project.pieces.first == EditPiece(recording: 0, first: 0, end: 900, phrases: []) && result.report.notes.contains("There is no teaser: no short moment stood out for one."), "a mute clip stays whole: \(result.project.pieces)")
+
+        // A clip with sound in which nobody speaks. When what goes is left in the timeline, it is there under a name that says why.
+        var wordless = job(.tech) { $0.leaveCuts = true }
+        wordless.shoot.recordings[0].asset.identifier = "wordless"
+        EditListener.remember(EditHearing(levels: hearing(footage[0]).sound.levels, words: [], by: "whisper", parts: [EditStretch(start: 0, end: seconds)]), as: AIEdit.key("wordless"))
+        put("{\"structured_output\": {\"keep\": \"5-99\", \"once\": [], \"hold\": [], \"cold_open\": \"\", \"unsure\": \"\", \"careful\": []}}", "cut.json")
+        result = try await AIEdit(style: .tech).make(wordless)
+        expect(result.project.pieces.first.map { !$0.isOn && $0.recording == 0 && $0.frames == 900 } ?? false && result.project.titles[0] == "CUT · no words" && result.document.contains("name=\"CUT · no words\""), "a clip without a word: \(result.project.pieces) \(result.project.titles)")
+        reset()
+    }
+
+    /// Stands still for good, as the system's sound reader does now and then. Four reads can come here at the same moment.
+    static func standStill() async { await withCheckedContinuation { read in stuck.withLock { $0.append(read) } } }
+    private static let stuck = OSAllocatedUnfairLock(initialState: [CheckedContinuation<Void, Never>]())
+
+    /// What goes wrong, and being stopped.
+    @MainActor static func troubles() async throws {
+        reset()
+        // A tool that gives no answer is asked twice, when the second time can go better. What it says is told, and that nothing
+        // that was heard is lost.
+        let kept = " What was heard is kept: choose Edit Tech again to ask once more."
+        for (words, kind, calls) in [("Out of tea.\\nMore on Monday.", EditJudge.Trouble.Kind.other("Out of tea. More on Monday."), 2), ("You've hit your limit · resets 7:49am (Europe/Berlin)", .plan(until: "7:49am"), 1)] {
+            complain(words)
+            put(nil, "cut.calls")
+            let failed = await fault { _ = try await AIEdit(style: .tech).make(job(.tech)) }
+            expect(failed == EditJudge.Trouble(mind: .claude, kind: kind).localizedDescription + kept, "a failure: \(failed)")
+            expect(got("cut.calls").count == calls, "after “\(words)” it was asked \(got("cut.calls").count) times")
+        }
+        expect(AIEdit.brief(String(repeating: "word ", count: 60)).count <= 91 && AIEdit.brief("No network\n") == "No network.", "an error is a line at most")
+
+        // Stopped while the tool thinks: the edit ends at once, and the tool with it.
+        reset()
+        put("", "hang")
+        let edit = Task { try await AIEdit(style: .tech).make(job(.tech)) }
+        await comes("the tool was started") { !got("pid").isEmpty }
+        let pid = pid_t(got("pid").trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0, began = Date()
+        edit.cancel()
+        let stopped = await fault { _ = try await edit.value }
+        expect(stopped == "stopped" && Date().timeIntervalSince(began) < 3, "stopping it: \(stopped), \(Date().timeIntervalSince(began)) s")
+        await comes("the tool runs on", within: 3) { kill(pid, 0) != 0 }
+        expect(leftovers().isEmpty, "left behind: \(leftovers())")
+
+        // The system's reader stands still for good after three pieces. The cut is not lost over it, and the helper hears of it.
+        reset()
+        var still = AIEdit(style: .tech), isTold = false
+        let begun = OSAllocatedUnfairLock(initialState: 0)
+        still.standstill = 0.5
+        still.stands = { isTold = true }
+        still.measure = { url, start, duration, tracks in
+            if begun.withLock({ $0 += 1; return $0 }) > 3 { await standStill() }
+            return await LevelMeter.read(url, from: start, duration: duration, tracks: tracks)
+        }
+        let cut = try await still.make(job(.tech) { $0.balance = true })
+        await comes("nobody hears of it", within: 2) { isTold }
+        expect(cut.project.sounds.count == 3 && cut.project.pieces.count == 7 && cut.report.notes.contains("The sound of 4 pieces could not be measured, so the volume there is as it was. Balance Project Audio can try again."), "a reader that stands still: \(cut.project.sounds.count) of \(cut.project.pieces.count), \(cut.report.notes)")
+
+        // A drive that has gone, with a clip on it that was not heard yet.
+        reset()
+        var away = job(.tech)
+        away.shoot.recordings[1].asset.identifier = "media-3"
+        away.files[1] = room.appendingPathComponent("Away/lamp-2.wav")
+        let gone = await fault { _ = try await AIEdit(style: .tech).make(away) }
+        expect(gone.hasPrefix("“IMG_2 & \(mark)” is not there any more. Connect the drive with the footage and choose Edit Tech again"), "a drive that has gone: \(gone)")
+
+        // Nothing said, and nothing kept.
+        var silent = job(.tech)
+        for (index, id) in ["silent-1", "silent-2"].enumerated() {
+            EditListener.remember(hearing([]), as: AIEdit.key(id))
+            silent.shoot.recordings[index].asset.identifier = id
+        }
+        let nothing = await fault { _ = try await AIEdit(style: .tech).make(silent) }
+        expect(nothing.hasPrefix("No speech was found"), "footage without a word: \(nothing)")
+        expect(AIEdit.listed(["IMG_1"]) == "the file of IMG_1" && AIEdit.listed(["IMG_1", "IMG_2", "IMG_1"]) == "the files of IMG_1 and IMG_2" && AIEdit.listed((1...7).map { "IMG_\($0)" }) == "the files of IMG_1, IMG_2, IMG_3 and 4 more clips", "clips by name: \(AIEdit.listed((1...7).map { "IMG_\($0)" }))")
+    }
+
+    /// The longest part: hearing files nobody has heard yet. What hears them is made up here.
+    @MainActor static func listening() async throws {
+        reset()
+        /// An edit of the two recordings under names nothing is known of yet. `hear` gets the number of the file.
+        func fresh(_ name: String, _ change: (inout AIEdit) -> Void = { _ in }, _ hear: @escaping @Sendable (Int) async throws -> EditHearing) -> (edit: AIEdit, job: AIEdit.Job) {
+            said = []
+            var edit = AIEdit(style: .tech), job = job(.tech)
+            for index in job.files.indices { job.shoot.recordings[index].asset.identifier = "\(name)-\(index + 1)" }
+            edit.status = { said.append($0) }
+            edit.ears.open = { _, _ in }
+            edit.ears.hear = { [files = job.files] file, _, _, _, _ in try await hear(files.firstIndex(of: file) ?? -1) }
+            change(&edit)
+            return (edit, job)
+        }
+        let whole = try await AIEdit(style: .tech).make(job(.tech)).project.pieces
+
+        // Every file is heard once, and what was heard is there for the next time.
+        let heard = OSAllocatedUnfairLock(initialState: [Int]())
+        for times in 1...2 {
+            // It takes a moment, or there would be nothing to say about it.
+            let (edit, job) = fresh("new") { index in await sleep(0.3); heard.withLock { $0.append(index) }; return hearing(footage[index]) }
+            let result = try await edit.make(job)
+            expect(result.project.pieces == whole && heard.withLock { $0 } == [0, 1], "try \(times): heard \(heard.withLock { $0 }), \(lines(result))")
+            expect(said == (times == 1 ? [1, 2].map { "Edit Tech: listening to clip \($0) of 2, about 2 minutes to go…" } : []) + ["Edit Tech: Claude is reading what was said. This takes a minute or two…"], "what it said: \(said)")
+        }
+
+        // Whisper takes breaks while somebody is at the Mac, so that Final Cut plays smoothly, and none when nobody is.
+        for (idle, rest) in [(1.0, 5.0), (60.0, 0.0)] {
+            let rests = OSAllocatedUnfairLock(initialState: [Double]())
+            let (edit, job) = fresh("breaks-\(Int(idle))", { edit in
+                edit.idle = { idle }
+                edit.ears.hear = { _, _, _, _, pause in rests.withLock { $0.append(pause(10)) }; return hearing(footage[0]) }
+            }) { _ in hearing([]) }
+            _ = try await edit.make(job)
+            expect(rests.withLock { $0 } == [rest, rest], "breaks after ten seconds of work, \(idle) s after a key was pressed: \(rests.withLock { $0 })")
+        }
+
+        // A file that cannot be read stays whole, and one the recognizer is never done with does too. The report says so.
+        for (name, isStuck) in [("damaged", false), ("endless", true)] {
+            var isTold = false
+            put("{\"structured_output\": {\"keep\": \"1-9\", \"once\": [], \"hold\": [], \"cold_open\": \"\", \"unsure\": \"\", \"careful\": []}}", "cut.json")
+            let (edit, job) = fresh(name, { $0.standstill = 0.2; $0.stands = { isTold = true } }) { index in
+                if index == 0, isStuck { await standStill() }
+                if index == 0 { throw CaptionError("It is damaged.") }
+                return hearing(footage[index])
+            }
+            let result = try await edit.make(job)
+            expect(result.project.pieces.first == EditPiece(recording: 0, first: 0, end: 900, phrases: []) && result.report.notes.contains("“IMG_1 & \(mark)” could not be listened to and is in the video whole."), "\(name): \(result.project.pieces) \(result.report.notes)")
+            await sleep(0.1)
+            expect(isTold == isStuck, "\(name): the helper \(isTold ? "hears" : "does not hear") of it")
+        }
+        reset()
+        // Once is an accident. After the second one nothing would be heard any more.
+        let (still, stillJob) = fresh("still", { $0.standstill = 0.2 }) { _ in await standStill(); throw CancellationError() }
+        let stands = await fault { _ = try await still.make(stillJob) }
+        expect(stands == "Listening came to a standstill at “IMG_2 & \(mark)”. Choose Edit Tech again: what was heard so far is kept.", "nothing is heard any more: \(stands)")
+        let (deaf, deafJob) = fresh("deaf") { _ in throw CaptionError("It is damaged.") }
+        let nothing = await fault { _ = try await deaf.make(deafJob) }
+        expect(nothing == "Could not listen to any of the clips. It is damaged.", "no file can be read: \(nothing)")
+
+        // Hearing a file needs the main thread for a moment, and does not get it while a window of the helper is open. Somebody who
+        // goes to lunch over the window of a balance finds the footage heard afterwards.
+        let (open, openJob) = fresh("open", { $0.standstill = 0.2 }) { index in await MainActor.run {}; return hearing(footage[index]) }
+        let lunch = Task.detached { try await open.make(openJob).project.pieces }, noon = Date()
+        await window { Date().timeIntervalSince(noon) < 3 }
+        var pieces = [EditPiece]()
+        let interrupted = await fault { pieces = try await lunch.value }
+        expect(pieces == whole, "a window is open longer than a file may take: \(interrupted) \(pieces)")
+        reset()
+
+        // The drive is unplugged in the middle. Nothing more is tried, and the first clip is not heard again.
+        let place = files()[1], away = room.appendingPathComponent("away.wav")
+        let (unplugged, unpluggedJob) = fresh("gone") { index in
+            if index == 1 { try FileManager.default.moveItem(at: place, to: away); throw CaptionError("Could not open it.") }
+            return hearing(footage[index])
+        }
+        let gone = await fault { _ = try await unplugged.make(unpluggedJob) }
+        try FileManager.default.moveItem(at: away, to: place)
+        expect(gone == "“IMG_2 & \(mark)” is not there any more. Connect the drive with the footage and choose Edit Tech again: what was heard so far is kept." && EditListener.remembered(AIEdit.key("gone-1")) != nil && got("cut.calls").isEmpty, "unplugged: \(gone)")
+
+        // Apple's recognizer cannot be stopped halfway. The edit can.
+        let (long, longJob) = fresh("long") { _ in await standStill(); throw CancellationError() }
+        let run = Task { try await long.make(longJob) }
+        await comes("it listens: \(said)") { !said.isEmpty }
+        let began = Date()
+        run.cancel()
+        let stopped = await fault { _ = try await run.value }
+        expect(stopped == "stopped" && Date().timeIntervalSince(began) < 1, "stopped while it listens: \(stopped) after \(Date().timeIntervalSince(began)) s")
+        reset()
+    }
+
+    /// The long part leaves the main thread to the captions and balances made meanwhile, and does not wait for it either: with one of
+    /// the helper's windows open, that thread has no time for anybody.
+    @MainActor static func manners() async throws {
+        reset()
+        var shoot = EditShoot(frame: RationalTime(1, 30), width: 1920, height: 1080), files = [URL]()
+        for index in 0..<12 {
+            let lines = (0..<100).map { Line("Line \(index * 100 + $0) is about the lamp, the cable and number \($0 % 9).", Double($0) * 4 + 1, Double($0) * 4 + 3.4, $0 % 5 == 0 ? -44 : -20) }
+            var asset = EditAsset(identifier: "long-\(index)", name: "IMG_\(index)", start: RationalTime(0, 1), length: RationalTime(410, 1))
+            asset.frame = RationalTime(1, 30)
+            EditListener.remember(hearing(lines, seconds: 410), as: AIEdit.key(asset.identifier))
+            shoot.recordings.append(.init(name: asset.name, asset: asset, media: MediaReference(), parts: [EditStretch(start: 0, end: 410)]))
+            files.append(Self.shoot().files[0])
+        }
+        put("{\"structured_output\": {\"keep\": \"1-700,720-1200\", \"once\": [], \"hold\": [], \"cold_open\": \"\", \"unsure\": \"\", \"careful\": []}}", "cut.json")
+        var options = EditOptions()
+        (options.mind, options.balance, options.captions, options.leaveCuts) = (.claude, false, true, true)
+        let job = AIEdit.Job(project: "Lamps", shoot: shoot, files: files, home: EditHome(library: library, event: "Day 1/2"), name: "Lamps – Edit Vlog", options: options, form: form)
+
+        // The main thread is asked for every hundredth of a second, and how long that takes is written down.
+        var last = Date(), longest = 0.0, beats = 0
+        let beat = Timer(timeInterval: 0.01, repeats: true) { _ in MainActor.assumeIsolated { longest = max(longest, Date().timeIntervalSince(last)); last = Date(); beats += 1 } }
+        RunLoop.main.add(beat, forMode: .common)
+        var began = Date()
+        let result = try await AIEdit(style: .vlog).make(job)
+        let whole = Date().timeIntervalSince(began)
+        beat.invalidate()
+        expect(result.project.pieces.count > 20 && result.project.captions.count > 200, "a long edit: \(result.project.pieces.count) pieces, \(result.project.captions.count) captions")
+        expect(beats > 10 && longest < max(0.3, whole / 4), String(format: "the main thread was held for %.2f of %.2f s, %d beats", longest, whole, beats))
+
+        // The same with a window open.
+        let done = OSAllocatedUnfairLock(initialState: false)
+        began = Date()
+        let edit = Task.detached { _ = try await AIEdit(style: .vlog).make(job); done.withLock { $0 = true } }
+        await window { !done.withLock { $0 } && Date().timeIntervalSince(began) < 30 }
+        expect(done.withLock { $0 }, "the edit stands still while a window is open")
+        try await edit.value
+        reset()
+    }
+
+    // MARK: The library on disk
+
+    @MainActor static func libraries() async throws {
+        // Two open libraries have a project of the same name. The clips say which it is, and else the one saved last.
+        let other = room.appendingPathComponent("Other.fcpbundle", isDirectory: true), first = room.appendingPathComponent("First.fcpbundle", isDirectory: true)
+        for (folder, id) in [(first, "library-8"), (other, "library-9")] { try make(library: folder, called: id) }
+        for folder in ["Spring", "Spring/Walk", "Autumn", "Autumn/Walk"].map({ first.appendingPathComponent($0) }) + ["May", "May/Walk"].map({ other.appendingPathComponent($0) }) { try store(folder) }
+        func saved(_ folder: URL, _ ago: Double, _ name: String = "CurrentVersion.fcpevent") throws {
+            let file = folder.appendingPathComponent(name)
+            if !FileManager.default.fileExists(atPath: file.path) { try Data("log".utf8).write(to: file) }
+            try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(-ago)], ofItemAtPath: file.path)
+        }
+        try saved(first.appendingPathComponent("Spring/Walk"), 500)
+        try saved(first.appendingPathComponent("Autumn/Walk"), 900)
+        try saved(other.appendingPathComponent("May/Walk"), 100)
+        func home(_ project: String, _ footage: [String] = [], _ ids: Set<String> = []) -> String? {
+            EditLibrary.home(of: project, footage: footage, ids: ids, in: [first, other]).map { "\($0.library.deletingPathExtension().lastPathComponent)/\($0.event)" }
+        }
+        expect(home("Walk", [], ["library-8"]) == "First/Spring", "the library the clips name: \(home("Walk", [], ["library-8"]) ?? "-")")
+        expect(home("Walk") == "Other/May" && home("Walk", [], ["library-7"]) == "Other/May", "without a name the one saved last: \(home("Walk") ?? "-")")
+        try saved(first.appendingPathComponent("Autumn/Walk"), 10, "CurrentVersion.fcpevent-wal")
+        expect(home("Walk", [], ["library-8"]) == "First/Autumn", "what is written beside the database counts as saved: \(home("Walk", [], ["library-8"]) ?? "-")")
+        // A project that is on disk under another name: the event with most of the footage, in the right library, and links count.
+        for (event, name) in [(other.appendingPathComponent("May"), "a.mov"), (other.appendingPathComponent("May"), "b.mov"), (first.appendingPathComponent("Spring"), "a.mov")] {
+            try FileManager.default.createDirectory(at: event.appendingPathComponent("Original Media"), withIntermediateDirectories: true)
+            try FileManager.default.createSymbolicLink(atPath: event.appendingPathComponent("Original Media/\(name)").path, withDestinationPath: "/nowhere/\(name)")
+        }
+        let both = ["Original Media/a.mov", "Original Media/b.mov"]
+        expect(home("Renamed", both) == "Other/May" && home("Renamed", both, ["library-8"]) == "First/Spring", "by its footage: \(home("Renamed", both) ?? "-"), \(home("Renamed", both, ["library-8"]) ?? "-")")
+        expect(home("New", [], ["library-9"]) == "Other/AI Edits" && EditLibrary.home(of: "Walk", footage: [], in: []) == nil, "an event of its own when nothing is known")
+        // A slash is a colon on disk, and Final Cut is given the name with the slash, or it would make a second event.
+        expect(EditLibrary.home(of: "Lamps", footage: [], in: [library]) == EditHome(library: library, event: "Day 1/2") && EditHome(library: library, event: "Day 1/2").folder.path == event.path, "an event with a slash in its name")
+
+        for (project, taken, name) in [
+            ("Lamps", [], "Lamps – Edit Tech"), ("Lamps", ["Lamps – Edit Tech"], "Lamps – Edit Tech 2"), ("Lamps", ["lamps – edit tech", "Lamps – Edit Tech 2"], "Lamps – Edit Tech 3"),
+            ("Lamps – Edit Tech 2", ["Lamps – Edit Tech", "Lamps – Edit Tech 2"], "Lamps – Edit Tech 3"), ("Lamps – Edit Vlog – Edit Tech", [], "Lamps – Edit Tech"), ("My – Edit Tech tips", [], "My – Edit Tech tips – Edit Tech"),
+            (" – Edit Tech", [], "– Edit Tech – Edit Tech"), ("  ", [], "Project – Edit Tech"), ("A/B: 50 %", ["A:B: 50 % – Edit Tech"], "A/B: 50 % – Edit Tech 2"), ("Caf\u{65}\u{301}", ["Caf\u{e9} – Edit Tech"], "Caf\u{e9} – Edit Tech 2"),
+        ] as [(String, [String], String)] {
+            expect(EditLibrary.freeName(project, .tech, taken: taken) == name, "“\(project)” becomes “\(EditLibrary.freeName(project, .tech, taken: taken))”, not “\(name)”")
+        }
+        let long = EditLibrary.freeName(String(repeating: "Lampe für Zürich ", count: 30), .vlog, taken: [])
+        expect(long.utf8.count < 200 && long.hasSuffix("Zürich Lampe fü – Edit Vlog"), "a long name is shortened: \(long)")
+
+        // Final Cut's description is looked for where it is, elsewhere in the app when it has moved, and not made up.
+        let app = room.appendingPathComponent("Final Cut.app")
+        expect(EditLibrary.description(in: app) == nil && EditLibrary.description(in: nil) == nil, "no description")
+        for place in ["Zebra.framework/Versions/A/Resources", "Interchange.framework/Versions/A/Resources"] {
+            let folder = app.resolvingSymlinksInPath().appendingPathComponent("Contents/Frameworks/\(place)")
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try Data().write(to: folder.appendingPathComponent("FCPXMLv1_11.dtd"))
+            expect(EditLibrary.description(in: app)?.resolvingSymlinksInPath().path == folder.appendingPathComponent("FCPXMLv1_11.dtd").path, "the description in \(place): \(EditLibrary.description(in: app)?.path ?? "-")")
+        }
+    }
+
+    /// Project files with a mistake in them. Without Final Cut's description they have to be caught as well.
+    @MainActor static func mistakes() async throws {
+        reset()
+        let good = try await run(.vlog) { $0.captions = true; $0.leaveCuts = true }.document
+        func refused(_ old: String, _ new: String) async -> String {
+            let bad = good.replacingOccurrences(of: old, with: new, options: .regularExpression, range: good.range(of: old, options: .regularExpression))
+            return bad == good ? "nothing was changed" : await fault { try EditLibrary.check(bad, against: nil) }
+        }
+        for (what, old, new, said) in [
+            ("not closed", "</spine>", "", "mismatch"), ("a clip without its file", "ref=\"a1\"", "ref=\"a7\"", "asset-clip points to a7"), ("a clip that points to a format", "ref=\"a1\"", "ref=\"r1\"", "asset-clip points to r1"),
+            ("a format that is missing", "sequence format=\"r1\"", "sequence format=\"r9\"", "sequence points to r9"), ("two of a name", "asset id=\"a2\"", "asset id=\"a1\"", "a1 is there twice"),
+            ("a time that is none", "duration=\"[0-9]+/[0-9]+s\" (enabled|tcFormat)", "duration=\"12/0s\" $1", "“12/0s”"), ("a clip of no length", "duration=\"[0-9]+/[0-9]+s\" (enabled|tcFormat)", "duration=\"0s\" $1", "without a length"),
+            ("a hole in the storyline", "<asset-clip ref=\"a2\" offset=\"[^\"]*\"", "<asset-clip ref=\"a2\" offset=\"999s\"", "a clip at 999.000 s"), ("no clips", "(?s)<spine>.*</spine>", "<spine/>", "no clips in it"),
+        ] {
+            let fault = await refused(old, new)
+            expect(fault.contains(said), "\(what): \(fault)")
+        }
+        let other = await fault { try EditLibrary.check("<html/>", against: nil) }, wild = await fault { try EditLibrary.check(good.replacingOccurrences(of: "Lamps", with: "La\u{1}mps"), against: nil) }
+        expect(other.contains("not a project file") && !wild.isEmpty, "something else altogether: \(other) \(wild)")
+        if let form {
+            let odd = await fault { try EditLibrary.check(good.replacingOccurrences(of: "tcFormat=", with: "tcFormmat="), against: form) }
+            expect(odd.contains("tcFormmat") && odd.count <= 100, "a word the description does not know: \(odd)")
+        }
+        let homeless = AIEdit.homeless(good), wrong = await fault { try EditLibrary.check(homeless, against: form) }
+        expect(!homeless.contains("import-options") && wrong.isEmpty, "a file without its library: \(wrong)")
+    }
+
+    /// Handing a file over, with everything Final Cut can do about it.
+    @MainActor static func handing() async throws {
+        let home = EditHome(library: library, event: "Day 1/2"), file = room.appendingPathComponent("any.fcpxml")
+        try Data().write(to: file)
+        func arrive(_ name: String, after seconds: Double) { Task { await sleep(seconds); try? store(home.folder.appendingPathComponent(name)) } }
+        @Sendable func hand(_ name: String, within seconds: Double = 1.5, _ editor: EditLibrary.Editor) async -> EditLibrary.Handover { await EditLibrary.hand(file, name, to: home, through: editor, within: seconds) }
+        let start = Date()
+        async let closed = hand("H1", .init(isRunning: { false }, blocking: { nil }, take: { _ in expect(false, "a closed Final Cut was given a file") }))
+        async let taken = hand("H/2", .init(isRunning: { true }, blocking: { nil }, take: { _ in arrive("H:2", after: 0.6) }))
+        // Should no answer come at all, the wait still ends.
+        async let stuck = hand("H3", .init(isRunning: { true }, blocking: { "its “Media Import” window" }, take: { _ in await sleep(60) }))
+        // It said no, because it was busy, and took the project in all the same.
+        async let late = hand("H4", within: 8, .init(isRunning: { true }, blocking: { nil }, take: { _ in arrive("H4", after: 1.2); throw CaptionError("timed out") }))
+        async let refused = hand("H5", .init(isRunning: { true }, blocking: { nil }, take: { _ in throw CaptionError("no") }))
+        async let quit = hand("H6", within: 5, .init(isRunning: { Date().timeIntervalSince(start) < 1 }, blocking: { nil }, take: { _ in }))
+        let ends = await [closed, taken, stuck, late, refused, quit]
+        expect(ends == [.closed, .arrived, .waiting("its “Media Import” window"), .arrived, .refused, .closed], "closed, taken in, a window open, a refusal that was none, refused, closed over it: \(ends)")
+
+        // The files of an edit: a second one in the same minute gets names of its own, and where Movies is closed there is another place.
+        reset()
+        var result = try await run(.tech)
+        result.project.name = "Lamps 5/6: new"
+        let movies = room.appendingPathComponent("Movies/AI Edits"), date = Date(timeIntervalSince1970: 1_800_000_000)
+        let one = try await AIEdit.keep(result, in: [movies], date: date), two = try await AIEdit.keep(result, in: [movies], date: date)
+        expect(one.lastPathComponent.hasPrefix("Lamps 5-6- new 20") && two.lastPathComponent == one.lastPathComponent + " 2" && one.deletingLastPathComponent().path == movies.path, "two edits in a minute: \(one.lastPathComponent), \(two.lastPathComponent)")
+        expect((try? String(contentsOf: two.appendingPathExtension("fcpxml"), encoding: .utf8)) == result.document && (try? String(contentsOf: two.appendingPathExtension("txt"), encoding: .utf8)) == result.report.text, "both files are there")
+        let shut = room.appendingPathComponent("Shut")
+        try FileManager.default.createDirectory(at: shut, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o500])
+        let spare = try await AIEdit.keep(result, in: [shut.appendingPathComponent("AI Edits"), movies], date: date)
+        expect(spare.lastPathComponent == one.lastPathComponent + " 3", "kept in the other place: \(spare.path)")
+        let nowhere = await fault { _ = try await AIEdit.keep(result, in: [shut.appendingPathComponent("AI Edits")], date: date) }
+        expect(nowhere.hasPrefix("The cut is done, but its files could not be saved."), "no place at all: \(nowhere)")
+
+        // Copying a selection: what comes is taken, and what was there before never is.
+        let board = NSPasteboard.withUniqueName(), type = NSPasteboard.PasteboardType(finalCutClipboardType)
+        defer { board.releaseGlobally() }
+        board.clearContents()
+        board.setData(Data(repeating: 1, count: 2000), forType: type)
+        let nothing = try await AIEdit.taken(from: board, within: 1) {}
+        expect(nothing == nil, "an old copy was taken for the new one")
+        let copied = try await AIEdit.taken(from: board) {
+            board.clearContents()
+            Task { @MainActor in await sleep(0.3); board.setData(Data(repeating: 2, count: 3000), forType: type) }
+        }
+        expect(copied == Data(repeating: 2, count: 3000), "a copy that takes a moment: \(copied?.count ?? 0) bytes")
+    }
+
+    // MARK: Commands
+
+    /// For how long nobody has touched the keyboard, which is asked from other threads too.
+    static var idle: Double { get { untouched.withLock { $0 } } set { untouched.withLock { $0 = newValue } } }
+    private static let untouched = OSAllocatedUnfairLock(initialState: 3.0)
+    /// Whether Final Cut is open, and how long it takes over an import.
+    @MainActor static var isOpen = true
+    @MainActor static var takes = 0.2
+    /// What is chosen in the window, and what the window was told.
+    @MainActor static var chosen: EditOptions?
+    @MainActor static var subjects = [EditDialog.Subject]()
+    /// Final Cut as an app, where its description of project files is looked for.
+    nonisolated(unsafe) static var application: URL?
+    @MainActor static let pasteboard = NSPasteboard.withUniqueName()
+
+    /// The helper, with its commands as Final Cut's Services menu gives them.
+    @MainActor struct Helper {
+        let service = CaptionService()
+        private let error = AutoreleasingUnsafeMutablePointer<NSString?>(UnsafeMutablePointer<NSString?>.allocate(capacity: 1))
+
+        init(_ change: @escaping (inout AIEdit) -> Void = { _ in }) {
+            service.newEdit = { style in
+                var edit = AIEdit(style: style)
+                edit.idle = { idle }
+                edit.ask = { _, subject, _ in subjects.append(subject); return chosen }
+                edit.editor = .init(isRunning: { isOpen }, blocking: { nil }, take: { try await takeIn($0, after: takes) })
+                change(&edit)
+                return edit
+            }
+        }
+
+        func edit(_ style: String = "tech") { service.aiEdit(pasteboard, userData: style, error: error) }
+        func caption() { service.quoteCaptions(pasteboard, userData: nil, error: error) }
+        func balance() { service.balanceAudio(pasteboard, userData: "music", error: error) }
+        func customize() { service.customizeCaptions(pasteboard, userData: "style", error: error) }
+    }
+
+    @MainActor static func has(_ text: String) -> Bool { Notice.said.contains { $0.contains(text) } }
+    /// The last message. How long the cut came out is for other checks to say.
+    @MainActor static func last() -> String { (Notice.said.last ?? "").replacingOccurrences(of: "0:[0-9][0-9] from 1:00", with: "x from 1:00", options: .regularExpression) }
+    /// The files of the edits, and the new projects in the event.
+    static func kept() -> [String] { ((try? FileManager.default.contentsOfDirectory(atPath: EditReport.folder.path)) ?? []).filter { !$0.hasPrefix(".") }.sorted() }
+    static func projects() -> [String] { EditLibrary.projects(in: event).filter { $0 != "Lamps" }.sorted() }
+    static func report() -> String { kept().last { $0.hasSuffix(".txt") }.flatMap { try? String(contentsOf: EditReport.folder.appendingPathComponent($0), encoding: .utf8) } ?? "" }
+
+    /// Everything as it is before a command, and nothing of the edits before.
+    @MainActor static func begin() {
+        reset()
+        (Notice.said, idle, isOpen, takes, application) = ([], 3, true, 0.2, nil)
+        chosen = EditOptions(mind: .claude, balance: false)
+        for name in projects() { try? FileManager.default.removeItem(at: event.appendingPathComponent(name)) }
+        try? FileManager.default.removeItem(at: EditReport.folder)
+    }
+
+    /// Final Cut with the two recordings end to end in its timeline. Their files are inside the library, which it has open for as
+    /// long as what this gives back is kept.
+    static func open() throws -> FileHandle {
+        StandIn.project = "Lamps"
+        StandIn.clips = footage.indices.map { index in
+            var clip = MixClip(id: "clip-\(index + 1)", name: "IMG_\(index + 1)", row: .main, start: index * 900, frames: 900)
+            let path = "Original Media/lamp-\(index + 1).wav"
+            var media = MediaReference()
+            (media.relativePath, media.fileSize) = (path, (try? FileManager.default.attributesOfItem(atPath: event.appendingPathComponent(path).path)[.size] as? NSNumber)?.int64Value)
+            clip.media = media
+            return clip
+        }
+        return try FileHandle(forReadingFrom: library.appendingPathComponent("CurrentVersion.flexolibrary"))
+    }
+
+    /// An edit from the menu to the new project, and the other commands meanwhile.
+    @MainActor static func commands() async throws {
+        let timeline = try open(), helper = Helper()
+        defer { try? timeline.close() }
+
+        // From the command to the new project.
+        begin()
+        helper.edit()
+        await comes("an edit from beginning to end: \(Notice.said)") { has("is ready") }
+        expect(Notice.said.dropLast() == ["Edit Tech: reading “Lamps”…", "Edit Tech: Claude is reading what was said. This takes a minute or two…", "Edit Tech: handing “Lamps – Edit Tech” to Final Cut…"]
+            && last() == "“Lamps – Edit Tech” is ready: x from 1:00. It is in the event “Day 1/2”.", "what was on the screen: \(Notice.said)")
+        expect(projects() == ["Lamps – Edit Tech"] && kept().count == 2 && kept().allSatisfy { $0.hasPrefix("Lamps – Edit Tech 20") }, "the project and its files: \(projects()) \(kept())")
+        expect(subjects.last.map { $0.clips == 2 && $0.seconds == 60 && $0.isWhole && $0.name == "Lamps – Edit Tech" && $0.takes == 150 } ?? false, "what the window says: \(subjects)")
+        expect(Notice.passing, "the last message goes by itself")
+
+        // While the timeline is read, everything else waits. That it is, is there to be read all the time.
+        begin()
+        put("0.8", "slow")
+        helper.edit()
+        helper.caption(); helper.balance(); helper.customize()
+        expect(Notice.said == Array(repeating: "Edit Tech is reading the timeline. Try again in a moment.", count: 3), "other commands while it reads: \(Notice.said)")
+        // A command that was let through opens its window as soon as this turn is over. No check shows one.
+        if Notice.said.count != 3 { print("Stopped, or a window would open."); exit(1) }
+        await comes("it says that it reads: \(Notice.said)") { has("reading “Lamps”") }
+        expect(!Notice.passing, "it says that it reads: \(Notice.said)")
+        // From then on captions and balances are made as always, and the edit says how far it is when it is asked.
+        put("1", "thinks")
+        await comes("it goes on: \(Notice.said)") { has("Claude is reading") }
+        Notice.said = []
+        helper.caption()
+        await comes("a caption while Claude reads: \(Notice.said)", within: 3) { has("Added") }
+        helper.edit("vlog"); helper.edit()
+        expect(Notice.said.suffix(2) == ["Edit Tech: Claude is reading what was said. This takes a minute or two… Choose Edit Vlog when that is done.", "Edit Tech: Claude is reading what was said. This takes a minute or two… Choose Edit Tech once more to stop it."], "asked how far it is: \(Notice.said)")
+        // A caption that is being made when the cut is done comes first.
+        CaptionWorkflow.work = { await sleep(1.6); return "Added late" }
+        helper.caption()
+        await comes("the new project waits for a caption: \(Notice.said) \(projects())") { has("Added late") }
+        expect(!has("handing") && projects().isEmpty, "the new project waits for a caption: \(Notice.said) \(projects())")
+        // Nor is the caption's own message wiped off at once. It stays for two and a half seconds.
+        let made = Date()
+        await comes("and comes after it: \(Notice.said)") { has("handing") }
+        expect(Date().timeIntervalSince(made) > 2.2 && Notice.said.suffix(2).first == "Added late", "the caption's message was there for \(Date().timeIntervalSince(made)) s: \(Notice.said)")
+        await comes("and comes after it: \(Notice.said)") { has("is ready") }
+        CaptionWorkflow.work = { "Added" }
+
+        // Chosen twice more, it stops. Nothing is left running and nothing is left behind, and the next edit can begin.
+        begin()
+        put("", "hang")
+        helper.edit()
+        await comes("it runs: \(Notice.said)") { !got("pid").isEmpty && has("Claude is reading") }
+        Notice.said = []
+        helper.edit(); helper.edit()
+        expect(Notice.said.last == "Stopping Edit Tech…", "it is told to stop: \(Notice.said)")
+        helper.edit()
+        expect(Notice.said.last == "Edit Tech is stopping. One moment.", "and asked again meanwhile: \(Notice.said)")
+        await comes("it stopped: \(Notice.said)", within: 5) { has("Edit Tech stopped. Nothing was changed, and what was heard so far is kept.") }
+        expect(kill(pid_t(got("pid").trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0, 0) != 0 && projects().isEmpty && kept().isEmpty && leftovers().isEmpty, "nothing is left of it: \(projects()) \(kept()) \(leftovers())")
+
+        // Stopped while it reads: no window comes up any more.
+        begin()
+        put("5", "slow")
+        let asked = subjects.count
+        helper.edit("vlog")
+        await comes("it reads: \(Notice.said)") { has("reading “Lamps”") }
+        helper.edit("vlog"); helper.edit("vlog")
+        await comes("stopped while it reads: \(Notice.said)", within: 3) { Notice.said.last == "Edit Vlog stopped. Nothing was changed." }
+        expect(subjects.count == asked, "a window after the end")
+
+        // A hand on the keyboard or the mouse: the import waits for it, says so, and can still be stopped.
+        begin()
+        idle = 0.5
+        helper.edit()
+        await comes("it waits: \(Notice.said)") { has("the cut is done and goes to Final Cut in a moment…") }
+        await sleep(0.7)
+        expect(!has("handing") && projects().isEmpty, "it did not wait: \(Notice.said)")
+        helper.edit(); helper.edit()
+        await comes("stopped at the last moment: \(Notice.said)", within: 3) { Notice.said.last == "Edit Tech stopped. Nothing was changed." }
+        expect(projects().isEmpty && kept().isEmpty, "it was not stopped: \(projects()) \(kept())")
+
+        // Cancelled in the window: nobody is asked anything.
+        begin()
+        chosen = nil
+        helper.edit()
+        await comes("cancelled: \(Notice.said)") { has("Cancelled. Nothing was changed.") }
+        expect(got("cut.calls").isEmpty, "cancelled: \(Notice.said)")
+
+        // Once Final Cut has the file there is nothing to stop, and the other commands wait.
+        begin()
+        takes = 1.5
+        helper.edit()
+        await comes("it hands the project over: \(Notice.said)") { has("handing") }
+        Notice.said = []
+        helper.caption(); helper.edit(); helper.edit(); helper.edit()
+        expect(Notice.said == ["Edit Tech is handing its project to Final Cut. Try again in a moment."] + Array(repeating: "Edit Tech: handing “Lamps – Edit Tech” to Final Cut…", count: 3), "commands during that: \(Notice.said)")
+        await comes("it was not stopped: \(Notice.said)") { has("is ready") }
+        expect(projects() == ["Lamps – Edit Tech"], "it was not stopped: \(Notice.said)")
+    }
+
+    /// An edit that ends in another way than planned, and what is said about it.
+    @MainActor static func endings() async throws {
+        let timeline = try open(), helper = Helper()
+        defer { try? timeline.close() }
+
+        // A project of that name turns up while Claude reads: the new one gets another name, in its file and in its report too.
+        begin()
+        put("0.6", "thinks")
+        helper.edit()
+        await comes("it runs: \(Notice.said)") { has("Claude is reading") }
+        try store(event.appendingPathComponent("Lamps – Edit Tech"))
+        await comes("a name that was taken meanwhile: \(Notice.said) \(projects())") { has("“Lamps – Edit Tech 2” is ready") }
+        expect(projects() == ["Lamps – Edit Tech", "Lamps – Edit Tech 2"], "a name that was taken meanwhile: \(Notice.said) \(projects())")
+        expect(kept().allSatisfy { $0.hasPrefix("Lamps – Edit Tech 2 20") } && report().contains("Lamps – Edit Tech 2"), "its files: \(kept())")
+
+        // Final Cut was closed meanwhile. The cut is not lost, and both the message and the report say where it is.
+        begin()
+        isOpen = false
+        helper.edit()
+        await comes("Final Cut is closed: \(Notice.said)") { has("The cut is done") }
+        expect(last() == "The cut is done (x from 1:00), but Final Cut is closed. Open the project file in Movies › AI Edits to import it." && !has("handing"), "Final Cut is closed: \(Notice.said)")
+        expect(report().hasPrefix("NOT IN FINAL CUT YET: Final Cut is closed.") && report().contains(EditReport.folder.path) && report().contains("“I would not buy it again, honestly.”"), "the report says so first: \(report().prefix(300))")
+
+        // The project file has a mistake in it, here because Final Cut's description allows nothing. It never gets to Final Cut,
+        // and still nothing is lost.
+        begin()
+        let strict = room.appendingPathComponent("Strict.app"), rules = strict.appendingPathComponent("Contents/Frameworks/Interchange.framework/Versions/A/Resources")
+        try FileManager.default.createDirectory(at: rules, withIntermediateDirectories: true)
+        try Data("<!ELEMENT html EMPTY>".utf8).write(to: rules.appendingPathComponent("FCPXMLv1_11.dtd"))
+        application = strict
+        helper.edit()
+        await comes("a project file with a mistake: \(Notice.said)") { has("The cut is done") }
+        expect(last() == "The cut is done (x from 1:00), but its project file has a mistake in it, so Final Cut did not get it. The report lists every cut." && !has("handing") && projects().isEmpty, "a project file with a mistake: \(Notice.said)")
+        expect(kept().count == 2 && report().hasPrefix("NOT IN FINAL CUT YET: its project file has a mistake in it") && report().contains("\nThe mistake: ") && report().contains("“I would not buy it again, honestly.”"), "the report is there all the same: \(kept()) \(report().prefix(300))")
+
+        // The drive with the library was unplugged, or the one with the footage.
+        for (there, said) in [(library, "the library “Home” is not where it was. Open the project file in Movies › AI Edits to import it."), (files()[1], "the drive with the footage is not connected. Connect it, then open the project file in Movies › AI Edits.")] {
+            begin()
+            put("0.6", "thinks")
+            helper.edit()
+            await comes("it runs: \(Notice.said)") { has("Claude is reading") }
+            let away = room.appendingPathComponent("Away")
+            try FileManager.default.moveItem(at: there, to: away)
+            await comes("a drive is away: \(Notice.said)") { has("The cut is done") }
+            expect(last() == "The cut is done (x from 1:00), but \(said)" && !has("handing"), "a drive is away: \(Notice.said)")
+            expect(!FileManager.default.fileExists(atPath: there.path), "something is made in its place")
+            try FileManager.default.moveItem(at: away, to: there)
+        }
+
+        // A tool that fails: one message, with what to do.
+        begin()
+        complain("Not logged in · Please run /login")
+        let failed = EditJudge.Trouble(mind: .claude, kind: .sign(app: nil)).localizedDescription
+        helper.edit()
+        await comes("a tool that fails: \(Notice.said)") { has(failed + " What was heard is kept: choose Edit Tech again to ask once more.") }
+
+        // It fails just after a caption was made. What the caption has to say is read first.
+        begin()
+        complain("Not logged in · Please run /login")
+        put("0.6", "thinks")
+        helper.edit()
+        await comes("it runs: \(Notice.said)") { has("Claude is reading") }
+        helper.caption()
+        await comes("a caption shortly before the end: \(Notice.said)") { Notice.said.last == "Added" }
+        let added = Date()
+        await comes("and then the end: \(Notice.said)") { has("What was heard is kept") }
+        expect(Date().timeIntervalSince(added) > 2.2 && Notice.said.suffix(2).first == "Added", "the caption's message was there for \(Date().timeIntervalSince(added)) s: \(Notice.said)")
+
+        // A day out is not cut without somebody to judge what was said, and the message says what is missing.
+        begin()
+        put("{\"loggedIn\": false}", "signed.json"); put("Not logged in", "signed.txt")
+        helper.edit("vlog")
+        await comes("nobody to ask: \(Notice.said)") { has("Edit Vlog goes by what was said, and needs Claude Code or Codex to judge that. " + failed) }
+
+        // No edit begins while a balance or a caption runs.
+        begin()
+        CaptionWorkflow.work = { await sleep(0.4); return "Added" }
+        helper.caption(); helper.edit()
+        expect(Notice.said == ["A caption is being made. Choose the command again in a moment."], "an edit during a caption: \(Notice.said)")
+        await comes("the caption is made: \(Notice.said)") { has("Added") }
+        expect(!has("reading"), "the caption is made: \(Notice.said)")
+        helper.balance(); helper.edit("vlog")
+        expect(has("A balance is running. Choose Edit Vlog when it has finished."), "an edit during a balance: \(Notice.said)")
+        Notice.passing = false
+        await comes("the balance ends: \(Notice.said)") { Notice.passing }
+
+        // Stopped at the very last moment before the import: Final Cut gets nothing any more. A moment later it is too late, and
+        // what is said is still true.
+        for isLate in [false, true] {
+            begin()
+            var ending = helper.service.newEdit(.tech), run: Task<String, Error>?, told = "", looks = 0
+            ending.isBusy = { if !isLate { run?.cancel() }; return false }
+            ending.borrows = { if isLate, $0 == .importing { run?.cancel() } }
+            ending.editor.isRunning = { looks += 1; return true }
+            run = Task { [ending] in try await ending.run() }
+            let stopped = await fault { told = try await run?.value ?? "" }
+            expect(isLate ? told.contains("is ready") && projects().count == 1 && looks < 5 : stopped == "stopped" && projects().isEmpty && kept().isEmpty, "stopped \(isLate ? "too late" : "at the last moment"): \(stopped)\(told) \(projects()) \(kept()), \(looks) looks at Final Cut")
+        }
+
+        // A rehearsal works everything out and writes it down. Final Cut gets nothing.
+        begin()
+        var rehearsal = helper.service.newEdit(.tech)
+        rehearsal.rehearsal = room.appendingPathComponent("Rehearsal")
+        rehearsal.editor.take = { _ in expect(false, "Final Cut got a rehearsal") }
+        let told = try await rehearsal.run(), files = try FileManager.default.contentsOfDirectory(atPath: rehearsal.rehearsal!.path).sorted()
+        expect(told.hasPrefix("Rehearsed: 0:") && told.hasSuffix(" of 1:00 would stay") && files == ["edit.fcpxml", "edit.txt", "timeline.archive"] && kept().isEmpty, "a rehearsal: \(told) \(files) \(kept())")
+
+        // A tool that will not end is left behind after a while, and the next command is for a new helper. Whatever the old one
+        // still does is ignored.
+        begin()
+        put("", "stubborn")
+        helper.service.stopsWithin = 1
+        helper.edit()
+        await comes("it runs: \(Notice.said)") { !got("pid").isEmpty && has("Claude is reading") }
+        helper.edit(); helper.edit()
+        await comes("it is given up on: \(Notice.said)", within: 5) { has("Edit Tech stopped. Nothing was changed, and what was heard so far is kept.") }
+        await makesWay(helper)
+        kill(pid_t(got("pid").trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0, SIGKILL)
+        await sleep(0.7)
+        expect(!has("stopped") && !has("handing") && projects().isEmpty && kept().isEmpty, "the one left behind goes on: \(Notice.said) \(projects())")
+    }
+
+    /// When the helper goes, and when it must not.
+    @MainActor static func leaving() async throws {
+        let timeline = try open(), helper = Helper()
+        defer { try? timeline.close() }
+
+        // It goes a while after the last command. An edit can take longer than that, and is not left in the middle. Nor is the
+        // message at its end, which stays on the screen until somebody is at the Mac.
+        begin()
+        CaptionService.linger = 0.3
+        put("1", "thinks")
+        idle = 100
+        helper.edit()
+        await comes("it runs: \(Notice.said)") { has("Claude is reading") }
+        helper.caption()
+        await comes("a caption meanwhile: \(Notice.said)") { has("Added") }
+        await comes("an edit nobody sees: \(Notice.said)") { has("is ready") }
+        expect(Host.quits == 0, "the helper went in the middle of an edit")
+        await sleep(1)
+        expect(Host.quits == 0 && !Notice.passing, "it went before anybody could read the end: \(Notice.said)")
+        idle = 0
+        await comes("somebody is back: \(Notice.said)", within: 3) { Notice.passing }
+        expect(has("is ready"), "somebody is back: \(Notice.said)")
+        CaptionService.linger = 900
+
+        // The system's sound reader stands still. The edit comes to its end without it, and the next command is for a new helper.
+        // A caption that began before that end would not come back, and the cut would wait for it.
+        begin()
+        chosen = EditOptions(mind: .claude, balance: true)
+        idle = 0
+        let deaf = Helper { $0.standstill = 0.3; $0.measure = { _, _, _, _ in await standStill(); return .nothing } }
+        deaf.edit()
+        await comes("a reader that stands still: \(Notice.said)") { has("goes to Final Cut in a moment") }
+        deaf.caption()
+        expect(Notice.said.last == "Edit Tech is running. Choose the command again when it has finished.", "a caption after that: \(Notice.said)")
+        idle = 3
+        await comes("the edit after that: \(Notice.said)") { has("is ready") }
+        await makesWay(deaf)
+    }
+
+    /// After something that does not come back no command begins in this helper. It says so, and goes.
+    @MainActor static func makesWay(_ helper: Helper, line: Int = #line) async {
+        (Notice.said, Host.quits) = ([], 0)
+        helper.edit(); helper.caption(); helper.balance(); helper.customize()
+        expect(Notice.said == Array(repeating: "FCP Audio Master has to restart. Choose the command again in a few seconds.", count: 4), "commands after that: \(Notice.said)", line: line)
+        // A command that was let through opens its window as soon as this turn is over. No check shows one.
+        if Notice.said.count != 4 { print("Stopped, or a window would open."); exit(1) }
+        await comes("the helper stays", within: 5, line: line) { Host.quits == 1 }
+    }
+
+    @MainActor static func main() async throws {
+        guard NSHomeDirectory().hasPrefix("/tmp") || NSHomeDirectory().hasPrefix("/private/tmp") else { print("Set HOME and CFFIXED_USER_HOME to a folder in /tmp first."); exit(2) }
+        let parts: [(name: String, check: @MainActor () async throws -> Void)] = [
+            ("edits", edits), ("troubles", troubles), ("listening", listening), ("manners", manners), ("libraries", libraries), ("mistakes", mistakes), ("handing", handing), ("commands", commands), ("endings", endings), ("leaving", leaving),
+        ]
+        // The rules of the styles are read from beside the program, as from the app.
+        for name in ["edit-tech.md", "edit-vlog.md", "edit-model.json"] {
+            let place = Bundle.main.bundleURL.appendingPathComponent(name)
+            if !FileManager.default.fileExists(atPath: place.path) { try Data(contentsOf: URL(fileURLWithPath: "Helper/Resources/\(name)")).write(to: place) }
+        }
+        guard let only = CommandLine.arguments.dropFirst().first else {
+            let runs = try parts.map { part in
+                let run = Process(), home = NSHomeDirectory() + "/" + part.name
+                try FileManager.default.createDirectory(atPath: home, withIntermediateDirectories: true)
+                run.executableURL = Bundle.main.executableURL
+                run.arguments = [part.name]
+                run.environment = ProcessInfo.processInfo.environment.merging(["HOME": home, "CFFIXED_USER_HOME": home]) { $1 }
+                try run.run()
+                return run
+            }
+            for run in runs { run.waitUntilExit() }
+            let failed = zip(parts, runs).filter { $1.terminationStatus != 0 }.map(\.0.name)
+            print(failed.isEmpty ? "All checks of whole edits passed." : "Checks of whole edits failed: \(failed.joined(separator: ", ")).")
+            exit(failed.isEmpty ? 0 : 1)
+        }
+        guard let part = parts.first(where: { $0.name == only }) else { print("There is no part called \(only)."); exit(2) }
+        let host = Host()
+        NSApplication.shared.delegate = host
+        try? FileManager.default.removeItem(at: room)
+        try make(library: library, called: "library-1")
+        for folder in [event, event.appendingPathComponent("Lamps")] { try store(folder) }
+        try FileManager.default.createDirectory(at: event.appendingPathComponent("Original Media"), withIntermediateDirectories: true)
+        for (index, lines) in footage.enumerated() {
+            try write(lines, to: event.appendingPathComponent("Original Media/lamp-\(index + 1).wav"))
+            EditListener.remember(hearing(lines), as: AIEdit.key("media-\(index + 1)"))
+        }
+        try writeTools()
+        // Where sound is put down for the recognizers is cleared of old files now and then. Not on the Mac this runs on.
+        Transcriber.folder = room
+        // What the helper says goes into its settings as well, and macOS keeps those of a program like this one in the real home
+        // folder, whatever HOME says. Here nothing is written there.
+        if let write = class_getInstanceMethod(UserDefaults.self, NSSelectorFromString("setObject:forKey:")) {
+            let nothing: @convention(block) (AnyObject, AnyObject?, NSString) -> Void = { _, _, _ in }
+            method_setImplementation(write, imp_implementationWithBlock(nothing))
+        }
+        UserDefaults.standard.register(defaults: ["claudeTool": desk.appendingPathComponent("claude").path, "codexTool": desk.appendingPathComponent("codex").path, "openReport": false])
+        do { try await part.check() } catch { expect(false, "\(only) ended early: \(error.localizedDescription)") }
+        // A tool that is asked whether it is signed in may answer, also when the edit was stopped meanwhile. After that nothing is left.
+        await comes("left behind: \(leftovers())", within: 8) { leftovers().isEmpty }
+        pasteboard.releaseGlobally()
+        exit(failures == 0 ? 0 : 1)
+    }
+}

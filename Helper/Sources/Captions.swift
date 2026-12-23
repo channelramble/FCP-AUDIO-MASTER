@@ -83,13 +83,14 @@ enum CaptionBuilder {
     /// Below this confidence the recognizer's timing for a word is loose, as with a quiet or distant voice.
     static let unsure = 0.35
 
-    /// The recognizer's tokens as words. Punctuation that arrives as its own token belongs to the word before it.
+    /// The recognizer's tokens as words. Punctuation that arrives as its own token belongs to the word before it, but "&" is a
+    /// word.
     static func tidy(_ words: [SpokenWord]) -> [SpokenWord] {
         var all = [SpokenWord]()
         for word in words {
             let text = word.text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !text.isEmpty else { continue }
-            if !text.contains(where: { $0.isLetter || $0.isNumber }), var last = all.popLast() {
+            if text != "&", !text.contains(where: { $0.isLetter || $0.isNumber }), var last = all.popLast() {
                 last.text += text
                 last.end = max(last.end, word.end)
                 all.append(last)
@@ -207,6 +208,12 @@ enum CaptionBuilder {
         words.map { written($0.text) }.reduce(into: "") { line, word in line += (line.isEmpty ? "" : gap(line, word)) + word }
     }
 
+    /// The beginning of a caption, with a capital letter. An iPhone keeps its small one.
+    static func opened(_ text: String) -> String {
+        guard let first = text.first, first.isLowercase, !text.prefix(while: { $0 != " " }).contains(where: \.isUppercase) else { return text }
+        return first.uppercased() + text.dropFirst()
+    }
+
     /// What stands between two words: a space, and nothing between two Chinese or Japanese characters. Korean has spaces.
     private static func gap(_ left: String, _ right: String) -> String {
         func spaceless(_ letter: Unicode.Scalar?) -> Bool {
@@ -274,11 +281,8 @@ enum CaptionBuilder {
 
         var result = [CaptionTitle]()
         for (index, group) in groups.enumerated() where spans[index].start < clipFrames && spans[index].end > spans[index].start {
-            var words = text(group)
-            if index == 0, let first = words.first, first.isLowercase {
-                words = first.uppercased() + words.dropFirst()
-            }
-            result.append(CaptionTitle(text: quoted(words, inched: true), startFrame: spans[index].start, frames: spans[index].end - spans[index].start))
+            let words = text(group)
+            result.append(CaptionTitle(text: quoted(index == 0 ? opened(words) : words, inched: true), startFrame: spans[index].start, frames: spans[index].end - spans[index].start))
         }
         return result
     }
