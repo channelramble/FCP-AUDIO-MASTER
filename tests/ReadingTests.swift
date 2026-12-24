@@ -272,10 +272,12 @@ import os
         for (name, url, isPlain) in files {
             let asset = SoundReader.open(url), track = try await asset.loadTracks(withMediaType: .audio)[0], channels = await SoundReader.channels(of: [track]) ?? 1
             // Everything, the beginning, a stretch between two samples, one before the late sound, one past the end, and one behind it.
-            // At 44.1 kHz the last but one begins 1/160 of a sample before one and ends as much behind another.
-            func time(_ seconds: Double) -> CMTime { CMTime(value: Int64((seconds * 48_000).rounded()), timescale: 48_000) }
-            for (from, length) in [(nil, 0), (0, 0.9), (0.30297, 1.9), (0.1, 0.4), (1.9, 3), (36_997 / 48_000, 10_006 / 48_000), (5, 1)] as [(Double?, Double)] {
-                let range = from.map { CMTimeRange(start: time($0), duration: time(length)) }
+            // Then two for 44.1 kHz, which begin a hair before a sample and end as much behind another: 1/160 of one, and 1/16,000. And one
+            // with half a sample too much before the late sound.
+            func stretch(_ from: Int64, _ length: Int64, _ steps: Int32) -> CMTimeRange { CMTimeRange(start: CMTime(value: from, timescale: steps), duration: CMTime(value: length, timescale: steps)) }
+            for range in [nil, stretch(0, 900, 1000), stretch(30_297, 190_000, 100_000), stretch(100, 400, 1000), stretch(1900, 3000, 1000), stretch(5, 1, 1),
+                          stretch(36_997, 10_006, 48_000), stretch(487_567_999, 23_552_002, 705_600_000), stretch(13, 150_000, 96_000)] as [CMTimeRange?] {
+                let place = range.map { "\($0.start.seconds) s" } ?? "the beginning"
                 func all<Sample>(_ sound: SoundTrack<Sample>?) -> [Sample] { var samples = [Sample](); while let piece = sound?.next() { samples += piece }; return samples }
                 taken.withLock { $0 = [] }
                 let whole = all(try? SoundTrack<Int16>(track, of: asset, in: range)), wanted = try decoded(track, asset, range, channels: nil, as: Int16.self)
@@ -283,11 +285,11 @@ import os
                 // The system's decoder does not make the same of a film at another speed each time.
                 guard isPlain else { continue }
                 let off = whole.count == wanted.count ? zip(whole, wanted).map { abs(Int($0) - Int($1)) }.max() ?? 0 : -1
-                expect(off == 0 || off == 1, "\(name), from \(from.map { "\($0) s" } ?? "the beginning"): \(whole.count) samples, not \(wanted.count), up to \(off) steps apart")
+                expect(off == 0 || off == 1, "\(name), from \(place): \(whole.count) samples, not \(wanted.count), up to \(off) steps apart")
                 guard channels < 3 else { continue }
                 let joined = all(try? SoundTrack<Float>(track, of: asset, in: range, channels: 1)), mix = try decoded(track, asset, range, channels: 1, as: Float.self)
                 let apart = joined.count == mix.count ? zip(joined, mix).map { abs($0 - $1) }.max() ?? 0 : 1
-                expect(apart < 1e-6, "\(name) as one channel, from \(from.map { "\($0) s" } ?? "the beginning"): \(joined.count) samples, not \(mix.count), up to \(apart) apart")
+                expect(apart < 1e-6, "\(name) as one channel, from \(place): \(joined.count) samples, not \(mix.count), up to \(apart) apart")
             }
         }
         // A piece that is marked as longer than it is, as in films written in fragments, is taken whole. The decoder does that.

@@ -210,7 +210,7 @@ final class SoundTrack<Sample> {
         plain = rate == nil ? PlainSound(track, channels: channels) : nil
         if let plain {
             (self.rate, self.channels) = (plain.rate, plain.channels)
-            silence = max(0, Int(((plain.start - (range?.start ?? .zero)).seconds * plain.rate).rounded()))
+            silence = max(0, plain.samples(in: plain.start - (range?.start ?? .zero), rounded: .roundHalfAwayFromZero))
         }
         reader = try AVAssetReader(asset: asset)
         output = AVAssetReaderTrackOutput(track: track, outputSettings: plain == nil ? settings : nil)
@@ -256,12 +256,12 @@ final class SoundTrack<Sample> {
         }
     }
 
-    /// How many seconds at either end of a buffer do not belong to the stretch. Asked for something behind the end of a file, the
-    /// system hands out its last sample, marked that way.
-    private static func trims(of buffer: CMSampleBuffer) -> (Double, Double) {
-        func trim(_ key: CFString) -> Double {
-            guard let trim = CMGetAttachment(buffer, key: key, attachmentModeOut: nil), CFGetTypeID(trim) == CFDictionaryGetTypeID() else { return 0 }
-            return CMTimeMakeFromDictionary((trim as! CFDictionary)).seconds
+    /// How much at either end of a buffer does not belong to the stretch. Asked for something behind the end of a file, the system
+    /// hands out its last sample, marked that way.
+    private static func trims(of buffer: CMSampleBuffer) -> (CMTime, CMTime) {
+        func trim(_ key: CFString) -> CMTime {
+            guard let trim = CMGetAttachment(buffer, key: key, attachmentModeOut: nil), CFGetTypeID(trim) == CFDictionaryGetTypeID() else { return .zero }
+            return CMTimeMakeFromDictionary((trim as! CFDictionary))
         }
         return (trim(kCMSampleBufferAttachmentKey_TrimDurationAtStart), trim(kCMSampleBufferAttachmentKey_TrimDurationAtEnd))
     }
@@ -315,12 +315,14 @@ private final class PlainSound<Sample> {
         }
     }
 
-    /// What a buffer holds, without so many seconds at its beginning and its end. Nil when nothing is left.
-    func samples(_ content: [UInt8], without trims: (Double, Double)) -> [Sample]? {
-        // Where a stretch begins between two samples a part of one is marked. The decoder keeps that one, and so does this. The part can
-        // be small: asked for in steps of 1/48,000 s, sound at 44.1 kHz is cut at every 160th of a sample.
+    /// How many samples a time is. Worked out in fractions, as the decoder does it: in decimals one is missing now and then.
+    func samples(in time: CMTime, rounded: CMTimeRoundingMethod) -> Int { Int(CMTimeConvertScale(time, timescale: CMTimeScale(rate), method: rounded).value) }
+
+    /// What a buffer holds, without so much at its beginning and its end. Nil when nothing is left.
+    func samples(_ content: [UInt8], without trims: (CMTime, CMTime)) -> [Sample]? {
+        // Where a stretch begins between two samples a part of one is marked. The decoder keeps that one, and so does this.
         let all = content.count / size
-        var first = Int(trims.0 * rate + 0.0001), last = Int(trims.1 * rate + 0.0001)
+        var first = samples(in: trims.0, rounded: .roundTowardZero), last = samples(in: trims.1, rounded: .roundTowardZero)
         // A piece of a film written in fragments can say that it is longer than it is. The decoder leaves it whole then.
         if first + last > all { (first, last) = (0, 0) }
         let count = all - first - last
