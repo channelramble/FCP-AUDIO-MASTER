@@ -30,6 +30,50 @@ import AppKit
             for window in raw as? [AXUIElement] ?? [] { dump(window, 0) }
             return
         }
+        if arguments[1] == "own" {
+            // The windows of the helper itself, of a test copy, and of the review window, which is a program of its own: their texts and
+            // buttons. `own press <title>` presses the first button of that name, `own menu <title>` chooses the menu item whose title
+            // begins so, `own row <number>` selects a row of the list. None of it needs the window to be in front.
+            for process in NSWorkspace.shared.runningApplications where process.bundleIdentifier == Bundle.main.bundleIdentifier && process.processIdentifier != getpid() {
+                let application = AXUIElementCreateApplication(process.processIdentifier)
+                AXUIElementSetMessagingTimeout(application, 3)
+                let windows = application.attribute("AXWindows") as? [AXUIElement] ?? []
+                lines.append("pid \(process.processIdentifier) active=\(process.isActive) policy=\(process.activationPolicy.rawValue) windows=\(windows.count)")
+                if arguments.count > 3, arguments[2] == "menu", let bar = application.element("AXMenuBar") {
+                    if let item = bar.firstDescendant(depth: 5, matching: { $0.role == "AXMenuItem" && $0.string("AXTitle").hasPrefix(arguments[3]) }) { lines.append("chose “\(item.string("AXTitle"))”: \(item.press())"); return }
+                }
+                for window in windows {
+                    if arguments.count > 3, arguments[2] == "press" {
+                        if let button = window.firstDescendant(depth: 10, matching: { ["AXButton", "AXRadioButton", "AXCheckBox"].contains($0.role) && [$0.string("AXTitle"), $0.string("AXDescription")].contains(arguments[3]) }) { lines.append("pressed “\(arguments[3])”: \(button.press())"); return }
+                        continue
+                    }
+                    if arguments.count > 3, arguments[2] == "row", let number = Int(arguments[3]) {
+                        if let table = window.firstDescendant(depth: 6, matching: { $0.role == "AXTable" || $0.role == "AXOutline" }), let rows = table.attribute("AXRows") as? [AXUIElement], rows.indices.contains(number) {
+                            lines.append("row \(number) of \(rows.count): \(AXUIElementSetAttributeValue(table, "AXSelectedRows" as CFString, [rows[number]] as CFArray).rawValue)")
+                            return
+                        }
+                        continue
+                    }
+                    lines.append("window “\(window.string("AXTitle"))” main=\(String(describing: window.attribute("AXMain") ?? "" as CFString))")
+                    func walk(_ element: AXUIElement, _ depth: Int) {
+                        guard depth < 10 else { return }
+                        let role = element.role
+                        // Of a list the first rows, and those that are selected.
+                        if role == "AXTable" || role == "AXOutline" {
+                            let rows = element.attribute("AXRows") as? [AXUIElement] ?? [], chosen = element.attribute("AXSelectedRows") as? [AXUIElement] ?? []
+                            for (number, row) in rows.enumerated() where number < 12 || chosen.contains(row) { lines.append("  \(chosen.contains(row) ? "→" : " ") \(number) \(row.firstDescendant(depth: 3, matching: { $0.role == "AXCell" })?.string("AXDescription") ?? "?")") }
+                            return
+                        }
+                        if ["AXStaticText", "AXTextField", "AXButton", "AXPopUpButton", "AXCheckBox", "AXRadioButton", "AXCell"].contains(role) {
+                            lines.append("  \(role) “\(element.string("AXTitle"))” \(element.string("AXDescription")) value=\(String(describing: element.attribute("AXValue") ?? "" as CFString).prefix(120)) enabled=\(String(describing: element.attribute("AXEnabled") ?? "" as CFString))")
+                        }
+                        for child in element.children { walk(child, depth + 1) }
+                    }
+                    walk(window, 0)
+                }
+            }
+            return
+        }
         if arguments[1] == "dialog", let process = FinalCut.running {
             // Lists Final Cut's alerts and sheets with their text and buttons. With a button title, presses that button in the first one.
             let application = AXUIElementCreateApplication(process.processIdentifier)

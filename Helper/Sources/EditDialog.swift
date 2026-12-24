@@ -16,8 +16,8 @@ struct EditOptions: Equatable, Codable {
     var review = true
     /// A word to whoever decides, about this one video.
     var note = ""
-    /// Not a new cut but the last one of this footage once more, with what the editor had made of it.
-    var again = false
+    /// Not a new cut but one that is there already, with what the editor had made of it: the `id` of those picks.
+    var opens: URL?
 
     /// Who decided in the last edit of this kind. Each kind has its own answer: an Edit Vlog has to ask somebody, and until this
     /// was kept apart, whoever keeps their tech videos on this Mac found Claude chosen the next time.
@@ -40,8 +40,17 @@ struct EditOptions: Equatable, Codable {
         return options
     }
 
-    func remember(_ style: EditStyle, in defaults: UserDefaults = .standard) {
-        defaults.set(mind.rawValue, forKey: "edit.\(style.rawValue).mind")
+    /// Whether whoever is offered only stands in for somebody who cannot be asked today: the one who decided the last time or, the first
+    /// time, one who would have come before.
+    static func isStandIn(_ offered: EditJudge.Mind, _ style: EditStyle, standings: [EditJudge.Mind: EditJudge.Standing], in defaults: UserDefaults = .standard) -> Bool {
+        if let last = last(style, in: defaults) { return last != offered }
+        return [EditJudge.Mind.claude, .codex].prefix { $0 != offered }.contains { standings[$0]?.trouble != nil }
+    }
+
+    /// `mind` is false when nobody has chosen who decides. A single evening on which Claude Code was signed out made “This Mac only” the
+    /// choice of every evening after it.
+    func remember(_ style: EditStyle, mind isChosen: Bool = true, in defaults: UserDefaults = .standard) {
+        if isChosen { defaults.set(mind.rawValue, forKey: "edit.\(style.rawValue).mind") }
         for (name, value) in [("opening", opening), ("balance", balance), ("leaveCuts", leaveCuts), ("review", review)] + (style == .vlog ? [("captions", captions)] : []) { defaults.set(value, forKey: "edit.\(style.rawValue).\(name)") }
     }
 }
@@ -59,8 +68,8 @@ enum EditDialog {
         var left: [(what: String, count: Int)]
         /// A guess at how long it will take, in seconds.
         var takes: Double
-        /// The last cut of the same footage, if it is still there.
-        var last: EditReviews.Last?
+        /// The cuts that can be opened again, the last one first.
+        var picks = [EditReviews.Last]()
     }
 
     /// Asks. Nil when the editor cancels.
@@ -72,16 +81,16 @@ enum EditDialog {
             _ = previous?.activate(options: [])
         }
         var options = EditOptions.remembered(style, minds: minds), message: String?
+        let offered = options.mind
         while true {
             let screen = Screen(style, subject, options, minds: minds, message: message)
             NSApp.activate(ignoringOtherApps: true)
             let answer = screen.alert.answer(), isAgain = answer == screen.again
             guard isAgain || answer == screen.edit else { return nil }
-            (options, message) = screen.read(options)
-            options.again = isAgain
+            (options, message) = screen.read(options, opens: isAgain)
             guard message == nil else { continue }
-            // With nobody to ask, nobody was chosen.
-            if !minds.isEmpty { options.remember(style) }
+            // Nobody is asked about picks that are there, so nothing was chosen with them.
+            if !isAgain { options.remember(style, mind: options.mind != offered || !EditOptions.isStandIn(offered, style, standings: EditJudge.standings)) }
             return options
         }
     }
@@ -127,23 +136,35 @@ enum EditDialog {
         return text + "\nTakes about \(MixReport.count(max(1, minutes), "minute")). You can go on working meanwhile."
     }
 
+    private static func time(_ last: EditReviews.Last) -> String { last.date.formatted(Date.FormatStyle(locale: Locale(identifier: "en_US")).month(.abbreviated).day().hour().minute()) }
+
+    /// One of several, in the list to choose from.
+    static func named(_ last: EditReviews.Last) -> String { "\(last.state == nil ? time(last) : "As in this project"), \(EditReport.clock(last.seconds)) long, \(last.changes > 0 ? MixReport.count(last.changes, "change") : "as it was picked")" }
+
     /// What it says about a cut that is still there: of the same clips, the one the open project was made of, or one of its other clips.
     static func describe(_ last: EditReviews.Last) -> String {
-        let date = last.date.formatted(Date.FormatStyle(locale: Locale(identifier: "en_US")).month(.abbreviated).day().hour().minute())
-        let it = (last.changes > 0 ? "\(MixReport.count(last.changes, "change")), " : "") + "\(EditReport.clock(last.seconds)) long"
+        let date = time(last), it = (last.changes > 0 ? "\(MixReport.count(last.changes, "change")), " : "") + "\(EditReport.clock(last.seconds)) long"
+        if last.isStuck { return "The window with the picks from \(date) closed by itself twice. This time the project is made from them as they are, without it: \(it)." }
         switch last.found {
         case .footage: return (last.changes > 0 ? "You looked over the picks for these clips on \(date): \(it)." : "The picks for these clips from \(date) are still here: \(it).") + " Opening them again needs no listening and asks nobody."
         case .made: return "This project was made from picks that are still here: \(it). Opening them makes a new project and leaves this one as it is."
+        case .clips: return "There are picks from \(date) with these clips in them: \(it)."
         case .project: return "There are picks from \(date) for other clips of this project: \(it)."
         }
     }
+
+    /// Said when somebody has typed a note and opens the picks that are there. `isFirst` when that is what the window offers first.
+    static func unread(_ isFirst: Bool) -> String { "A note is for a new cut, and these picks are there already. Choose \(isFirst ? "Edit from Scratch" : "Edit") to have it followed, or clear it to open the picks." }
 
     // MARK: The window
 
     /// The window itself: an alert with the choices under the text.
     @MainActor
-    final class Screen: NSObject {
+    final class Screen: NSObject, NSTextFieldDelegate {
         let alert = NSAlert()
+        /// Which of the picks are opened again, when there are several.
+        let picks = NSPopUpButton()
+        private let subject: Subject, began: EditJudge.Mind
         let popup = NSPopUpButton(), speech: NSTextField, limit: NSTextField, note = NSTextField(string: "")
         let opening: NSButton, balance: NSButton, leave: NSButton, captions: NSButton, review: NSButton
         /// What the alert says when the editor wants a new cut, and when the last picks are to be opened again.
@@ -156,7 +177,8 @@ enum EditDialog {
         private static let width: CGFloat = 430
 
         init(_ style: EditStyle, _ subject: Subject, _ options: EditOptions, minds: [EditJudge.Mind], last: EditJudge.Mind? = nil, standings: [EditJudge.Mind: EditJudge.Standing] = EditJudge.standings, message: String?) {
-            (self.minds, self.standings) = (minds, standings)
+            (self.minds, self.standings, self.subject, began) = (minds, standings, subject, options.mind)
+            let kept = subject.picks.first
             example = "Optional, for example: keep the whole \(style == .vlog ? "talk at the bus stop" : "battery test")"
             func box(_ title: String, _ on: Bool) -> NSButton {
                 let button = NSButton(checkboxWithTitle: title, target: nil, action: nil)
@@ -180,16 +202,16 @@ enum EditDialog {
             speech = number(options.levels.speech, "Speech level in dB")
             limit = number(options.levels.limit, "Highest level in dB")
             // Picks of other clips are only offered.
-            let isFirst = subject.last.map { $0.found != .project } ?? false
-            (edit, again) = (isFirst ? .alertSecondButtonReturn : .alertFirstButtonReturn, subject.last.map { _ in isFirst ? .alertFirstButtonReturn : .alertSecondButtonReturn })
+            let isFirst = kept.map { [.footage, .made].contains($0.found) } ?? false
+            (edit, again) = (isFirst ? .alertSecondButtonReturn : .alertFirstButtonReturn, kept.map { _ in isFirst ? .alertFirstButtonReturn : .alertSecondButtonReturn })
             super.init()
 
             alert.messageText = style.title
             // What is wrong comes first. What the window is about still stands there.
-            alert.informativeText = [message, subject.last.map(EditDialog.describe), EditDialog.describe(style, subject)].compactMap { $0 }.joined(separator: "\n\n")
+            alert.informativeText = [message, kept.map(EditDialog.describe), EditDialog.describe(style, subject)].compactMap { $0 }.joined(separator: "\n\n")
             if isFirst { alert.addButton(withTitle: "Open Last Picks") }
             alert.addButton(withTitle: isFirst ? "Edit from Scratch" : "Edit").isEnabled = !minds.isEmpty
-            if subject.last != nil, !isFirst { alert.addButton(withTitle: "Open Those Picks") }
+            if kept != nil, !isFirst { alert.addButton(withTitle: "Open Those Picks") }
             alert.addButton(withTitle: "Cancel")
 
             for mind in minds { popup.addItem(withTitle: mind.title) }
@@ -219,6 +241,7 @@ enum EditDialog {
             note.cell?.isScrollable = false
             note.heightAnchor.constraint(equalToConstant: 38).isActive = true
             note.setAccessibilityLabel("Note about this video")
+            note.delegate = self
             balance.target = self
             balance.action = #selector(changed)
 
@@ -236,6 +259,12 @@ enum EditDialog {
                 small(line)
                 rows.append(line)
             }
+            if subject.picks.count > 1 {
+                for last in subject.picks { picks.addItem(withTitle: EditDialog.named(last)) }
+                picks.selectItem(at: options.opens.flatMap { id in subject.picks.firstIndex { $0.id == id } } ?? 0)
+                picks.setAccessibilityLabel("Picks to open")
+                rows.insert(row([label("Picks to open:"), picks]), at: 0)
+            }
             let head = rows.count
             rows += [opening, row([balance, label("speech"), speech, label("dB, nothing over"), limit, label("dB")]), leave]
             if style == .vlog { rows.append(captions) }
@@ -244,7 +273,9 @@ enum EditDialog {
             stack.orientation = .vertical
             stack.alignment = .leading
             stack.spacing = 8
-            stack.setCustomSpacing(3, after: rows[0])
+            let decides = subject.picks.count > 1 ? 1 : 0
+            if decides > 0 { stack.setCustomSpacing(14, after: rows[0]) }
+            stack.setCustomSpacing(3, after: rows[decides])
             stack.setCustomSpacing(14, after: rows[head - 1])
             stack.setCustomSpacing(14, after: rows[rows.count - 3])
             stack.setCustomSpacing(4, after: rows[rows.count - 2])
@@ -255,9 +286,20 @@ enum EditDialog {
             changed()
             stack.setFrameSize(stack.fittingSize)
             alert.accessoryView = stack
-            // Only the levels can be wrong.
-            alert.window.initialFirstResponder = message == nil && note.isEnabled ? note : speech
+            // Only the levels can be wrong, or a note for which there is no new cut.
+            alert.window.initialFirstResponder = note.isEnabled && (message == nil || message == EditDialog.unread(isFirst)) ? note : speech
         }
+
+        /// Whoever has typed a wish, or chosen somebody else to decide, wants a new cut: Return is for that one then.
+        private func aim() {
+            guard let again, alert.buttons.count == 3 else { return }
+            let isNew = !minds.isEmpty && ((note.isEnabled && !typed.isEmpty) || mind != began), first = again == .alertFirstButtonReturn && !isNew ? 0 : again == .alertFirstButtonReturn ? 1 : 0
+            for (index, button) in alert.buttons.prefix(2).enumerated() { button.keyEquivalent = index == first ? "\r" : "" }
+        }
+
+        func controlTextDidChange(_ notification: Notification) { aim() }
+
+        private var typed: String { note.stringValue.trimmingCharacters(in: .whitespacesAndNewlines) }
 
         private func explained(_ mind: EditJudge.Mind) -> String { EditDialog.explain(mind, isMetered: standings[mind]?.isMetered == true) }
 
@@ -269,12 +311,13 @@ enum EditDialog {
             // or typed stays, in case somebody else is chosen after all.
             for control in [opening, note] as [NSControl] { control.isEnabled = mind != .own }
             note.placeholderString = mind == .own ? "Only Claude or ChatGPT can follow a note" : example
+            aim()
         }
 
         private var mind: EditJudge.Mind { minds.indices.contains(popup.indexOfSelectedItem) ? minds[popup.indexOfSelectedItem] : .own }
 
-        /// The choices as they stand, and what is wrong with them in words.
-        func read(_ before: EditOptions) -> (EditOptions, String?) {
+        /// The choices as they stand, and what is wrong with them in words. `opens` when the picks that are there are to be opened again.
+        func read(_ before: EditOptions, opens: Bool = false) -> (EditOptions, String?) {
             var options = before
             options.mind = mind
             options.opening = opening.state == .on
@@ -282,9 +325,12 @@ enum EditDialog {
             options.leaveCuts = leave.state == .on
             options.captions = captions.state == .on
             options.review = review.state == .on
-            options.note = note.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            options.note = typed
+            options.opens = opens ? subject.picks.indices.contains(picks.indexOfSelectedItem) ? subject.picks[picks.indexOfSelectedItem].id : subject.picks.first?.id : nil
             let (levels, problem) = LevelsDialog.read(speech: speech.stringValue, limit: limit.stringValue, before: before.levels)
             options.levels = levels
+            // Nobody would read it.
+            if opens, note.isEnabled, !typed.isEmpty { return (options, EditDialog.unread(again == .alertFirstButtonReturn)) }
             return (options, options.balance ? problem : nil)
         }
     }

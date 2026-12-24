@@ -6,8 +6,9 @@ import AppKit
 /// it has nothing to do. A window that plays films for half an hour is none of that. So it has a process of its own, with a place in the
 /// Dock, a menu bar and the keyboard, and whatever happens to it, nothing is lost but the window: every change is on the disk already.
 ///
-/// The helper holds the writing end of a pipe to it. A line on it brings the window to the front. When it closes, the helper is gone,
-/// and nobody is left who could make the project: the window closes as well.
+/// The helper holds the writing end of a pipe to it. A line on it brings the window to the front, "show", or also to a line of the video,
+/// "show 12.5 file", or closes it, "close". When the pipe itself closes, the helper is gone, and nobody is left who could make the project:
+/// the window says so and goes as well.
 @MainActor
 final class ReviewApp: NSObject, NSApplicationDelegate {
     static let flag = "--review"
@@ -15,6 +16,8 @@ final class ReviewApp: NSObject, NSApplicationDelegate {
     nonisolated static let make: Int32 = 10
     /// The picks could not be opened.
     nonisolated static let unreadable: Int32 = 11
+    /// It did not answer any more, and made an end of itself. For the helper that is an accident like any other.
+    nonisolated static let stuck: Int32 = 12
 
     private let folder: URL
     private var window: ReviewWindow?
@@ -39,12 +42,12 @@ final class ReviewApp: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        NSApp.mainMenu = Self.menu()
         guard let window = Self.window(folder) else { Self.end(Self.unreadable) }
         self.window = window
+        NSApp.mainMenu = Self.menu(window)
         window.ended = { Self.end($0 == .make ? Self.make : 0) }
         let center = NSWorkspace.shared.notificationCenter
-        for name in [NSWorkspace.willUnmountNotification, NSWorkspace.didMountNotification] { center.addObserver(window, selector: #selector(ReviewWindow.drivesChanged), name: name, object: nil) }
+        for name in [NSWorkspace.willUnmountNotification, NSWorkspace.didUnmountNotification, NSWorkspace.didMountNotification] { center.addObserver(window, selector: #selector(ReviewWindow.drivesChanged), name: name, object: nil) }
         // Where it was left the last time, or in the middle.
         if !window.window.setFrameUsingName("Review") { window.window.center() }
         window.window.setFrameAutosaveName("Review")
@@ -52,6 +55,7 @@ final class ReviewApp: NSObject, NSApplicationDelegate {
         window.window.orderFrontRegardless()
         if !NSApp.isActive { NSApp.requestUserAttention(.informationalRequest) }
         window.open()
+        window.save()
         listen()
     }
 
@@ -59,11 +63,43 @@ final class ReviewApp: NSObject, NSApplicationDelegate {
     private func listen() {
         Thread.detachNewThread { [weak self] in
             while true {
-                let data = FileHandle.standardInput.availableData
-                DispatchQueue.main.async { MainActor.assumeIsolated { data.isEmpty ? self?.window?.leave(.later, isForced: true) : self?.show() } }
-                if data.isEmpty { return }
+                let data = FileHandle.standardInput.availableData, said = String(decoding: data, as: UTF8.self), spot = Self.spot(in: said), isOver = Self.closes(said), done = DispatchSemaphore(value: 0)
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated {
+                        if isOver { self?.window?.leave(.later, isForced: true) } else if data.isEmpty { self?.goAlone() } else {
+                            if let spot { self?.window?.go(to: spot) }
+                            self?.show()
+                        }
+                    }
+                    done.signal()
+                }
+                // It hangs, on a drive that went away for example. Everything that was changed is on the disk already, and the helper opens
+                // the window once more.
+                if done.wait(timeout: .now() + 20) == .timedOut { Self.end(Self.stuck) }
+                if isOver || data.isEmpty { return }
             }
         }
+    }
+
+    /// The helper is gone without a word. Nobody is left who could make the project, and every change is on the disk. What is changed in these
+    /// last seconds is kept as well.
+    private func goAlone() {
+        guard let window else { Self.end(0) }
+        window.goSoon("FCP Audio Master had to start again, so this window closes. Your picks are kept: choose \(window.review.style.title) on the same clips to go on.")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 7) { Self.end(0) }
+    }
+
+    /// What the helper writes to bring the window to the front, and to the line a moment of the footage belongs to.
+    nonisolated static func call(_ spot: EditReview.Spot?) -> String { "show\(spot.map { " \($0.second) \($0.media)" } ?? "")\n" }
+
+    /// What it writes when the window is to close, and it has said why itself.
+    nonisolated static let close = "close\n"
+    nonisolated static func closes(_ call: String) -> Bool { call.split(separator: "\n").contains("close") }
+
+    nonisolated static func spot(in call: String) -> EditReview.Spot? {
+        let words = call.split(separator: "\n").last?.split(separator: " ", maxSplits: 2) ?? []
+        guard words.count == 3, let second = Double(words[1]) else { return nil }
+        return .init(media: String(words[2]), second: second)
     }
 
     private func show() {
@@ -72,6 +108,8 @@ final class ReviewApp: NSObject, NSApplicationDelegate {
         window.collectionBehavior.insert(.moveToActiveSpace)
         NSApp.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)
+        // macOS may not let a program come to the front by itself. The window does in any case.
+        window.orderFrontRegardless()
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool { show(); return true }
@@ -112,8 +150,9 @@ final class ReviewApp: NSObject, NSApplicationDelegate {
 
     // MARK: Menus
 
-    /// The keys that have no ⌘ are not shown as such: a menu would take them away from the search field.
-    private static func menu() -> NSMenu {
+    /// The keys that have no ⌘ are not shown as such: a menu would take them away from the search field. What is for the window goes to it
+    /// also while it is not in front, as when somebody has the Mac read its menus aloud.
+    static func menu(_ window: ReviewWindow) -> NSMenu {
         let bar = NSMenu()
         func add(_ title: String, _ items: [NSMenuItem]) {
             let menu = NSMenu(title: title), item = NSMenuItem()
@@ -124,6 +163,7 @@ final class ReviewApp: NSObject, NSApplicationDelegate {
         func item(_ title: String, _ action: Selector?, _ key: String = "", _ flags: NSEvent.ModifierFlags = .command) -> NSMenuItem {
             let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
             item.keyEquivalentModifierMask = flags
+            if let action, window.responds(to: action) { item.target = window }
             return item
         }
         typealias Window = ReviewWindow
@@ -145,8 +185,8 @@ final class ReviewApp: NSObject, NSApplicationDelegate {
 /// What the helper does with an open review window.
 @MainActor
 protocol ReviewHandle: AnyObject {
-    /// Brings it to the front, on the desktop that is on the screen.
-    func show()
+    /// Brings it to the front, on the desktop that is on the screen, and to the line of `spot`.
+    func show(at spot: EditReview.Spot?)
     /// Lets go of it. It saves what is to be saved and closes.
     func stop()
 }
@@ -185,7 +225,13 @@ final class ReviewRun: ReviewHandle {
         do { try child.run() } catch { return nil }
     }
 
-    func show() { try? pipe.fileHandleForWriting.write(contentsOf: Data("show\n".utf8)) }
+    func show(at spot: EditReview.Spot?) { try? pipe.fileHandleForWriting.write(contentsOf: Data(ReviewApp.call(spot).utf8)) }
 
-    func stop() { try? pipe.fileHandleForWriting.close() }
+    func stop() {
+        try? pipe.fileHandleForWriting.write(contentsOf: Data(ReviewApp.close.utf8))
+        try? pipe.fileHandleForWriting.close()
+        // One that hangs does not hear it.
+        let child = child
+        DispatchQueue.main.asyncAfter(deadline: .now() + 30) { if child.isRunning { kill(child.processIdentifier, SIGKILL) } }
+    }
 }

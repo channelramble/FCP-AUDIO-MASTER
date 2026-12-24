@@ -628,20 +628,79 @@ import AppKit
         EditOptions(mind: .claude, review: false).remember(.tech, in: defaults)
         expect(!remembered(.tech, all).review && remembered(.vlog, all).review, "and that stays")
         // The last picks: of the same clips and of the project made from them they come first, of other clips second.
+        let moment = Date(timeIntervalSince1970: 1_800_000_000)
+        func picks(_ found: EditReviews.Last.Found, _ place: String = "one", changes: Int = 3) -> EditReviews.Last { .init(found: found, folder: desk.appendingPathComponent(place), date: moment, changes: changes, seconds: 125) }
         for (found, titles, words) in [(EditReviews.Last.Found.footage, ["Open Last Picks", "Edit from Scratch", "Cancel"], "You looked over the picks for these clips on "), (.made, ["Open Last Picks", "Edit from Scratch", "Cancel"], "This project was made from picks that are still here: 3 changes, 2:05 long."),
-                                       (.project, ["Edit", "Open Those Picks", "Cancel"], "for other clips of this project: 3 changes, 2:05 long.")] {
+                                       (.clips, ["Edit", "Open Those Picks", "Cancel"], "with these clips in them: 3 changes, 2:05 long."), (.project, ["Edit", "Open Those Picks", "Cancel"], "for other clips of this project: 3 changes, 2:05 long.")] {
             var own = subject
-            own.last = .init(found: found, folder: desk, date: Date(timeIntervalSince1970: 1_800_000_000), changes: 3, seconds: 125)
-            let last = EditDialog.Screen(.tech, own, EditOptions(), minds: [.claude, .own], message: nil), isFirst = titles[0] == "Open Last Picks"
+            own.picks = [picks(found)]
+            let last = EditDialog.Screen(.tech, own, EditOptions(mind: .claude), minds: [.claude, .own], message: nil), isFirst = titles[0] == "Open Last Picks"
             expect(last.alert.buttons.map(\.title) == titles && last.alert.informativeText.contains(words) && last.alert.informativeText.contains("The selection: 1 clip"), "\(found): \(last.alert.buttons.map(\.title)) \(last.alert.informativeText)")
             expect(last.again == (isFirst ? .alertFirstButtonReturn : .alertSecondButtonReturn) && last.edit == (isFirst ? .alertSecondButtonReturn : .alertFirstButtonReturn), "what each button means")
+            expect(last.picks.numberOfItems == 0 && last.read(EditOptions(), opens: true).0.opens == own.picks[0].folder && last.read(EditOptions()).0.opens == nil, "the only one there is")
             // Nobody can be asked: the picks can still be opened.
             let alone = EditDialog.Screen(.vlog, own, EditOptions(), minds: [], message: nil)
             expect(alone.alert.buttons.map(\.isEnabled) == titles.map { !$0.hasPrefix("Edit") }, "with nobody to ask: \(alone.alert.buttons.map(\.isEnabled))")
+            // Return is for what the window offers first. Whoever types a wish or chooses somebody else wants a new cut, and gets it with Return.
+            func returns(_ screen: EditDialog.Screen) -> String { screen.alert.buttons.filter { $0.keyEquivalent == "\r" }.map(\.title).joined(separator: ", ") }
+            func type(_ text: String, _ screen: EditDialog.Screen) { screen.note.stringValue = text; screen.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: screen.note)) }
+            let new = isFirst ? "Edit from Scratch" : "Edit"
+            for own in [EditOptions(mind: .claude), EditOptions(mind: .own)] {
+                let fresh = EditDialog.Screen(.tech, subject.with { $0.picks = [picks(found)] }, own, minds: [.claude, .own], message: nil)
+                expect(returns(fresh) == titles[0], "\(found), Return at the beginning: \(returns(fresh))")
+                fresh.popup.selectItem(at: own.mind == .own ? 0 : 1)
+                fresh.popup.sendAction(fresh.popup.action, to: fresh.popup.target)
+                expect(returns(fresh) == new, "\(found), somebody else is to decide: \(returns(fresh))")
+                fresh.popup.selectItem(at: own.mind == .own ? 1 : 0)
+                fresh.popup.sendAction(fresh.popup.action, to: fresh.popup.target)
+                expect(returns(fresh) == titles[0], "\(found), the same after all: \(returns(fresh))")
+            }
+            type(" ", last)
+            expect(returns(last) == titles[0] && last.read(EditOptions(), opens: true).1 == nil, "a space is no wish: \(returns(last))")
+            type("Keep the test", last)
+            expect(returns(last) == new, "\(found), with a note: \(returns(last))")
+            let (kept, why) = last.read(EditOptions(), opens: true)
+            expect(why == "A note is for a new cut, and these picks are there already. Choose \(new) to have it followed, or clear it to open the picks." && kept.note == "Keep the test", "a note is not lost over the picks: \(why ?? "nothing")")
+            let told = EditDialog.Screen(.tech, own, kept, minds: [.claude, .own], message: why)
+            expect(told.alert.informativeText.hasPrefix(why ?? "-") && told.note.stringValue == "Keep the test" && told.alert.window.initialFirstResponder === told.note && returns(told) == new, "asked once more, at the note: \(returns(told))")
+            expect(last.read(EditOptions()).1 == nil, "and a new cut takes it")
+            // The rules on this Mac read no note, so there is none for them.
+            let local = EditDialog.Screen(.tech, own, EditOptions(mind: .own, note: "Keep the test"), minds: [.claude, .own], message: nil)
+            expect(returns(local) == titles[0] && local.read(EditOptions(), opens: true).1 == nil, "a note nobody reads: \(returns(local))")
+            type("", last)
+            expect(returns(last) == titles[0] && last.read(EditOptions(), opens: true).1 == nil, "cleared: \(returns(last))")
         }
+        // Several of the same clips: which one is there to choose, the last one first.
+        var several = subject
+        several.picks = [picks(.footage), picks(.footage, "two", changes: 0), picks(.footage, "three", changes: 1)]
+        let some = EditDialog.Screen(.tech, several, EditOptions(), minds: [.claude], message: nil)
+        expect(some.picks.itemTitles.count == 3 && some.picks.itemTitles[0].hasSuffix(", 2:05 long, 3 changes") && some.picks.itemTitles[1].hasSuffix(", 2:05 long, as it was picked") && some.picks.itemTitles[2].hasSuffix(", 1 change") && some.picks.indexOfSelectedItem == 0, "which ones: \(some.picks.itemTitles)")
+        some.picks.selectItem(at: 2)
+        let (third, _) = some.read(EditOptions(), opens: true)
+        expect(third.opens?.lastPathComponent == "three" && EditDialog.Screen(.tech, several, third, minds: [.claude], message: "x").picks.indexOfSelectedItem == 2, "the third: \(third.opens?.lastPathComponent ?? "none")")
         let plain = EditDialog.Screen(.tech, subject, EditOptions(), minds: [.claude], message: nil)
-        expect(plain.alert.buttons.map(\.title) == ["Edit", "Cancel"] && plain.again == nil && plain.edit == .alertFirstButtonReturn, "without any")
-        expect(EditDialog.describe(EditReviews.Last(folder: desk, date: Date(timeIntervalSince1970: 1_800_000_000), changes: 0, seconds: 125)).contains("are still here: 2:05 long. Opening them again needs no listening and asks nobody."), "nothing changed")
+        expect(plain.alert.buttons.map(\.title) == ["Edit", "Cancel"] && plain.again == nil && plain.edit == .alertFirstButtonReturn && plain.picks.numberOfItems == 0, "without any")
+        expect(EditDialog.describe(picks(.footage, changes: 0)).contains("are still here: 2:05 long. Opening them again needs no listening and asks nobody."), "nothing changed")
+        // The open project was made of them, and they were changed after that: which version is which.
+        var (then, stuck) = (picks(.made, "four", changes: 2), picks(.footage, "five"))
+        then.state = then.folder.appendingPathComponent("made-1.json")
+        several.picks = [then, picks(.made, "four", changes: 5)]
+        let versions = EditDialog.Screen(.tech, several, EditOptions(), minds: [.claude], message: nil)
+        expect(versions.picks.itemTitles.count == 2 && versions.picks.itemTitles[0] == "As in this project, 2:05 long, 2 changes" && versions.picks.itemTitles[1].hasSuffix(", 2:05 long, 5 changes"), "two versions: \(versions.picks.itemTitles)")
+        expect(versions.read(EditOptions(), opens: true).0.opens == then.state, "the one the project was made of")
+        versions.picks.selectItem(at: 1)
+        expect(versions.read(EditOptions(), opens: true).0.opens == then.folder, "or what became of it")
+        stuck.isStuck = true
+        expect(EditDialog.describe(stuck).hasSuffix("closed by itself twice. This time the project is made from them as they are, without it: 3 changes, 2:05 long."), "a window that does not last: \(EditDialog.describe(stuck))")
+
+        // An evening on which Claude Code is signed out does not change who decides from then on.
+        let evening = Memory(), signedOut = [Mind.claude: lacking(.claude, .sign(app: nil)), .codex: lacking(.codex, .sign(app: nil))], fine = [Mind.claude: EditJudge.Standing(tool: tool), .codex: EditJudge.Standing(tool: tool)]
+        func stands(_ offered: Mind, _ standings: [Mind: EditJudge.Standing]) -> Bool { EditOptions.isStandIn(offered, .tech, standings: standings, in: evening) }
+        expect(!stands(.claude, fine) && stands(.own, signedOut) && !stands(.own, [:]) && stands(.codex, [.claude: lacking(.claude, .update), .codex: EditJudge.Standing(tool: tool)]), "the first time: who only stands in for somebody")
+        EditOptions(mind: .claude).remember(.tech, in: evening)
+        expect(!stands(.claude, fine) && stands(.own, signedOut), "after a cut by Claude")
+        EditOptions(mind: .own, opening: false).remember(.tech, mind: false, in: evening)
+        expect(EditOptions.last(.tech, in: evening) == .claude && !EditOptions.remembered(.tech, minds: all, in: evening).opening, "what else was chosen that evening stays, and Claude decides again")
 
         screen.balance.performClick(nil)
         (options, problem) = screen.read(EditOptions())
@@ -658,6 +717,8 @@ import AppKit
                 expect((400...1100).contains(size.width) && size.height > size.width * 0.8 && size.height < size.width * 1.6, "its size: \(size)")
             }
         }
+        subject.picks = several.picks
+        expect(EditDialog.picture(.tech, to: desk.appendingPathComponent("several.png"), subject: subject, standings: out), "with several picks to open")
         expect(EditDialog.picture(.vlog, to: desk.appendingPathComponent("plain.png")), "and as the command line asks for it")
     }
 
@@ -813,4 +874,8 @@ import AppKit
         expect(file("Day 1/2: Lamps").hasPrefix("Day 1-2- Lamps 20") && file(".hidden").hasPrefix("-hidden 20") && file(String(repeating: "漢", count: 300)).utf8.count < 230 && files.fileExists(atPath: folder.path), "file names")
         expect(EditReport.clock(59.9) == "0:59" && EditReport.clock(3600) == "1:00:00" && EditReport.clock(-1) == "0:00", "times")
     }
+}
+
+extension EditDialog.Subject {
+    func with(_ change: (inout Self) -> Void) -> Self { var other = self; change(&other); return other }
 }

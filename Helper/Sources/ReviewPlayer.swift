@@ -196,12 +196,12 @@ final class ReviewScreen: NSView {
     private var wanted: Double?, isSeeking = false
     private(set) var rate: Float = 0
     /// Up to where it plays, for a single line.
-    private var stop: Double?
+    private(set) var stop: Double?
 
     /// Told where in the cut it is, ten times a second while it plays, and when it has come to the end, or to where it was to stop.
     var heard: (Double) -> Void = { _ in }
     var ended: () -> Void = {}
-    /// Told that nothing comes from the drive, and that it goes on.
+    /// Told that something is to come from the drive, and that it is there.
     var waits: (Bool) -> Void = { _ in }
     /// Told when a film cannot be played, with macOS's words.
     var failed: (String) -> Void = { _ in }
@@ -228,8 +228,8 @@ final class ReviewScreen: NSView {
 
     /// Whether it plays, or is about to.
     var isPlaying: Bool { rate != 0 }
-    /// It is to play, and nothing comes.
-    var isWaiting: Bool { isPlaying && (coming != nil || front.player.timeControlStatus == .waitingToPlayAtSpecifiedRate) }
+    /// It is to show or to play something, and nothing comes.
+    var isWaiting: Bool { coming != nil || (isPlaying && front.player.timeControlStatus == .waitingToPlayAtSpecifiedRate) }
     /// Where in the cut it is, in seconds.
     var seconds: Double { coming?.seconds ?? wanted ?? max(0, front.player.currentTime().seconds.isFinite ? front.player.currentTime().seconds : 0) }
 
@@ -240,6 +240,7 @@ final class ReviewScreen: NSView {
         front.player.pause()
         next.clear()
         (self.rate, self.stop, coming, wanted, isSeeking) = (rate, stop, (seconds, rate), nil, false)
+        waits(true)
         next.watches.append(item.observe(\.status, options: [.initial, .new]) { [weak self] item, _ in
             let status = item.status, why = item.error?.localizedDescription
             Self.onMain {
@@ -288,6 +289,7 @@ final class ReviewScreen: NSView {
             let isWaiting = player.timeControlStatus == .waitingToPlayAtSpecifiedRate
             Self.onMain { if let self, self.front === next { self.waits(isWaiting) } }
         })
+        waits(false)
         if let wanted { self.wanted = nil; seek(to: wanted) }
         if rate != 0 { next.player.rate = rate } else { heard(start.seconds) }
     }
@@ -330,11 +332,14 @@ final class ReviewScreen: NSView {
         front.player.rate = rate
     }
 
+    /// Goes on at another pace, or the other way. Where it is to stop stays the same.
+    func turn(to rate: Float) { play(rate, until: stop) }
+
     func pause() {
         rate = 0
         coming?.rate = 0
         front.player.pause()
-        waits(false)
+        waits(coming != nil)
     }
 
     /// Lets go of every file, so that a drive can be ejected.
@@ -344,7 +349,9 @@ final class ReviewScreen: NSView {
         for deck in decks { deck.clear() }
     }
 
-    private static func time(_ seconds: Double) -> CMTime { CMTime(seconds: max(0, seconds), preferredTimescale: 60000) }
+    /// A moment, counted in steps that hit every frame of every speed there is. Next to one, at 23.976 as often as not, the picture would be
+    /// that of the frame before, and at a cut that is another clip.
+    static func time(_ seconds: Double) -> CMTime { CMTime(value: Int64((max(0, seconds) * 240000).rounded()), timescale: 240000) }
 
     /// macOS tells of its films on any thread.
     nonisolated private static func onMain(_ work: @escaping @MainActor () -> Void) {

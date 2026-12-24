@@ -66,10 +66,38 @@ To remove it, delete those and take **FCP Audio Master** out of the Accessibilit
 
 1. Put the footage in a project, in the order it was shot. Select the clips you want cut, or nothing for the whole timeline.
 2. Choose **Final Cut Pro → Services → Edit Tech** or **Edit Vlog**. A window says what was found and how long it will take, and asks who decides, whether the video opens with a teaser, how loud the voices should be, whether what goes stays in the timeline switched off, in a vlog whether voices that are hard to hear get captions, and for a note about this video ("keep the whole battery test").
-3. Go on working. The helper listens to the footage, about ten times as fast as it plays, and needs Final Cut again only for a moment at the end. The cut arrives as a **new project** beside the first one, named “Your Project – Edit Tech”. Your project is not changed.
-4. A report opens with what is worth a second look.
+3. Go on working. The helper listens to the footage, about ten times as fast as it plays, and decides.
+4. A window opens with the picks: every line of the video in order, and beside it a picture that plays it. **Look them over, change what you like, or nothing at all, and press Make Project.** See [Look over the picks](#look-over-the-picks).
+5. The cut arrives as a **new project** beside the first one, named “Your Project – Edit Tech”. Your project is not changed. A report opens with what is worth a second look.
 
 Choosing the command again while it runs says how far it is, and choosing it once more within a few seconds stops it, unless the project is on its way into Final Cut already. What was heard is kept on your Mac for a month, so a second try on the same footage takes only a few minutes: the time to decide and to measure the voices. A file that was replaced meanwhile is heard again.
+
+### Look over the picks
+
+The window comes up by itself and leaves the keyboard with whatever you are doing. It has a place in the Dock while it is open. Nothing in it has to be touched, and nothing waits for it: captions and balances work meanwhile, and Final Cut is not needed for playing.
+
+- **The Video** is the script of the video as it is now, with its length at the top left. What went lies folded where it was: open it to have a line back. **Worth a Look** lists only the places where the decision was close: lines that went though they were said only once, close calls that stayed, two lines that say nearly the same, and private things said aloud. **Other Takes** lists only what was said more than once. **Everything** has every line and every shot in it. The search finds words in any take.
+- **Takes** of the line you are at stand beside the list in the order they were said, false starts below them. Click one, or press ← or →, and it is in the video and plays with what comes before and after it.
+- **The teaser** is the first row. Choose another one, none, or any line of the video.
+- **Pauses** at the bottom sets the pace of the whole video: shorter ones make it tighter, longer ones let it breathe.
+- **Everything plays as it will be cut**, across all clips and at one loudness. The project makes it better still: bleeps, captions, the fade out of the teaser and the exact voice level come with it.
+- **Every change is kept at once.** Close the window with **Later** whenever you like. Choose Edit Tech on the same clips, or with the finished project open, and the window at the start offers **Open Last Picks**. So you can also make the project, see something in Final Cut that you would rather have otherwise, go back to the picks and make it once more: the new one lies beside the first. Picks are kept for a month after you last touched them.
+
+| Key | What it does |
+| --- | --- |
+| Space | Play or stop |
+| J K L | Backwards, stop, play and faster |
+| ↑ ↓ | The line before, the next line |
+| V | Take the line out, or put it back |
+| ← → | The take before, the next take |
+| ⇥ or ↩ | This place is fine, on to the next one worth a look (⇧⇥ goes back) |
+| T | Use the line as the teaser |
+| / | Hear only this line, with a little around it |
+| ⌘Z ⇧⌘Z | Undo and redo |
+| ⌘F | Find words |
+| ⌘↩ | Make Project |
+
+You would rather have the project straight away? Take the check mark off **Show me the picks before the project is made** in the window at the start. The picks are kept then too.
 
 ### What you get
 
@@ -382,7 +410,7 @@ The helper has flags for trying things without changing a project. Run it as `"/
 - `--balance-plan <folder>` rehearses an audio balance on the open project. It measures and writes the report it would produce into that folder, and changes nothing. It also writes `clips.tsv`, every clip's measurements and planned change, and `timeline.archive`, the copy of the timeline it read.
 - `--balance-music-plan <folder>` does the same for **Balance Project Music**.
 - `--echo-plan <folder>` does the same for **Reduce Project Echo** and writes `echo-plan.txt`. Add `--echo-amount <number>` to rehearse a given amount.
-- `--edit-tech-plan <folder>` and `--edit-vlog-plan <folder>` rehearse an edit of the selected clips: the report, the project file and `timeline.archive` go into that folder, and Final Cut gets nothing. Without `-plan` and a folder they do the real thing. `--no-window` takes the choices of the last edit instead of asking.
+- `--edit-tech-plan <folder>` and `--edit-vlog-plan <folder>` rehearse an edit of the selected clips: the report, the project file and `timeline.archive` go into that folder, and Final Cut gets nothing. Without `-plan` and a folder they do the real thing. `--no-window` takes the choices of the last edit instead of asking, and makes the project without showing the picks. With `--picks-window` as well, the picks are shown.
 - `--ask-edit-tech <picture.png>` and `--ask-edit-vlog <picture.png>` save a picture of the window that asks.
 - `--rehearse <folder>` rehearses captions for the selected clip. It writes the recognized words and the titles it would paste into that folder.
 

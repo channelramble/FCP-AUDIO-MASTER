@@ -16,6 +16,17 @@ enum ReviewLook {
         return label
     }
 
+    /// A text of as many lines as it takes. No click on it takes the keyboard away from the list.
+    @MainActor static func text(_ text: String, _ font: NSFont, _ color: NSColor, width: CGFloat) -> NSTextField {
+        let label = NSTextField(wrappingLabelWithString: text)
+        label.font = font
+        label.textColor = color
+        label.isSelectable = false
+        label.preferredMaxLayoutWidth = width
+        label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        return label
+    }
+
     /// A button that leaves the keyboard with the list: Space and V would go to whatever was clicked last otherwise.
     @MainActor static func button(_ title: String, _ target: AnyObject?, _ action: Selector) -> NSButton {
         let button = NSButton(title: title, target: target, action: action)
@@ -202,6 +213,7 @@ final class ReviewCard: NSView {
     private var isOver = false { didSet { needsDisplay = true } }
     var chosen: () -> Void = {}
 
+    /// `width` is what there is room for. Whoever puts it somewhere makes it that wide.
     init(_ text: String, foot line: String, isChosen: Bool, isPale: Bool = false, width: CGFloat) {
         self.isChosen = isChosen
         super.init(frame: .zero)
@@ -212,10 +224,10 @@ final class ReviewCard: NSView {
         words.textColor = isPale ? .secondaryLabelColor : .labelColor
         words.isSelectable = false
         words.preferredMaxLayoutWidth = width - 50
+        words.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         foot.stringValue = line
         for view in [mark, words, foot] as [NSView] { view.translatesAutoresizingMaskIntoConstraints = false; addSubview(view); view.setAccessibilityElement(false) }
         NSLayoutConstraint.activate([
-            widthAnchor.constraint(equalToConstant: width),
             mark.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10), mark.topAnchor.constraint(equalTo: topAnchor, constant: 8), mark.widthAnchor.constraint(equalToConstant: 18),
             words.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 36), words.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12), words.topAnchor.constraint(equalTo: topAnchor, constant: 8),
             foot.leadingAnchor.constraint(equalTo: words.leadingAnchor), foot.trailingAnchor.constraint(equalTo: words.trailingAnchor), foot.topAnchor.constraint(equalTo: words.bottomAnchor, constant: line.isEmpty ? 0 : 3),
@@ -244,10 +256,16 @@ final class ReviewCard: NSView {
     }
     override func mouseEntered(with event: NSEvent) { isOver = true }
     override func mouseExited(with event: NSEvent) { isOver = false }
-    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    /// A click that brings the window to the front chooses nothing.
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { false }
     override func mouseDown(with event: NSEvent) {}
     override func mouseUp(with event: NSEvent) { if bounds.contains(convert(event.locationInWindow, from: nil)) { chosen() } }
     override func accessibilityPerformPress() -> Bool { chosen(); return true }
+}
+
+/// The window. A key that means nothing here, as I and O do in Final Cut, makes no sound.
+final class ReviewPane: NSWindow {
+    override func noResponder(for selector: Selector) {}
 }
 
 /// The ground everything stands on, a little darker than windows are, so that the picture and the words stand out.

@@ -138,12 +138,17 @@ struct EditReport {
             if !isOn { line += "Out: \(what) (\(source(first)))" } else if !row.wasPicked {
                 line += "Back in: \(what) (\(source(first)))"
                 if let reason = all.compactMap({ why[$0.id] }).first(where: { !$0.isEmpty }) { line += "\n        It had gone with the reason: \(reason)" }
-            } else if take != row.home { line += "Take \(take + 1) of \(row.line.takes.count) in place of take \(row.home + 1): \(what) (\(source(first)))" } else { line += "Shorter: \(what) (\(source(first)))" }
+            } else if take != row.home {
+                // Counted as in the window, where a false start has no number.
+                let old = row.number(of: row.home).map { " in place of take \($0)" } ?? ""
+                line += (row.number(of: take).map { "Take \($0) of \(row.usable.count)" } ?? "A false start") + "\(old): \(what) (\(source(first)))"
+            } else { line += "Shorter: \(what) (\(source(first)))" }
             if isOn, !left.isEmpty { line += "\n        Without: \(Self.quoted(left, longest: 240))" }
             out.append(line)
         }
         if looked.choices.pauses != looked.picks.pauses { out.append("  \(looked.choices.pauses == .short ? "Shorter" : looked.choices.pauses == .long ? "Longer" : "The usual") pauses.") }
-        if looked.choices.opening != looked.picks.opening { out.append(looked.opening.isEmpty ? "  There is no teaser." : "  The teaser is the one you chose.") }
+        // It goes with its line, and nobody has to have noticed.
+        if looked.opening != looked.picks.opening { out.append(!looked.opening.isEmpty ? "  The teaser is the one you chose." : looked.choices.opening.isEmpty ? "  There is no teaser." : "  There is no teaser, because its line is not in the video as it was.") }
         return out
     }
 

@@ -68,9 +68,14 @@ struct ReviewList: Equatable {
 
     static func hasTeaser(_ review: EditReview) -> Bool { !review.teasers.isEmpty }
 
+    /// Nobody types the comma that a recognizer has put between two words.
     private static func holds(_ review: EditReview, _ row: Int, _ text: String) -> Bool {
         if review.rows[row].line.takes.isEmpty { return name(review, row).localizedCaseInsensitiveContains(text) }
-        return review.rows[row].line.takes.indices.contains { review.words(row, take: $0).range(of: text, options: [.caseInsensitive, .diacriticInsensitive]) != nil }
+        let plain = EditWords.plain(text).joined(separator: " ")
+        return review.rows[row].line.takes.indices.contains { take in
+            let words = review.words(row, take: take)
+            return words.range(of: text, options: [.caseInsensitive, .diacriticInsensitive]) != nil || (plain.contains(" ") && EditWords.plain(words).joined(separator: " ").contains(plain))
+        }
     }
 
     /// How many there are of a kind, for the names of the views.
@@ -144,9 +149,8 @@ struct ReviewList: Equatable {
 
     /// What stands behind a line that was said more than once: "take 2 of 3".
     static func takes(_ review: EditReview, _ row: Int) -> String {
-        let usable = review.rows[row].usable
-        guard usable.count > 1, let place = usable.firstIndex(of: review.choices.takes[row]) else { return "" }
-        return "take \(place + 1) of \(usable.count)"
+        guard review.rows[row].usable.count > 1, let number = review.rows[row].number(of: review.choices.takes[row]) else { return "" }
+        return "take \(number) of \(review.rows[row].usable.count)"
     }
 
     /// A gap in words: how many lines went, how long they were, and the one that is most likely missed.

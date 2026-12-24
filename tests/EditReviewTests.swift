@@ -14,6 +14,8 @@ import AppKit
         takes()
         usable()
         doubles()
+        signs()
+        spots()
         rows()
         homes()
         sentences()
@@ -22,6 +24,7 @@ import AppKit
         firstLines()
         talks()
         order()
+        quietBetween()
         inARow()
         once()
         sounds()
@@ -112,6 +115,28 @@ import AppKit
         // Half of it, but said to the end.
         let short = said(["We take the battery out and it still has a third of its charge.", "We take the battery out and it still has."], pause: 2)
         expect(EditTakes.usable([EditLine(takes: [[1], [2]], picked: 0)], short) == [[0, 1]], "a shorter one that comes to its end: \(EditTakes.usable([EditLine(takes: [[1], [2]], picked: 0)], short))")
+    }
+
+    /// A recognizer writes a lone "&" now and then. There is no letter in it, and nothing to compare.
+    static func signs() {
+        for lines in [["&", "This is the lamp."], ["This is the lamp.", "&"], ["&", "…", "?"], ["&"]] {
+            let phrases = said(lines), found = EditTakes.lines(phrases, keep: [phrases.count])
+            expect(found.flatMap(\.ids).sorted() == phrases.map(\.id), "\(lines): \(told(found))")
+            let review = EditReview(shoot([30]), phrases: phrases, decided: decided([phrases.count]), style: .tech)
+            expect(played(review) == [phrases.count], "\(lines) in the video: \(played(review))")
+        }
+    }
+
+    /// Where somebody is in a project is a file and a moment of it. That leads to a line, also when it was another take of it.
+    static func spots() {
+        let phrases = said(["Here is the camera of this thing.", "Uh.", "And now for the price."], pause: 2) + said(["Here is the camera of this thing.", "Goodbye, my friends."], in: 1, from: 4, pause: 30)
+        let review = EditReview(shoot([30, 60, 10, 8], mute: [2]), phrases: phrases, decided: decided([3, 4, 5]), style: .tech)
+        func row(_ file: Int, _ second: Double) -> Int? { review.row(at: .init(media: "file-\(file)", second: second)) }
+        expect(row(0, 1.2) == review.place[4] && review.place[4] == review.place[1] && row(1, 2) == review.place[4], "another take of a line that is in: \(String(describing: row(0, 1.2)))")
+        expect(row(0, 0) == review.place[1] && row(0, phrases[2].stretch.end + 0.1) == review.place[3] && row(0, phrases[1].stretch.start + 0.1) == review.place[2], "beside a line, in the tail of its piece, and in one that went")
+        let shot = review.rows.indices.first { review.rows[$0].kind == .shot && review.rows[$0].recording == 1 }
+        expect(shot != nil && row(1, phrases[3].stretch.end + 12) == shot && row(1, phrases[3].stretch.end - 0.1) == review.place[4], "where nobody speaks, and the word before it: \(String(describing: row(1, phrases[3].stretch.end + 12)))")
+        expect(row(2, 5).map { review.rows[$0].kind } == .mute && row(3, 1).map { review.rows[$0].recording } == 3 && row(9, 1) == nil, "a clip without sound, one without words, and none of these files")
     }
 
     static func doubles() {
@@ -252,7 +277,7 @@ import AppKit
         var review = EditReview(shoot([40]), phrases: phrases, decided: decided([1, 2, 3, 4, 5]) { $0.opening = [4] }, style: .vlog)
         expect(review.rows.first?.line.takes == [[1, 2, 3, 4, 5]], "with the noise in it: \(review.rows.map(\.line.takes))")
         review.set(phrase: 2, isOn: false)
-        expect(played(review) == [1, 3, 4, 5] && review.isOn(0) && review.isChanged(0) && review.changes == 1, "one phrase less: \(played(review))")
+        expect(played(review) == [1, 4, 5] && review.isOn(0) && review.isChanged(0) && review.changes == 1, "one phrase less, and the laugh after it: \(played(review))")
         review.set(phrase: 2, isOn: true)
         expect(played(review) == [1, 2, 3, 4, 5] && review.changes == 0, "and there again: \(played(review)) \(review.changes)")
         review.set(phrase: 4, isOn: false)
@@ -264,6 +289,27 @@ import AppKit
         review.set([0], isOn: false)
         review.set([0], isOn: true)
         expect(played(review) == [5], "V and V again, and a row is as it was: \(played(review))")
+        // All of them again, one by one: the laugh is back with its line, and nothing is different from the picks.
+        for id in [1, 2, 4] { review.set(phrase: id, isOn: true) }
+        expect(played(review) == [1, 2, 3, 4, 5] && review.changes == 0 && review.opening == [4], "all of it: \(played(review)), \(review.changes) changes, \(review.opening)")
+        // A laugh at the beginning goes with what comes.
+        let begins = said(["", "You said left.", "I said right."], pause: 0.5)
+        var first = EditReview(shoot([40]), phrases: begins, decided: decided([1, 2, 3]), style: .vlog)
+        first.set(phrase: 2, isOn: false)
+        expect(first.rows[0].line.takes == [[1, 2, 3]] && played(first) == [3], "with its line: \(first.rows.map(\.line.takes)) \(played(first))")
+        first.set(phrase: 3, isOn: false)
+        expect(!first.isOn(0) && first.pieces().isEmpty, "and none of it alone")
+        // A part that was left out of a take nobody uses any more is no change.
+        let takes = said(["We took it to the lake,", "and it still works.", "We took it to the lake, and it still works."], pause: 0.5)
+        var other = EditReview(shoot([60]), phrases: takes, decided: decided([3]) { $0.unsure = [3] }, style: .tech)
+        expect(other.rows[0].line.takes == [[1, 2], [3]], "one line with two takes: \(other.rows.map(\.line.takes))")
+        other.set(phrase: 2, isOn: false)
+        expect(played(other) == [3] && other.changes == 0, "a part of a take that is not in the video: \(played(other))")
+        other.choose(0, for: 0)
+        other.set(phrase: 2, isOn: false)
+        expect(played(other) == [1] && other.changes == 1, "a part of the other take: \(played(other))")
+        other.choose(1, for: 0)
+        expect(played(other) == [3] && other.changes == 0 && other.decision.byHand.isEmpty, "back at the picked one: \(played(other)), \(other.changes) changes")
     }
 
     /// Two lines, both said twice, one after the other: A B A B. The video has the second of each.
@@ -301,6 +347,40 @@ import AppKit
         let report = EditReport(project: "P", name: "N", event: "E", style: .tech, mind: "Claude", shoot: across.shoot, phrases: two, decision: across.decision, pieces: across.pieces())
         let places = [2, 1, 4].map { id in report.place(of: two[id - 1]) }
         expect(places == places.sorted() && Set(places).count == 3, "the report follows: \(places)")
+    }
+
+    /// Another take stands where the picked one was, also when only things without words were shot between the two: a clip without sound, a
+    /// shot that was put in, a laugh.
+    static func quietBetween() {
+        let line = "Here is the camera of this thing."
+        /// The pieces in words: the recording of each, or the phrases in it.
+        func told(_ review: EditReview) -> [String] { review.pieces().map { $0.phrases.isEmpty ? "clip \($0.recording)" : $0.phrases.map(String.init).joined(separator: "+") } }
+        // A silent clip.
+        let across = said([line]) + said([line, "Goodbye, my friends."], in: 2, from: 2)
+        var review = EditReview(shoot([10, 5, 20], mute: [1]), phrases: across, decided: decided([2, 3]), style: .tech)
+        expect(told(review) == ["clip 1", "2", "3"] || told(review) == ["clip 1", "2+3"], "as picked: \(told(review))")
+        review.choose(0, for: review.place[2]!)
+        expect(told(review) == ["clip 1", "1", "3"], "after the clip without sound: \(told(review))")
+        // Without that clip it is where it belongs as it is.
+        review.set([review.rows.indices.first { review.rows[$0].kind == .mute }!], isOn: false)
+        expect(told(review) == ["1", "3"] && review.pieces().allSatisfy { $0.stands == nil }, "nothing between them: \(told(review))")
+        // A shot in which nobody speaks, put in by hand.
+        let apart = said([line, line, "Goodbye, my friends."], pause: 25)
+        review = EditReview(shoot([100]), phrases: apart, decided: decided([2, 3]), style: .tech)
+        let shot = review.rows.indices.first { review.rows[$0].kind == .shot && review.rows[$0].stretch.start < apart[1].stretch.start }!
+        review.choose(0, for: review.place[2]!)
+        expect(told(review) == ["1", "3"] && review.pieces().allSatisfy { $0.stands == nil }, "nothing between them: \(told(review))")
+        review.set([shot], isOn: true)
+        expect(told(review) == ["clip 0", "1", "3"], "after the shot: \(told(review))")
+        // A laugh that was picked.
+        let laugh = said([line, "", line, "Goodbye, my friends."], pause: 3)
+        review = EditReview(shoot([60]), phrases: laugh, decided: decided([2, 3, 4]), style: .tech)
+        review.choose(0, for: review.place[3]!)
+        expect(played(review) == [2, 1, 4], "after the laugh: \(played(review))")
+        // The same the other way round: the picked take is the first one, and the other was shot later.
+        review = EditReview(shoot([10, 5, 20], mute: [1]), phrases: across, decided: decided([1, 3]), style: .tech)
+        review.choose(1, for: review.place[1]!)
+        expect(told(review) == ["2", "clip 1", "3"], "before the clip without sound: \(told(review))")
     }
 
     /// Two lines in a row that both have an earlier take, on both sides of another line: they stay in their order.
@@ -344,6 +424,20 @@ import AppKit
         expect(review.rows.prefix(2).map { $0.line.picked.map { $0 } } == [0, 0] && review.rows[0].line.takes[0] == [1, 2, 3] && review.rows[1].line.takes[0] == [4, 5], "each with its line: \(review.rows.map(\.line.takes))")
         review.set([0], isOn: false)
         expect(played(review) == [4, 5], "and they go with it: \(played(review))")
+        // One of its own that is taken out by hand is not heard any more, however short the pause around it is.
+        for (style, pause) in [(EditStyle.tech, 0.9), (.vlog, 0.6)] {
+            let talk = said(["We drove around for hours and hours that day.", "It was a very long way, and it was cold.", "", "Then we came to the sea, and nobody was there.", "And that is all there is to tell about it."], pause: pause)
+            for pauses in EditReview.Pauses.allCases {
+                var out = EditReview(shoot([60]), phrases: talk, decided: decided([1, 2, 3, 4, 5]), style: style)
+                out.pause(pauses)
+                guard let row = out.rows.firstIndex(where: { $0.kind == .noise }) else { expect(style == .vlog && out.place[3] != nil, "\(style): it has a row, or one with others: \(out.rows.map(\.line.takes))"); continue }
+                let before = out.seconds
+                out.set([row], isOn: false)
+                let noise = talk[2].stretch, heard = out.pieces().filter { Double($0.first) < noise.end * 30 - 1 && Double($0.end) > noise.start * 30 + 1 }
+                expect(out.seconds < before && heard.isEmpty && played(out) == [1, 2, 4, 5], "\(style), \(pauses) pauses: \(before) and \(out.seconds) s, still in \(heard)")
+                expect(out.pieces(leaveCuts: true).contains { !$0.isOn && $0.phrases == [3] }, "and it is there switched off")
+            }
+        }
         // One that is heard before anything is said belongs to what comes.
         let first = EditReview(shoot([60]), phrases: said(["", "This is the lamp."], pause: 0.5), decided: decided([1, 2]), style: .tech)
         expect(first.rows.map(\.line.takes) == [[[1, 2]], []], "before the first line: \(first.rows.map(\.line.takes))")
@@ -386,6 +480,31 @@ import AppKit
         review.open(with: [])
         expect(!review.pieces().contains(where: \.isOpening) && played(review) == [1, 2, 3], "none")
         expect(review.teasers == [[2], [3]], "what there is to choose from: \(review.teasers)")
+        // Two lines, both said twice, are the teaser. With an earlier take of the second they stay in their order.
+        let lines = ["Here is the first thing about this phone.", "The battery lasts for two days."], twice = said(lines + lines + ["Bye everybody, see you next week."], pause: 0.5)
+        var both = EditReview(shoot([60]), phrases: twice, decided: decided([3, 4, 5]) { $0.opening = [3, 4] }, style: .tech)
+        both.choose(0, for: both.place[4]!)
+        expect(both.opening == [3, 2] && both.pieces().filter(\.isOpening).flatMap(\.phrases) == [3, 2] && played(both) == [3, 2, 5], "in the order of the video: \(both.pieces().filter(\.isOpening).flatMap(\.phrases))")
+        // A teaser that is a part of a line: with the other take it is that one, and with the first one the same part again.
+        let part = said(["We took it to the lake,", "and it still works.", "We took it to the lake, and it still works."], pause: 0.5)
+        var half = EditReview(shoot([60]), phrases: part, decided: decided([1, 2]) { $0.opening = [2] }, style: .tech)
+        let takes = half.rows[0].line.takes
+        expect(takes == [[1, 2], [3]], "one line with two takes: \(takes)")
+        half.choose(1, for: 0)
+        expect(half.opening == [3], "of the other take all of it: \(half.opening)")
+        half.choose(0, for: 0)
+        expect(half.opening == [2] && half.changes == 0, "and then as it was: \(half.opening), \(half.changes) changes")
+        // Another take that is too long for one: there is none, until the first take is back.
+        let long = said(["Whoa, it is on fire again!", "Whoa, it is on fire again! " + (1...50).map { "word\($0)" }.joined(separator: " ")])
+        var gone = EditReview(shoot([60]), phrases: long, decided: decided([1]) { $0.opening = [1] }, style: .tech)
+        expect(gone.rows[0].line.takes == [[1], [2]], "one line: \(gone.rows.map(\.line.takes))")
+        gone.choose(1, for: 0)
+        expect(gone.opening.isEmpty && !gone.pieces().contains(where: \.isOpening) && gone.choices.opening == [1], "too long: \(gone.opening)")
+        gone.choose(0, for: 0)
+        expect(gone.opening == [1] && gone.changes == 0, "and back: \(gone.opening)")
+        // A breath that was suggested is no card.
+        let breath = EditReview(shoot([60]), phrases: said(["This is the lamp.", ""]), decided: decided([1, 2]) { $0.openings = [2, 1] }, style: .tech)
+        expect(breath.teasers == [[1]], "only what is said: \(breath.teasers)")
         // Another take of its line is another teaser too. A teaser is a glimpse, and fifteen seconds are none.
         let again = said(["Whoa, it is on fire!", "Whoa, it is on fire again!", (1...50).map { "word\($0)" }.joined(separator: " ")])
         var other = EditReview(shoot([60]), phrases: again, decided: decided([2, 3]) { $0.opening = [2] }, style: .tech)
@@ -536,6 +655,12 @@ import AppKit
         // Each row that is in begins somewhere, in the order of the rows.
         let run = review.run()
         expect(review.rows.indices.allSatisfy { (run.begins[$0] != nil) == review.isOn($0) }, "\(seed): begins \(review.rows.indices.filter { (run.begins[$0] != nil) != review.isOn($0) }.map { "\(review.rows[$0])" })")
+        expect(run.order.map(\.row) == run.order.map(\.row).sorted(), "\(seed): the video goes \(run.order.map(\.row))")
+        // A sound that was taken out by hand is not heard any more.
+        for (number, row) in review.rows.enumerated() where row.kind == .noise && !review.isOn(number) {
+            let low = review.shoot.place(of: row.stretch.start, in: row.recording), high = review.shoot.place(of: row.stretch.end, in: row.recording)
+            expect(!on.contains { $0.recording == row.recording && min(high, Double($0.end)) - max(low, Double($0.first)) > 7 }, "\(seed): the sound at \(Int(low))-\(Int(high)) of \(row.recording) was taken out")
+        }
         // Every chosen take can be heard by itself.
         for row in review.rows.indices.prefix(6) { expect(!review.pieces(of: row).isEmpty, "\(seed): row \(row) has nothing to play") }
     }

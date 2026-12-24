@@ -32,6 +32,9 @@ struct EditReview {
         var isWordless = false
 
         var wasPicked: Bool { kind == .mute || line.picked != nil }
+
+        /// The number a take goes by, from 1. A false start has none.
+        func number(of take: Int) -> Int? { usable.firstIndex(of: take).map { $0 + 1 } }
     }
 
     /// A place that is worth a look, and why. These are the ones where the author had decided otherwise nearly every second time.
@@ -255,9 +258,12 @@ struct EditReview {
         guard rows[row].line.takes.indices.contains(number) else { return }
         var new = choices
         if number != new.takes[row], let at = new.opening.firstIndex(where: { place[$0] == row }) {
+            // Of the take it was picked from, the same part as then.
+            let take = rows[row].line.takes[number], part = take.filter(picks.opening.contains)
             var opening = new.opening.filter { place[$0] != row }
-            opening.insert(contentsOf: rows[row].line.takes[number], at: min(at, opening.count))
-            new.opening = isGlimpse(opening) ? opening : []
+            opening.insert(contentsOf: part.isEmpty ? take : part, at: min(at, opening.count))
+            // When that is too long there is no teaser until the take is back that it is from (`opening`).
+            if isGlimpse(opening) { new.opening = opening }
         }
         (new.takes[row], new.on[row]) = (number, true)
         take(new)
@@ -266,13 +272,23 @@ struct EditReview {
     /// Puts a single phrase of a row into the video or takes it out: a long stretch of talk has one word too many now and then. Without
     /// any phrase the row is out.
     mutating func set(phrase id: Int, isOn: Bool) {
-        guard let row = place[id], let take = rows[row].line.takes.indices.first(where: { rows[row].line.takes[$0].contains(id) }) else { return }
+        guard isIn(id) != isOn, let row = place[id], let take = rows[row].line.takes.indices.first(where: { rows[row].line.takes[$0].contains(id) }) else { return }
         var new = choices
-        let ids = rows[row].line.takes[take]
-        if !new.on[row] || new.takes[row] != take { (new.on[row], new.takes[row]) = (true, take); new.without.formUnion(ids) }
+        let ids = rows[row].line.takes[take], words = ids.filter { known[$0]?.isSilent == false }
+        if !new.on[row] || new.takes[row] != take { (new.on[row], new.takes[row]) = (true, take); new.without.formUnion(words) }
         if isOn { new.without.remove(id) } else { new.without.insert(id) }
-        if ids.allSatisfy(new.without.contains) { new.on[row] = false; new.without.subtract(ids) }
+        if words.allSatisfy(new.without.contains) { new.on[row] = false; new.without.subtract(ids) } else { settle(&new.without, in: ids) }
         self.take(new)
+    }
+
+    /// A laugh or a breath has no words to choose it by. It goes and comes back with what was said before it, or else with what comes
+    /// after it.
+    private func settle(_ without: inout Set<Int>, in take: [Int]) {
+        let words = take.filter { known[$0]?.isSilent == false }
+        for id in take where known[id]?.isSilent == true {
+            guard let its = words.last(where: { $0 < id }) ?? words.first else { continue }
+            if without.contains(its) { without.insert(id) } else { without.remove(id) }
+        }
     }
 
     /// Whether a phrase is in the video.
@@ -296,15 +312,16 @@ struct EditReview {
         for row in Set(ids.compactMap { place[$0] }) {
             guard let number = rows[row].line.takes.firstIndex(where: { !Set($0).isDisjoint(with: ids) }) else { continue }
             (new.takes[row], new.on[row]) = (number, true)
+            new.without.subtract(ids)
+            settle(&new.without, in: rows[row].line.takes[number])
         }
-        new.without.subtract(ids)
         take(new)
         return true
     }
 
     /// The teasers there are to choose from: the one that was picked, the others that were suggested, and what the editor has chosen.
     var teasers: [[Int]] {
-        var out = (decided.opening.isEmpty ? [] : [decided.opening]) + decided.openings.map { [$0] }
+        var out = (decided.opening.isEmpty ? [] : [decided.opening]) + decided.openings.filter { known[$0]?.isSilent == false }.map { [$0] }
         if !choices.opening.isEmpty, !out.contains(choices.opening) { out.append(choices.opening) }
         return out
     }
@@ -317,9 +334,10 @@ struct EditReview {
 
     mutating func startOver() { take(picks) }
 
-    /// Whether a row is not as it was picked.
+    /// Whether a row is not as it was picked. What was left out of a take that is not in use does not count.
     func isChanged(_ row: Int) -> Bool {
-        choices.on[row] != picks.on[row] || (choices.on[row] && (choices.takes[row] != picks.takes[row] || rows[row].line.ids.contains(where: choices.without.contains)))
+        let takes = rows[row].line.takes, take = choices.takes[row]
+        return choices.on[row] != picks.on[row] || (choices.on[row] && (take != picks.takes[row] || (takes.indices.contains(take) && takes[take].contains(where: choices.without.contains))))
     }
     /// How many things are not as they were picked.
     var changes: Int { rows.indices.filter(isChanged).count + (choices.opening != picks.opening ? 1 : 0) + (choices.pauses != picks.pauses ? 1 : 0) }
@@ -492,6 +510,23 @@ struct EditReview {
     }
 
     func words(_ ids: [Int]) -> String { ids.compactMap { known[$0]?.text }.filter { !$0.isEmpty }.joined(separator: " ") }
+
+    /// A moment of the footage, as a project that was made of it knows it: Final Cut's name for the file, and the second in it.
+    struct Spot: Equatable, Sendable {
+        var media: String
+        var second: Double
+    }
+
+    /// The row a moment of the footage belongs to: what was said there or next to it, in whichever take, or the shot in which nobody
+    /// speaks. Nil when the file is none of these.
+    func row(at spot: Spot) -> Int? {
+        let own = Set(shoot.recordings.indices.filter { shoot.recordings[$0].asset.identifier == spot.media })
+        func away(_ stretch: EditStretch) -> Double { max(0, stretch.start - spot.second, spot.second - stretch.end) }
+        let said = known.values.compactMap { phrase in own.contains(phrase.recording) ? place[phrase.id].map { (row: $0, away: away(phrase.stretch)) } : nil }
+        let shots = rows.indices.filter { rows[$0].line.takes.isEmpty && own.contains(rows[$0].recording) }.map { (row: $0, away: away(rows[$0].stretch)) }
+        // A shot begins where the last word before it ends, and the piece with that word goes on a little longer. The word is meant there.
+        return (said + shots.map { ($0.row, $0.away + 0.3) }).min { $0.away < $1.away }?.row
+    }
 
     /// Where a take is in the footage.
     func stretch(_ row: Int, take: Int) -> (recording: Int, stretch: EditStretch)? {

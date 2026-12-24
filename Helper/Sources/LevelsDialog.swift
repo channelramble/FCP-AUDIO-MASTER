@@ -43,7 +43,19 @@ extension NSAlert {
         RunLoop.main.add(turn, forMode: .modalPanel)
         // Once more at the end, while the helper still counts as asking (`CaptionService.asking`).
         defer { turn.invalidate(); letCommandsIn() }
+        if NSApp.mainMenu == nil { NSApp.mainMenu = Self.keys() }
         return runModal()
+    }
+
+    /// The keys for texts. ⌘V is the key of a menu item, also in a program whose menu bar is never seen: without the item it did
+    /// nothing in the fields of these windows.
+    @MainActor static func keys() -> NSMenu {
+        let bar = NSMenu(), edit = NSMenu(title: "Edit"), holder = NSMenuItem()
+        for (title, action, key) in [("Undo", Selector(("undo:")), "z"), ("Redo", Selector(("redo:")), "Z"), ("Cut", #selector(NSText.cut(_:)), "x"), ("Copy", #selector(NSText.copy(_:)), "c"),
+                                     ("Paste", #selector(NSText.paste(_:)), "v"), ("Select All", #selector(NSText.selectAll(_:)), "a")] { edit.addItem(withTitle: title, action: action, keyEquivalent: key) }
+        holder.submenu = edit
+        bar.addItem(holder)
+        return bar
     }
 }
 

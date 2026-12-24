@@ -62,8 +62,8 @@ final class CaptionService: NSObject, NSApplicationDelegate {
     var newReview: (URL, @escaping @MainActor (ReviewRun.End) -> Void) -> (any ReviewHandle)? = { ReviewRun($0, ended: $1) }
     /// How long an edit may take to stop.
     var stopsWithin: TimeInterval = 20
-    /// For runs from the command line that must not put a window on the screen.
-    private var noWindow = false
+    /// For runs from the command line that must not put a window on the screen, and for those that ask nothing and still show the picks.
+    private var noWindow = false, showsPicks = false
     /// Something in this process does not come back, such as the system's sound reader when it stands still, and what comes after
     /// it would wait for it too. The helper goes as soon as it has nothing to do, and begins nothing more (`hasToWait`). The reader
     /// tells by itself, whichever command it was that waited for it.
@@ -183,9 +183,11 @@ final class CaptionService: NSObject, NSApplicationDelegate {
             echoAmount = value
             arguments.removeSubrange(index...(index + 1))
         }
-        if let index = arguments.firstIndex(of: "--no-window") {
-            noWindow = true
-            arguments.remove(at: index)
+        for (flag, path) in [("--no-window", \CaptionService.noWindow), ("--picks-window", \CaptionService.showsPicks)] {
+            if let index = arguments.firstIndex(of: flag) {
+                self[keyPath: path] = true
+                arguments.remove(at: index)
+            }
         }
         if let index = arguments.firstIndex(of: "--again") {
             again = true
@@ -446,7 +448,7 @@ final class CaptionService: NSObject, NSApplicationDelegate {
         let style = userData.flatMap(EditStyle.init) ?? .tech
         // The picks of the last edit are still on the screen, perhaps behind everything else. One cut at a time.
         if let review, edit == nil {
-            review.window.show()
+            review.window.show(at: nil)
             notice.show("These are the picks of your last \(review.style.title). Make the project or close the window, then choose \(style.title) again.", lasting: 6)
             return
         }
@@ -499,7 +501,7 @@ final class CaptionService: NSObject, NSApplicationDelegate {
             run.rehearsal = rehearsal
             run.onlyProject = onlyProject
             run.making = making
-            if !noWindow, rehearsal == nil { run.opensReview = { [weak self] place, isWanted in self?.openReview(place, style, isWanted: isWanted) ?? false } }
+            if !noWindow || showsPicks, rehearsal == nil { run.opensReview = { [weak self] place, spot, isWanted in self?.openReview(place, style, at: spot, isWanted: isWanted) ?? false } }
             run.ask = { [weak self] style, subject, minds in
                 if self?.noWindow == true { return EditOptions.remembered(style, minds: minds) }
                 self?.asking = true
@@ -520,10 +522,10 @@ final class CaptionService: NSObject, NSApplicationDelegate {
 
     /// Opens the window with the picks of an edit. False when there can be none. It takes the keyboard only from somebody who has just asked
     /// for it.
-    private func openReview(_ place: URL, _ style: EditStyle, isAgain: Bool = false, isWanted: Bool = false) -> Bool {
+    private func openReview(_ place: URL, _ style: EditStyle, at spot: EditReview.Spot? = nil, isAgain: Bool = false, isWanted: Bool = false) -> Bool {
         guard review == nil, let window = newReview(place, { [weak self] end in self?.closed(place, end) }) else { return false }
         review = (window, style, place, isAgain)
-        if isWanted { window.show() }
+        if isWanted { window.show(at: spot) }
         return true
     }
 
@@ -534,21 +536,28 @@ final class CaptionService: NSObject, NSApplicationDelegate {
         review.window.stop()
         // "Look it over" has been done.
         if isEditsResult { resultEnds = .distantPast }
-        let kept = "Your picks are kept. Choose \(review.style.title) on the same clips to go on."
+        let kept = "Your picks are kept. Choose \(review.style.title) on the same clips to go on.", edit = newEdit(review.style), idle = edit.idle
+        switch end {
+        case .make, .later: edit.reviews.closed(place, byItself: false)
+        case .lost: edit.reviews.closed(place, byItself: true)
+        case .unreadable: break
+        }
         switch end {
         // What is stuck would keep the project from being made as well.
         case .make where isStuck:
-            say("FCP Audio Master has to restart first. Your picks are kept: choose \(review.style.title) on the same clips again in a few seconds, and Open Last Picks.", lasting: 8)
+            tell("FCP Audio Master has to restart first. Your picks are kept: choose \(review.style.title) on the same clips again in a few seconds, and Open Last Picks.", lasting: 8, idle: idle)
             quit(after: 7)
             return
         case .make:
+            // It can take minutes until there is anything to see of it.
+            if job != nil || asking { notice.show("The project is being made. It goes to Final Cut as soon as the other command has finished.", lasting: 5) }
             startEdit(review.style, rehearsal: nil, making: place)
             return
         case .later: say(kept, lasting: 6)
         // Whatever it was, it is most likely over: the drive is back, or the one frame that cannot be shown is behind.
         case .lost(atOnce: false) where !review.isAgain && openReview(place, review.style, isAgain: true): return
-        case .lost: say("The window with the picks closed by itself. \(kept)", lasting: 10)
-        case .unreadable: say("The picks could not be opened. Choose \(review.style.title) again.", lasting: 10)
+        case .lost: tell("The window with the picks closed by itself. \(kept)", lasting: 10, idle: idle)
+        case .unreadable: tell("The picks could not be opened. Choose \(review.style.title) again.", lasting: 10, idle: idle)
         }
         quit(after: fromService ? Self.linger : 6)
     }
@@ -589,6 +598,7 @@ final class CaptionService: NSObject, NSApplicationDelegate {
     /// chair. Nobody knows when to look for the end of something that takes a quarter of an hour, and when it went wrong this
     /// message is all there is of it.
     private func tell(_ message: String, lasting seconds: TimeInterval, idle: @escaping () -> Double) {
+        telling?.cancel()
         telling = Task { @MainActor [weak self] in
             guard let self else { return }
             func wait(while condition: () -> Bool) async throws { while condition() { try await Task.sleep(nanoseconds: 500_000_000) } }

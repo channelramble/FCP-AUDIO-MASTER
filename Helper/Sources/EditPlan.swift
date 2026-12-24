@@ -254,7 +254,7 @@ enum EditPlanner {
     ///
     /// A take that was chosen by hand stands where the one it replaces was (`EditDecision.moved`), whatever was shot in between.
     static func pieces(_ shoot: EditShoot, phrases: [EditPhrase], decision: EditDecision, rhythm: EditRhythm, leaveCuts: Bool = false) -> [EditPiece] {
-        let (moved, last) = moved(phrases, decision)
+        let (moved, last) = moved(shoot, phrases, decision)
         var rest = decision
         rest.keep.subtract(moved.joined())
         var out = cut(shoot, phrases, rest, rhythm, leaveCuts: leaveCuts, last: last, elsewhere: Set(moved.joined()))
@@ -275,14 +275,25 @@ enum EditPlanner {
 
     /// The lines that are not in the order they were shot in, as rows that follow each other in the video as they do in the
     /// footage, and the last line that is spoken in the video.
-    private static func moved(_ phrases: [EditPhrase], _ decision: EditDecision) -> (rows: [[Int]], last: Int?) {
+    private static func moved(_ shoot: EditShoot, _ phrases: [EditPhrase], _ decision: EditDecision) -> (rows: [[Int]], last: Int?) {
         let kept = phrases.filter { decision.keep.contains($0.id) }
         guard kept.contains(where: { decision.moved[$0.id] != nil }) else { return ([], kept.last { !$0.isSilent }?.id) }
         func place(_ id: Int) -> Int { decision.moved[id] ?? id }
         let order = kept.map(\.id).sorted { (place($0), $0) < (place($1), $1) }, spoken = Set(kept.filter { !$0.isSilent }.map(\.id))
         func comes(_ one: Int, before id: Int) -> Bool { (place(one), one) < (place(id), id) }
+        // What stays and has no words in it, by its place in the footage: a laugh, a shot that was put in, a clip without sound.
+        let known = Dictionary(phrases.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        var quiet = [(Int, Double)]()
+        for phrase in kept where phrase.isSilent && decision.moved[phrase.id] == nil { quiet.append((phrase.recording, phrase.stretch.start)) }
+        for shot in decision.shots { quiet.append((shot.recording, shot.stretch.start)) }
+        for (index, recording) in shoot.recordings.enumerated() where recording.isMute && !decision.dropped.contains(index) { quiet.append((index, 0)) }
+        func isCrossed(_ id: Int) -> Bool {
+            guard let one = known[id], let other = known[place(id)] else { return false }
+            let from = (one.recording, one.stretch.start), to = (other.recording, other.stretch.start)
+            return quiet.contains { from < to ? from < $0 && $0 < to : to < $0 && $0 < from }
+        }
         // One for which nothing that stays was shot in between is where it belongs as it is.
-        var away = Set(order.filter { id in decision.moved[id] != nil && order.contains { $0 != id && spoken.contains($0) && ($0 < id) != comes($0, before: id) } })
+        var away = Set(order.filter { id in decision.moved[id] != nil && (order.contains { $0 != id && spoken.contains($0) && ($0 < id) != comes($0, before: id) } || isCrossed(id)) })
         // Unless one that stands elsewhere would come between: of two lines in a row that both have an earlier take, either both are
         // moved or none.
         while let next = order.first(where: { id in decision.moved[id] != nil && !away.contains(id) && away.contains { spoken.contains($0) && ((place($0), $0) < (id, id)) != comes($0, before: id) } }) { away.insert(next) }
@@ -347,7 +358,8 @@ enum EditPlanner {
     }
 
     /// The phrases of a recording that lie in a part of it: what is said, and the noises that stay. Words that go part the lines
-    /// around them. Any other noise goes or stays with the pause it is in. A shot that was put in is a line without a number.
+    /// around them, and so does a noise that somebody has taken out. Any other goes or stays with the pause it is in. A shot that was put
+    /// in is a line without a number.
     private static func lines(_ own: [EditPhrase], of recording: Int, in part: Range<Int>, of shoot: EditShoot, _ decision: EditDecision, withShots: Bool) -> [Line] {
         let low = Double(part.lowerBound), high = Double(part.upperBound), fps = shoot.fps
         var out = [Line](), silence = 0.0, reached: Double?
@@ -357,7 +369,7 @@ enum EditPlanner {
             var line = Line(id: phrase.id, start: max(start, low), end: min(end, high), stays: decision.keep.contains(phrase.id), before: phrase.before * fps, after: phrase.after * fps, isHeld: decision.hold[phrase.id] != nil)
             silence = max(silence, line.start - (reached ?? line.start))
             reached = line.end
-            guard line.stays || !phrase.isSilent else { continue }
+            guard line.stays || !phrase.isSilent || decision.byHand.contains(phrase.id) else { continue }
             line.silence = silence
             silence = 0
             out.append(line)
@@ -451,7 +463,8 @@ enum EditPlanner {
     static func opening(_ shoot: EditShoot, phrases: [EditPhrase], decision: EditDecision, rhythm: EditRhythm) -> [EditPiece] {
         guard !decision.opening.isEmpty else { return [] }
         var only = EditDecision()
-        only.keep = Set(decision.opening)
+        // Another take stands where the one it replaces was, here as in the video.
+        (only.keep, only.moved) = (Set(decision.opening), decision.moved)
         var tight = rhythm
         tight.ending = 0
         // The other lines have to be known here too, or one that lies between two of these would be heard with them.

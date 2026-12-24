@@ -229,6 +229,8 @@ enum EditTakes {
     /// has counts against it.
     private static func aligned(_ phrase: Said, _ words: [String], _ weights: [Double]) -> Match? {
         let rows = phrase.words.count, columns = words.count
+        // A recognizer can put down an "&" between two pauses, in which there is no word.
+        guard rows > 0, columns > 0 else { return nil }
         var score = [[Double]](repeating: [Double](repeating: 0, count: columns + 1), count: rows + 1)
         var from = [[Int]](repeating: [Int](repeating: 0, count: columns + 1), count: rows + 1)
         var best = (score: 0.0, row: 0, column: 0)

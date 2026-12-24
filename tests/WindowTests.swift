@@ -56,6 +56,9 @@ final class Provider: NSObject {}
         let ours = ask(during: { $0.answer() })
         check(ours.0 == 0, "a command chosen while a window is up gets through at once (\(ours.0))")
         check(ours.1 == .alertSecondButtonReturn, "the window still gives the answer that was clicked")
+        // The keys of a text field are those of a menu, which nobody sees here.
+        let edit = NSApp.mainMenu?.items.compactMap(\.submenu).first
+        check(edit?.items.first { $0.keyEquivalent == "v" }?.action == #selector(NSText.paste(_:)) && edit?.items.count == 6, "⌘V works in the fields of a window")
         print(failures == 0 ? "All window checks passed." : "\(failures) window check(s) failed.")
         exit(failures == 0 ? 0 : 1)
     }

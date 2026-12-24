@@ -36,9 +36,10 @@ struct ClipFixture {
     }
 
     /// Puts a media file in the event and returns what a component needs to refer to it. `origin` is its first timecode. With `known`
-    /// it comes with Final Cut's bookmark for the file, which has to be there then.
-    mutating func media(_ path: String, origin: Double = 0, seconds: Double = 600, size: Int64 = 1000, hasAudio: Bool = true, known: Bool = false) -> Plist {
-        let identifier = "media-\(assets.count + 1)"
+    /// it comes with Final Cut's bookmark for the file, which has to be there then. Final Cut's name for it is given by its number, unless
+    /// it is told.
+    mutating func media(_ path: String, origin: Double = 0, seconds: Double = 600, size: Int64 = 1000, hasAudio: Bool = true, known: Bool = false, called name: String? = nil) -> Plist {
+        let identifier = name ?? "media-\(assets.count + 1)"
         var fields: [String: Plist] = ["projectRelativePath": .string(path), "fileSize": .int(size)]
         if known, let bookmark = try? URL(fileURLWithPath: path).bookmarkData() { fields["metadata"] = table([("bookmark", add(.data(bookmark)))]) }
         let file = object("FFAssetRep", fields)

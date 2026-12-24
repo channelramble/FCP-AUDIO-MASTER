@@ -37,6 +37,10 @@ enum StandIn {
     nonisolated(unsafe) static var afterMenu: (() -> Void)?
     nonisolated(unsafe) static var readings = 0
     nonisolated(unsafe) static var log = [String]()
+    /// The clips that are selected in the timeline, and the clipboard a copy of them lands on. Nil when none is.
+    nonisolated(unsafe) static var selection: (ids: Set<String>, board: NSPasteboard)?
+    /// What the display below the viewer shows.
+    nonisolated(unsafe) static var playhead: String?
 
     static let rate = 30
 
@@ -103,7 +107,7 @@ enum StandIn {
         var sources = [String: Plist]()
         func item(_ clip: MixClip, hung: [Plist] = [], anchor: Int? = nil, on parent: MixClip? = nil) -> Plist {
             let key = clip.mediaKey ?? ""
-            let source = sources[key] ?? copy.media(clip.media?.relativePath ?? "", size: clip.media?.fileSize ?? 0)
+            let source = sources[key] ?? copy.media(clip.media?.relativePath ?? "", size: clip.media?.fileSize ?? 0, called: clip.media?.identifier)
             sources[key] = source
             func data(_ xml: String) -> Plist { copy.add(.data(Data(xml.utf8))) }
             func effect(_ name: String, _ on: Bool, _ values: [(String, Double)]) -> Plist {
@@ -111,6 +115,7 @@ enum StandIn {
                 return copy.object("FFEffect", ["displayName": .string(name), "channelData": data("<parameter name=\"\(name)\" id=\"1\"><flags>\(on ? 0 : 0x8000)</flags>\(inner)</parameter>")])
             }
             var extra: [String: Plist] = ["persistentID": .string(clip.id)]
+            if !clip.enabled { extra["playEnable"] = .bool(false) }
             // Volume, with its keyframes, and a Gain effect.
             let line = clip.keyframed ? clip.curve ?? VolumeCurve(level: clip.volume) : VolumeCurve(level: clip.volume)
             var stack = ["audioChannelsData": copy.table([("audioLevelChannelData", data("<ozml><parameter name=\"Volume\" id=\"1\">\(line.element)</parameter></ozml>"))])]
@@ -147,6 +152,16 @@ enum StandIn {
         return copy.timeline(items, seconds: Double(main.reduce(0) { $0 + $1.frames }) / Double(rate))
     }
 
+    /// Copies what is selected. A copy starts at the first clip in it.
+    static func copy(_ selection: (ids: Set<String>, board: NSPasteboard)) {
+        let all = clips
+        clips = all.filter { selection.ids.contains($0.id) }
+        layOut()
+        selection.board.clearContents()
+        selection.board.setData(copied(), forType: NSPasteboard.PasteboardType(finalCutClipboardType))
+        clips = all
+    }
+
     /// Hands the timeline over, with what the editor does around that moment.
     static func read() throws -> Data {
         if let planned = afterChanges, changes >= planned.count { afterChanges = nil; planned.edit() }
@@ -181,10 +196,12 @@ struct FinalCut {
     }
     let process = Process(), application = Element(), area = Element()
     let projectName = StandIn.project
-    var selected: [AXUIElement] { [] }
+    var selected: [AXUIElement] { StandIn.selection == nil ? [] : [AXUIElementCreateSystemWide()] }
+    var playhead: String? { StandIn.playhead }
     init() throws {}
     func choose(_ path: [String]) async throws {
         StandIn.log.append("menu " + path.joined(separator: " > "))
+        if path == ["Edit", "Copy"], let selection = StandIn.selection { StandIn.copy(selection) }
         if let planned = StandIn.afterMenu { StandIn.afterMenu = nil; planned() }
     }
 }
@@ -228,6 +245,11 @@ final class MixDriver {
     private let project: String
 
     init(fcp: FinalCut, rate: Int, totalFrames: Int) throws { (project, self.totalFrames) = (fcp.projectName, totalFrames) }
+
+    nonisolated static func frame(of timecode: String, rate: Int) -> Int? {
+        let fields = timecode.split(whereSeparator: { ":;".contains($0) }).compactMap { Int($0) }
+        return fields.count == 4 ? ((fields[0] * 60 + fields[1]) * 60 + fields[2]) * rate + fields[3] : nil
+    }
 
     static func copyTimeline(_ fcp: FinalCut) async throws -> Data {
         guard fcp.projectName == StandIn.project else { throw CaptionError("The open project changed, so the run stopped. Changes made so far are kept.") }
