@@ -219,7 +219,9 @@ final class ReviewScreen: NSView {
     private var coming: (seconds: Double, rate: Float)?
     /// Where to go once the frame that is being looked for is there. With an arrow key held down, looking for each one would take all day.
     private var wanted: Double?, isSeeking = false
-    private(set) var rate: Float = 0
+    private(set) var rate: Float = 0 { didSet { if (rate != 0) != (oldValue != 0) { watchOver() } } }
+    /// Looks after the player while it plays.
+    private var watch: Timer?
     /// Up to where it plays, for a single line.
     private(set) var stop: Double?
 
@@ -324,6 +326,26 @@ final class ReviewScreen: NSView {
         if let stop, seconds >= stop, rate > 0 { finish(deck); return }
         heard(max(0, seconds))
         if rate < 0, seconds <= 0.05 { finish(deck) }
+    }
+
+    /// Now and then macOS's player says that it plays, with everything it needs at hand, and stands still (seen once in a thousand keys, on
+    /// macOS 27.2). It is told again then. At either end of the film there is nothing more to come.
+    private func watchOver() {
+        watch?.invalidate()
+        guard rate != 0 else { watch = nil; return }
+        var last = -1.0
+        watch = Timer.scheduledTimer(withTimeInterval: 0.4, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.coming == nil, !self.isSeeking, self.rate != 0, let item = self.front.player.currentItem, self.front.player.timeControlStatus == .playing else { last = -1; return }
+                let now = self.front.player.currentTime().seconds
+                guard now == last else { last = now; return }
+                if self.rate < 0 ? now <= 0.05 : now >= item.duration.seconds - 0.05 { self.finish(self.front); return }
+                last = -1
+                self.front.player.pause()
+                self.seek(to: now)
+                self.front.player.rate = self.rate
+            }
+        }
     }
 
     private func finish(_ deck: Deck) {

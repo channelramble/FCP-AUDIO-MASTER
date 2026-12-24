@@ -8,6 +8,7 @@ import os
 /// The films are made here: every frame carries its own number as black and white bars, and the sound says by its level which second it
 /// is. So it can be read off a cut whether each frame of it is the right one.
 /// Run: tests/run.zsh look
+/// With WALK=<any number> it also presses keys by chance for some minutes while films play (`walkPlaying`).
 @main struct ReviewWindowTests {
     static var failures = 0
     static func expect(_ condition: @autoclosure () -> Bool, _ message: @autoclosure () -> String, line: Int = #line) {
@@ -27,9 +28,11 @@ import os
         try firstTime()
         fromProject()
         try hands()
+        walk()
         sizes()
         try await leaving()
         try await playing()
+        if ProcessInfo.processInfo.environment["WALK"] != nil { try await walkPlaying() }
         try await films()
         try await turned()
         try await placed()
@@ -891,6 +894,235 @@ import os
     }
 
     /// The window can be made larger and smaller, whatever stands beside the list.
+    struct Dice: RandomNumberGenerator {
+        var state: UInt64
+        mutating func next() -> UInt64 { state = state &* 6364136223846793005 &+ 1442695040888963407; return state >> 33 | (state << 31) & 0xFFFF_FFFF_0000_0000 }
+        mutating func below(_ end: Int) -> Int { Int(next() % UInt64(max(1, end))) }
+        mutating func chance(_ share: Double) -> Bool { Double(next() % 10_000) < share * 10_000 }
+    }
+
+    /// A cut by chance: three clips with lines that were said once or several times, one without sound, and anything picked.
+    static func cut(by dice: inout Dice) -> EditReviews.Cut {
+        let lines = ["This is the first lamp I ever bought.", "It costs forty dollars in the store.", "And it is made of brass.", "My uncle had one just like it.", "Here you can see the switch at the back.",
+                     "Now we turn it on and look at the light.", "It gets very hot after an hour.", "The cable is two meters long.", "I would not put this in a bathroom."]
+        var phrases = [EditPhrase](), lengths = [Double]()
+        for clip in 0..<3 {
+            var said = [String]()
+            for _ in 0..<dice.below(8) {
+                let line = lines[dice.below(lines.count)]
+                if dice.chance(0.25) { said.append(line.split(separator: " ").prefix(4).joined(separator: " ") + "-") }
+                if dice.chance(0.1) { said.append("Uh.") }
+                said.append(line)
+                if dice.chance(0.2) { said.append(line) }
+            }
+            let own = Self.said(said, in: clip, from: phrases.count + 1, pause: [0.4, 1, 6][dice.below(3)])
+            phrases += own
+            lengths.append((own.last?.stretch.end ?? 5) + 3)
+        }
+        var made = cut(), decision = EditDecision()
+        for phrase in phrases {
+            if dice.chance(0.55) { decision.keep.insert(phrase.id); if dice.chance(0.2) { decision.unsure.insert(phrase.id) } } else if dice.chance(0.3) { decision.once.append(.init(ids: [phrase.id], why: "a story.")) }
+            if dice.chance(0.1) { decision.careful.append(.init(ids: [phrase.id], why: "a name.")) }
+        }
+        if let first = decision.keep.sorted().last, dice.chance(0.7) { decision.opening = [first] }
+        if let other = decision.keep.sorted().first, dice.chance(0.5) { decision.openings = [other] }
+        let shoot = shoot(lengths + [6], mute: [3]), review = EditReview(shoot, phrases: phrases, decided: decision, style: dice.chance(0.5) ? .tech : .vlog)
+        (made.job.shoot, made.review, made.thought.shoot, made.thought.phrases, made.thought.decision, made.seconds) = (shoot, review, shoot, phrases, decision, review.seconds)
+        return made
+    }
+
+    /// Keys, clicks and buttons by chance. Whatever was done before, a key changes what is lit up and nothing else, the list, the video and
+    /// the picks belong together, and everything can be taken back.
+    @MainActor static func walk() {
+        var dice = Dice(state: UInt64(ProcessInfo.processInfo.environment["WALK"] ?? "") ?? 1), done = [String: Int]()
+        for round in 0..<40 {
+            let made = cut(by: &dice), shelf = Shelf()
+            guard made.review.rows.count > 2 else { continue }
+            let window = open(made, shelf), content = window.window.contentView!, table = find(ReviewTable.self, in: content)!, search = find(NSSearchField.self, in: content)!, pauses = find(NSPopUpButton.self, in: content) { $0.accessibilityLabel() == "Pauses" }!
+            func every<View: NSView>(_ kind: View.Type, in view: NSView, _ fits: (View) -> Bool) -> [View] { view.subviews.flatMap { own in ((own as? View).map { fits($0) ? [$0] : [] } ?? []) + every(kind, in: own, fits) } }
+            var path = [String]()
+            for _ in 0..<40 {
+                let before = window.review, chosen = table.selectedRowIndexes.compactMap { window.items.indices.contains($0) ? window.items[$0] : nil }, start = failures
+                var name = "", rows: [Int]?
+                /// The lines a key is for: those that are lit up, or what is worth something in the one gap that is.
+                func meant() -> [Int] {
+                    let lines = chosen.compactMap { if case .line(let row) = $0 { row } else { nil } }
+                    guard lines.isEmpty else { return lines }
+                    let gaps = window.list.gaps(before)
+                    return chosen.flatMap { item in
+                        guard case .gap(let first) = item, let all = gaps[first] else { return [Int]() }
+                        let worth = all.filter { before.matters[$0] }
+                        return worth.isEmpty ? all : worth
+                    }
+                }
+                let onTeaser = chosen == [.teaser]
+                switch dice.below(20) {
+                case 0, 1: name = "↓"; press(window, down); rows = []
+                case 2: name = "↑"; press(window, up); rows = []
+                case 3, 4, 5:
+                    name = "V"
+                    press(window, 9, "v")
+                    guard !onTeaser else { expect(before.opening.isEmpty != window.review.opening.isEmpty || before.teasers.isEmpty, "the teaser"); break }
+                    rows = meant()
+                    let isOff = rows!.allSatisfy(before.isOn), isOne = Set(rows!.map(before.isOn)).count == 1, after = window.review
+                    expect(rows!.allSatisfy { after.isOn($0) == !isOff } && after.choices.takes == before.choices.takes, "V is for what is lit up, \(rows!): \(after.choices.on)")
+                    if isOne, !rows!.isEmpty {
+                        press(window, 9, "v")
+                        expect(window.review.choices == before.choices, "V and V are nothing, \(rows!): \(window.review.choices.on) \(window.review.choices.opening)")
+                        press(window, 9, "v")
+                        expect(window.review.choices == after.choices, "and once more, \(rows!): \(window.review.choices.on)")
+                    }
+                case 6:
+                    name = "⌫"
+                    press(window, delete)
+                    if !onTeaser { rows = meant(); expect(rows!.allSatisfy { !window.review.isOn($0) }, "Delete takes out, \(rows!): \(window.review.choices.on)") }
+                case 7, 8:
+                    name = ["←", "→"][dice.below(2)]
+                    press(window, name == "←" ? left : right, "", dice.chance(0.3) ? .shift : [])
+                    if !onTeaser { if case .line(let row)? = window.current { rows = [row] } else { rows = [] } }
+                case 9:
+                    name = "T"
+                    let row = meant().first
+                    press(window, 17, "t")
+                    if !onTeaser { rows = row.map { [$0] } ?? [] }
+                case 10, 11: name = "⇥"; press(window, tab); rows = []
+                case 12: name = "⇧⇥"; press(window, tab, "", .shift); rows = []
+                case 13: name = "view"; window.show(ReviewList.View.allCases[dice.below(4)]); rows = []
+                case 14:
+                    name = "search"
+                    search.stringValue = ["", "", "lamp", "the", "nobody said this"][dice.below(5)]
+                    _ = search.sendAction(search.action, to: search.target)
+                    if search.stringValue.isEmpty { window.window.makeFirstResponder(table) } else { _ = window.control(search, textView: NSTextView(), doCommandBy: #selector(NSResponder.insertNewline(_:))) }
+                    if !(window.window.firstResponder is ReviewTable) { search.stringValue = ""; _ = search.sendAction(search.action, to: search.target); window.window.makeFirstResponder(table) }
+                    rows = []
+                case 15:
+                    name = "click"
+                    let place = window.items.indices.filter { if case .reason = window.items[$0] { false } else { true } }.randomElement(using: &dice)
+                    if let place { window.select(window.items[place], extending: dice.chance(0.4)) }
+                    rows = []
+                case 16:
+                    name = "box"
+                    let lines = window.items.indices.filter { if case .line = window.items[$0] { true } else { false } }
+                    if let place = lines.randomElement(using: &dice), case .line(let row) = window.items[place] {
+                        (window.tableView(table, viewFor: nil, row: place) as? ReviewRowView)?.checked()
+                        rows = [row]
+                        expect(window.review.isOn(row) != before.isOn(row) && window.current == .line(row), "a box, \(row): \(window.review.choices.on) \(String(describing: window.current))")
+                    }
+                case 17:
+                    name = "card"
+                    if let card = every(ReviewCard.self, in: content, { _ in true }).randomElement(using: &dice) { if case .line(let row)? = window.current { rows = [row] }; _ = card.accessibilityPerformPress() }
+                case 18:
+                    name = "answer"
+                    let answers = every(NSButton.self, in: content) { ["Leave It Out", "Leave Them Out", "Put It Back", "Put Them Back", "Keep It", "Keep Them", "Take It Out", "Take Them Out", "Keep Both", "Take Out the First", "Take Out the Second"].contains($0.title) }
+                    if let button = answers.randomElement(using: &dice), case .line(let row)? = window.current { rows = before.places.first { $0.rows.contains(row) }?.rows; button.performClick(nil) } else { rows = [] }
+                default:
+                    name = "pauses"
+                    pauses.selectItem(at: dice.below(3))
+                    _ = pauses.sendAction(pauses.action, to: pauses.target)
+                    rows = []
+                }
+                path.append(name)
+                done[name, default: 0] += 1
+                let after = window.review
+                // Nothing else has changed. A teaser may bring its own lines back.
+                if let rows { expect(after.rows.indices.allSatisfy { rows.contains($0) || (after.isOn($0) == before.isOn($0) && after.choices.takes[$0] == before.choices.takes[$0]) }, "only \(rows): \(before.choices.on) \(after.choices.on)") }
+                // The list, the row at hand, the video and what is lit up belong together.
+                expect(window.items == window.list.items(after) && window.run.pieces == after.run().pieces, "the list and the video: \(told(window.items)) \(told(window.list.items(after)))")
+                if !window.items.isEmpty {
+                    let place = window.current.flatMap { window.items.firstIndex(of: $0) }
+                    expect(place.map(table.selectedRowIndexes.contains) == true, "at hand is \(String(describing: window.current)), lit up \(table.selectedRowIndexes.map { $0 }) of \(told(window.items))")
+                }
+                if after.choices != before.choices, name != "V" {
+                    window.undoChange(nil)
+                    expect(window.review.choices == before.choices, "taken back")
+                    window.redoChange(nil)
+                    expect(window.review.choices == after.choices, "and done again")
+                }
+                if failures > start { print("  round \(round): \(path.joined(separator: " ")), lit up \(told(chosen)), rows \(before.rows.map { $0.line.takes.count })"); break }
+            }
+            let end = window.review.choices
+            window.leave(.later)
+            expect(shelf.last?.choices == end, "everything is kept")
+            if failures > 5 { return }
+        }
+        expect(done.count == 16 && done.values.allSatisfy { $0 > 10 }, "every kind of thing was done: \(done)")
+    }
+
+    /// The same while films play. A key is for what is heard or was heard half a second ago, and what went is not heard again.
+    @MainActor static func walkPlaying() async throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        var dice = Dice(state: UInt64(ProcessInfo.processInfo.environment["WALK"] ?? "") ?? 1), cuts = [EditReviews.Cut]()
+        // Two players each. With many more of them macOS's own part for sound and pictures stops now and then, for all at once.
+        while cuts.count < 4 {
+            var made = cut(by: &dice)
+            guard made.review.rows.filter({ $0.kind == .line }).count > 5, made.review.seconds > 10 else { continue }
+            made.job.files = []
+            for (index, recording) in made.job.shoot.recordings.enumerated() { made.job.files.append(try await film("walk-\(cuts.count)-\(index).mov", CGSize(width: 208, height: 120), frames: Int(recording.seconds * 30), clip: index + 1, isSilent: true)) }
+            cuts.append(made)
+        }
+        func now() -> TimeInterval { ProcessInfo.processInfo.systemUptime }
+        func wander(_ number: Int, _ made: EditReviews.Cut, _ seed: UInt64) async {
+            var dice = Dice(state: seed), heard = [(at: TimeInterval, item: ReviewList.Item)](), path = [String](), changed = 0.0, still = 0.0, moment = -1.0, alone = Set<Int>()
+            let window = open(made), content = window.window.contentView!, table = find(ReviewTable.self, in: content)!
+            window.open()
+            while !window.isOpen { try? await Task.sleep(nanoseconds: 20_000_000) }
+            func fault(_ what: String, line: Int = #line) { expect(false, "window \(number), \(what). \(path.suffix(14).joined(separator: " "))\n    \(log.suffix(12).joined(separator: "\n    "))", line: line) }
+            var log = [String]()
+            func state() -> String { "\(String(format: "%.2f", now() - began)) at \(String(format: "%.2f", window.screen.seconds)) of \(String(format: "%.2f", window.run.seconds)) ×\(window.screen.rate) to \(window.screen.stop.map { String(format: "%.2f", $0) } ?? "–")\(window.screen.isWaiting ? " waiting" : ""), heard \(window.audible.map { told([$0]) } ?? "–"), lit \(told(table.selectedRowIndexes.compactMap { window.items.indices.contains($0) ? window.items[$0] : nil }))" }
+            let began = now()
+            for _ in 0..<150 {
+                // Some keys come quickly, and most after a while.
+                let until = now() + (dice.chance(0.3) ? 0.05 : 0.2 + Double(dice.below(1400)) / 1000)
+                while now() < until {
+                    try? await Task.sleep(nanoseconds: 12_000_000)
+                    guard let item = window.audible else {
+                        if window.screen.isPlaying, window.screen.isWaiting { if still == 0 { still = now() } else if now() - still > 6 { fault("nothing comes any more"); return } } else { still = 0 }
+                        continue
+                    }
+                    if window.screen.seconds != moment { (moment, still) = (window.screen.seconds, now()) } else if now() - still > 6 { fault("it hangs at \(moment)"); return }
+                    if heard.last?.item != item { heard.append((now(), item)) }
+                    // What went is only heard by itself, and once more by somebody who goes back over it from there.
+                    guard case .line(let row) = item, !window.review.isOn(row) else { continue }
+                    if window.screen.stop != nil { alone.insert(row) } else if !alone.contains(row), now() - changed > 0.8, now() - heard.last!.at > 0.15 { fault("line \(row) went and is heard at \(window.screen.seconds)"); return }
+                }
+                let before = window.review, chosen = Set(table.selectedRowIndexes.compactMap { window.items.indices.contains($0) ? window.items[$0] : nil }), isOn = window.audible != nil, isAlone = window.screen.stop != nil
+                // What went and is lit up is heard when somebody plays from there.
+                for case .line(let row) in chosen where !before.isOn(row) { alone.insert(row) }
+                // What was heard in the last half second, and a little more for how long this took.
+                let ears = heard.enumerated().filter { $0.offset == heard.count - 1 || now() - heard[$0.offset + 1].at < 0.75 }.map(\.element.item)
+                var name = "", isMeant = false
+                let was = state()
+                switch dice.below(16) {
+                case 0, 1, 2: name = "V"; isMeant = true; press(window, 9, "v")
+                case 3: name = "⌫"; isMeant = true; press(window, delete)
+                case 4: name = "→"; isMeant = true; press(window, right)
+                case 5: name = "T"; isMeant = true; press(window, 17, "t")
+                case 6: name = "⇥"; press(window, tab)
+                case 7: name = "/"; press(window, 44, "/")
+                case 8: name = "J"; press(window, 38, "j")
+                case 9: name = "L"; press(window, 37, "l")
+                case 10: name = "↓"; press(window, down)
+                case 11: name = "⌘Z"; window.undoChange(nil)
+                case 12: name = "click"; if let item = window.items.filter({ if case .line = $0 { true } else { false } }).randomElement(using: &dice) { window.select(item) }
+                default: name = "Space"; if !window.screen.isPlaying || dice.chance(0.15) { press(window, space) }
+                }
+                path.append("\(name)\(isOn ? isAlone ? "·" : "♪" : "")")
+                log.append("\(was) | \(name) | \(state()) out \(window.review.rows.indices.filter { !window.review.isOn($0) })")
+                let after = window.review, rows = after.rows.indices.filter { after.isOn($0) != before.isOn($0) || after.choices.takes[$0] != before.choices.takes[$0] }
+                if after.choices != before.choices { changed = now() }
+                alone.subtract(rows)
+                guard isMeant, isOn else { continue }
+                // Something that was heard a moment ago, or is lit up while a line is played by itself or when nothing that is heard is listed.
+                let isHeard = rows.allSatisfy { ears.contains(.line($0)) }, isLit = rows.allSatisfy { chosen.contains(.line($0)) || chosen.contains { if case .gap = $0 { true } else { false } } }
+                if name != "T", !(isHeard || (isLit && (isAlone || chosen.count > 1 || !ears.contains(where: before.isListed(window))))) { fault("\(name) changed \(rows), heard were \(told(ears)), lit up \(told(Array(chosen))), teaser \(before.opening) \(after.opening), \(text(window).filter { $0.contains("⌘Z") })"); return }
+            }
+            window.leave(.later)
+        }
+        await withTaskGroup(of: Void.self) { group in
+            for (number, made) in cuts.enumerated() { let seed = dice.next(); group.addTask { @MainActor in await wander(number, made, seed) } }
+        }
+    }
+
     @MainActor static func sizes() {
         let long = "And there is one more thing about this that nobody would have expected from a company of that size in that year, honestly"
         for (name, item, cut) in [("takes", .line(0), Self.cut()), ("teasers", .teaser, Self.cut()), ("a gap", .gap(3), Self.cut()), ("a place", .line(5), Self.cut()),
@@ -1706,6 +1938,11 @@ import os
         let wide = 1080.0 * 240 / 416, upper = CGRect(x: 0, y: (1920 - wide) / 2, width: 1080, height: wide)
         expect(number(narrow.makeImage()!, in: upper) == 2010, "the upright one stands: \(number(narrow.makeImage()!, in: upper))")
     }
+}
+
+extension EditReview {
+    /// Whether an item is in the list of a window.
+    @MainActor func isListed(_ window: ReviewWindow) -> (ReviewList.Item) -> Bool { { window.items.contains($0) } }
 }
 
 extension EditReviews.Cut {

@@ -406,6 +406,12 @@ final class ReviewWindow: NSObject {
         return found.isEmpty ? rows(of: listed) : found
     }
 
+    /// What is being heard, for the checks.
+    var audible: ReviewList.Item? {
+        guard coming == nil, screen.isPlaying, !screen.isWaiting, let shown else { return nil }
+        return shown.run.row(at: screen.seconds).map(ReviewList.Item.line) ?? .teaser
+    }
+
     /// Whether the keys are for the teaser: it is at hand, or it was just heard, or it is heard because somebody has just chosen it.
     private var isAtTeaser: Bool {
         if part == .teaser, isPlaying, let shown, shown.run.row(at: moment) == nil { return true }
@@ -539,13 +545,15 @@ final class ReviewWindow: NSObject {
         tick(seconds)
         guard screen.isPlaying, let shown else { return }
         // After a change it goes on a little before the line that comes next. The one before that is not what is heard.
-        let row = shown.run.row(at: seconds + 0.06), item = row.map(ReviewList.Item.line) ?? .teaser, now = ProcessInfo.processInfo.systemUptime
+        let row = shown.run.row(at: seconds + (pace > 0 ? 0.06 : 0)), item = row.map(ReviewList.Item.line) ?? .teaser, now = ProcessInfo.processInfo.systemUptime
         guard item != hearing.item || hearing.since == 0 else {
             // Of two lines that say the same, the one that is heard is at hand, a moment after it has begun.
             if case .place(let place) = part, let row, review.places[place].rows.contains(row), item != current, now - hearing.since > 0.5, table.selectedRowIndexes.count <= 1 { select(item, shows: false, scrolls: !isAway) }
             return
         }
-        (heardBefore, hearing) = (hearing.item, (item, now))
+        // Nobody has heard what was only brushed, at a join or as the sound turned round.
+        if hearing.since == 0 || now - hearing.since > 0.3 { heardBefore = hearing.item }
+        hearing = (item, now)
         guard follows else { return }
         if let place = place(of: item) { played.insert(place) }
         // Several that somebody has selected stay selected.
