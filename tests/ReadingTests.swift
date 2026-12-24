@@ -17,6 +17,7 @@ import os
         try await tracks()
         try await added()
         try await plain()
+        try await missing()
         try await places()
         try await unreadable()
         try pictures()
@@ -302,6 +303,102 @@ import os
         }
         let odd = SoundReader.open(files[0].url), track = try await odd.loadTracks(withMediaType: .audio)[0], samples = try SoundTrack<Int16>(track, of: odd, in: nil).next() ?? []
         expect(held > 0 && samples.count == held, "of \(held) samples that are marked as fewer \(samples.count) came")
+    }
+
+    // MARK: Sound that is missing
+
+    /// A film whose copying broke off can still say how long it was to be, and a drive can go in the middle of a read. Taken as it lies
+    /// in the file, the sound then simply ends, as if all were well. What is missing must not pass for silence: an edit would remember
+    /// that for a month. A film that only says too much about its length is read like any other.
+    static func missing() async throws {
+        let voice = talk(seconds: 6), one = try wav("missing one.wav", [voice]), source = AVURLAsset(url: one), sound = try await source.loadTracks(withMediaType: .audio)[0]
+        func film(_ name: String, tracks: Int) async throws -> URL {
+            let movie = AVMutableComposition(), url = folder.appendingPathComponent(name)
+            for _ in 0..<tracks { try movie.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid)!.insertTimeRange(CMTimeRange(start: .zero, duration: CMTime(value: 6, timescale: 1)), of: sound, at: .zero) }
+            // With what the film says about itself at its beginning, as on the web: half of the file can be opened then.
+            let export = AVAssetExportSession(asset: movie, presetName: AVAssetExportPresetPassthrough)!
+            export.shouldOptimizeForNetworkUse = true
+            try await export.export(to: url, as: .mov)
+            return url
+        }
+        let whole = try await film("missing nothing.mov", tracks: 1), four = folder.appendingPathComponent("missing four.aiff")
+        do {
+            let out = try AVAudioFile(forWriting: four, settings: [AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: rate, AVNumberOfChannelsKey: 4, AVLinearPCMBitDepthKey: 16, AVLinearPCMIsFloatKey: false, AVLinearPCMIsBigEndianKey: true])
+            let buffer = AVAudioPCMBuffer(pcmFormat: out.processingFormat, frameCapacity: AVAudioFrameCount(voice.count))!
+            buffer.frameLength = buffer.frameCapacity
+            for channel in 0..<4 { for (place, sample) in voice.enumerated() { buffer.floatChannelData![channel][place] = Float(sample) } }
+            try out.write(from: buffer)
+        }
+        func reads(_ file: URL, _ start: Double, _ length: Double) async -> [String] {
+            var said = [String]()
+            switch await LevelMeter.read(file, from: start, duration: length) { case .measured: said.append("levels"); case .nothing: said.append("silence"); case .unreadable: said.append("no") }
+            said.append(await EchoMeter.levels(of: file, from: start, duration: length) == nil ? "no" : "levels")
+            do { said.append(try await Transcriber.extract(file, from: start, to: start + length, exact: true).isEmpty ? "silence" : "levels") } catch { said.append(error.localizedDescription.contains(file.lastPathComponent) ? "no" : "\(error)") }
+            return said
+        }
+        /// A copy of which only the first half arrived.
+        func half(of file: URL) throws -> URL {
+            let half = folder.appendingPathComponent("half of \(file.lastPathComponent)"), data = try Data(contentsOf: file)
+            try data.prefix(data.count / 2).write(to: half)
+            return half
+        }
+        for file in [whole, try await film("missing nothing, two tracks.mov", tracks: 2), four] {
+            // Before the break, over it, and behind it.
+            let half = try half(of: file)
+            for (start, length, wanted) in [(0.5, 2.0, "levels"), (2.0, 2.0, "no"), (4.0, 1.5, "no")] {
+                let here = await reads(file, start, length), there = await reads(half, start, length)
+                expect(here == ["levels", "levels", "levels"], "\(file.lastPathComponent) from \(start) s: \(here)")
+                expect(there == [wanted, wanted, wanted], "\(half.lastPathComponent) from \(start) s: \(there)")
+            }
+        }
+        // The same film with other words about which part of its sound it plays: so many seconds, from this one on.
+        let film = try Data(contentsOf: whole)
+        guard let list = film.range(of: Data("elst".utf8)), film[list.upperBound] == 0 else { expect(false, "the film has no list of its pieces"); return }
+        func playing(_ seconds: Double, from start: Int, _ name: String) throws -> URL {
+            var film = film
+            let place = list.upperBound + 8, all = film[place..<place + 4].reduce(0) { $0 << 8 | UInt32($1) }, url = folder.appendingPathComponent(name)
+            film.replaceSubrange(place..<place + 8, with: [UInt32(Double(all) * seconds / 6), UInt32(start * rate)].flatMap { withUnsafeBytes(of: $0.bigEndian) { Array($0) } })
+            try film.write(to: url)
+            return url
+        }
+        // One that begins two seconds into its sound. What is there of it when the copying broke off ends after one second then, not after three.
+        let later = try playing(4, from: 2, "begins later.mov"), part = try half(of: later)
+        for (start, length, wanted) in [(0.1, 0.7, "levels"), (0.5, 1.5, "no"), (2.0, 1.5, "no")] {
+            let here = await reads(later, start, length), there = await reads(part, start, length)
+            expect(here == ["levels", "levels", "levels"], "\(later.lastPathComponent) from \(start) s: \(here)")
+            expect(there == [wanted, wanted, wanted], "\(part.lastPathComponent) from \(start) s: \(there)")
+        }
+        let long = try playing(9, from: 0, "says too much.mov")
+        let said = try await SoundReader.open(long).loadTracks(withMediaType: .audio)[0].load(.timeRange).duration.seconds
+        let read = await LevelMeter.levels(of: long, from: 4, duration: 4), usual = await LevelMeter.levels(of: whole, from: 4, duration: 4)
+        expect(near(said, 9, 0.01) && read != nil && read?.windows == usual?.windows && read?.peak == usual?.peak, "one that says it is \(said) s long reads \(text(read?.peak)), not \(text(usual?.peak))")
+
+        // Where the direct way ends early although there is more, the decoder goes on to the sample, with as many channels.
+        let gone = try wav("gone.wav", [talk(seconds: 40)]), next = SoundReader.next
+        defer { SoundReader.next = next }
+        func taken(_ asset: AVURLAsset, _ after: () -> Void = {}) async throws -> (sound: SoundTrack<Int16>, samples: [Int16]) {
+            let sound = try SoundTrack<Int16>(try await asset.loadTracks(withMediaType: .audio)[0], of: asset, in: nil)
+            var samples = sound.next() ?? []
+            after()
+            while let piece = sound.next() { samples += piece }
+            return (sound, samples)
+        }
+        for file in [gone, four] {
+            let all = try await taken(SoundReader.open(file))
+            var pieces = 0
+            SoundReader.next = { output in
+                if output.outputSettings == nil { pieces += 1 }
+                guard output.outputSettings == nil, pieces > 1 else { return next(output) }
+                while next(output) != nil {}
+                return nil
+            }
+            let two = try await taken(SoundReader.open(file))
+            SoundReader.next = next
+            expect(all.sound.isComplete && two.sound.isComplete && pieces > 1 && two.samples == all.samples, "\(file.lastPathComponent): the decoder goes on: \(two.samples.count) samples of \(all.samples.count), \(two.sound.isComplete ? "all, it says" : "not all: \(two.sound.fault?.localizedDescription ?? "")")")
+        }
+        // The drive goes while a file is read.
+        let less = try await taken(SoundReader.open(gone)) { truncate(gone.path, 100_000) }
+        expect(!less.samples.isEmpty && less.samples.count < 40 * rate && !less.sound.isComplete && less.sound.fault != nil, "of a file that is gone \(less.samples.count) samples came, and that counts as \(less.sound.isComplete ? "all" : "not all, without a reason")")
     }
 
     // MARK: Sound files without a table

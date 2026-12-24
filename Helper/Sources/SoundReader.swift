@@ -195,22 +195,40 @@ final class SoundTrack<Sample> {
     private let plain: PlainSound<Sample>?
     /// With plain sound: how much silence comes before what was read last.
     private var silence = 0, held: [Sample]?
+    /// With plain sound: up to where it should come, and up to where it came.
+    private var due = CMTime.zero, reached = CMTime.zero
+    /// With plain sound that ended early: what the decoder makes of the rest.
+    ///
+    /// Where the copying of a film broke off, or the drive of a .wav is gone in the middle of it, sound taken as it lies in the file
+    /// simply ends, as if all were well, and what is missing would pass for silence. The decoder does notice, so it has the last word.
+    /// Tracks that only say too much about their length get nothing more from it, and no fault either.
+    private lazy var rest: Result<SoundTrack, Error>? = {
+        guard let plain, reader.status == .completed, (due - reached).seconds > 0.01 else { return nil }
+        // From the middle of the first sample that is missing, which comes whole: at some rates no time falls quite on its beginning.
+        let from = reached + CMTime(value: 1, timescale: CMTimeScale(plain.rate * 2))
+        return Result { try SoundTrack(output.track, of: reader.asset, in: CMTimeRange(start: from, end: due), channels: asked, isDecoded: true) }
+    }()
+    /// As many channels as were asked for.
+    private let asked: Int?
     private(set) var rate = 0.0
     private(set) var channels = 1
 
     /// Without `channels` they all come, and without `rate` the sound comes at the one it was recorded at. The balance has it that
     /// way: asked to change the rate, the system gives slightly different samples on every read, and a different peak with them.
-    init(_ track: AVAssetTrack, of asset: AVAsset, in range: CMTimeRange?, channels: Int? = nil, rate: Double? = nil) throws {
+    init(_ track: AVAssetTrack, of asset: AVAsset, in range: CMTimeRange?, channels: Int? = nil, rate: Double? = nil, isDecoded: Bool = false) throws {
         var settings: [String: Any] = [
             AVFormatIDKey: kAudioFormatLinearPCM, AVLinearPCMBitDepthKey: MemoryLayout<Sample>.size * 8,
             AVLinearPCMIsFloatKey: Sample.self == Float.self, AVLinearPCMIsBigEndianKey: false, AVLinearPCMIsNonInterleaved: false,
         ]
         settings[AVNumberOfChannelsKey] = channels
         settings[AVSampleRateKey] = rate
-        plain = rate == nil ? PlainSound(track, channels: channels) : nil
+        asked = channels
+        plain = rate == nil && !isDecoded ? PlainSound(track, channels: channels) : nil
         if let plain {
             (self.rate, self.channels) = (plain.rate, plain.channels)
             silence = max(0, plain.samples(in: plain.start - (range?.start ?? .zero), rounded: .roundHalfAwayFromZero))
+            due = min(range?.end ?? plain.end, plain.end)
+            reached = min(max(range?.start ?? .zero, plain.start), due)
         }
         reader = try AVAssetReader(asset: asset)
         output = AVAssetReaderTrackOutput(track: track, outputSettings: plain == nil ? settings : nil)
@@ -225,7 +243,13 @@ final class SoundTrack<Sample> {
     /// The next samples, the channels side by side. Nil at the end.
     func next() -> [Sample]? {
         if let plain {
-            while held == nil, let buffer = SoundReader.next(output) { held = plain.samples(SoundTrack.content(of: buffer), without: SoundTrack.trims(of: buffer)) }
+            while held == nil, let buffer = SoundReader.next(output) {
+                held = plain.samples(SoundTrack.content(of: buffer), without: SoundTrack.trims(of: buffer))
+                // The time in the track. What the buffer says otherwise is the time in the recording, and a trimmed film begins later there.
+                let end = CMSampleBufferGetOutputPresentationTimeStamp(buffer) + CMSampleBufferGetOutputDuration(buffer)
+                if held != nil, end.isNumeric { reached = max(reached, end) }
+            }
+            if held == nil { held = try? rest?.get().next() }
             // Without any sound in the stretch there is no silence either. The system's decoder has it that way too.
             guard let samples = held else { return nil }
             guard silence == 0 else {
@@ -266,9 +290,22 @@ final class SoundTrack<Sample> {
         return (trim(kCMSampleBufferAttachmentKey_TrimDurationAtStart), trim(kCMSampleBufferAttachmentKey_TrimDurationAtEnd))
     }
 
-    var isComplete: Bool { reader.status == .completed }
+    var isComplete: Bool {
+        guard reader.status == .completed else { return false }
+        switch rest {
+        case nil: return true
+        case .success(let rest): return rest.isComplete
+        case .failure: return false
+        }
+    }
     /// Why not everything came.
-    var fault: Error? { reader.error }
+    var fault: Error? {
+        switch rest {
+        case nil: return reader.error
+        case .success(let rest): return rest.fault
+        case .failure(let fault): return fault
+        }
+    }
 }
 
 /// Sound that is not compressed needs no decoder. It is taken as it lies in the file and brought into shape here.
@@ -278,8 +315,8 @@ final class SoundTrack<Sample> {
 /// recordings.
 private final class PlainSound<Sample> {
     let rate: Double, channels: Int
-    /// Where in the track the sound begins. A phone's film often has none at first.
-    let start: CMTime
+    /// Where in the track the sound begins, and where it ends. A phone's film often has none at first.
+    let start: CMTime, end: CMTime
     /// Brings samples from the way they lie in the file to `Sample`.
     private let converter: AudioConverterRef
     /// How many channels lie in the file, and how many bytes a moment of them all takes.
@@ -294,7 +331,8 @@ private final class PlainSound<Sample> {
               Double(track.naturalTimeScale) == from.mSampleRate,
               let piece = track.segments.last, !piece.isEmpty, track.segments.dropLast().allSatisfy(\.isEmpty), piece.timeMapping.source.duration == piece.timeMapping.target.duration
         else { return nil }
-        (rate, stored, size, start) = (from.mSampleRate, Int(from.mChannelsPerFrame), Int(from.mBytesPerFrame), piece.timeMapping.target.start)
+        (rate, stored, size) = (from.mSampleRate, Int(from.mChannelsPerFrame), Int(from.mBytesPerFrame))
+        (start, end) = (piece.timeMapping.target.start, piece.timeMapping.target.end)
         self.channels = channels ?? stored
         guard stored > 0, self.channels == stored || (self.channels == 1 && stored == 2 && Sample.self == Float.self) else { return nil }
         var to = from, made: AudioConverterRef?
