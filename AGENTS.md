@@ -12,7 +12,7 @@ This file is the handoff. **Keep it current and push it with your work**, so ano
 - **Undo Audio Balance**: puts every clip back, voices, music and Voice Isolation alike.
 - **Generate Quoted Captions** (⇧⌘J): transcribes the selected clip on device, with Whisper as a second listener when it is installed, and pastes editable SF Outline titles with the words in straight quotes.
 - **Customize Captions…**: the font, style and size new captions get.
-- **Edit Tech** and **Edit Vlog** (3.5.0, not published yet): cut the selected raw footage the way the author does and lay the result beside the original as a new project. See "AI edit".
+- **Edit Tech** and **Edit Vlog** (3.5.0): cut the selected raw footage the way the author does and lay the result beside the original as a new project. See "AI edit".
 
 The repository is **FCP-TOOLKIT** since 2026-12-23, when the user asked for the rename ("rename the repo to FCP TOOLKIT"). Until then it was FCP-AUDIO-MASTER. The helper app, its file names and its releases keep the name FCP Audio Master. **Never make another repository called FCP-AUDIO-MASTER**: helpers from 3.3.0 to 3.4.2 ask for updates at the old address and depend on GitHub sending them on to the new one. That was tried with the published 3.3.0 right after the rename: it found, fetched and installed 3.4.2 by itself.
 
@@ -24,7 +24,7 @@ The project was called SF Outline Captions until 2.2.0, and the helper app SF Ou
 
 ## Next (the user's open request)
 
-1. **The AI edit** (2026-12-23, see "AI edit") **and its picks window** (2026-12-24): built and tried in Final Cut. What is left is the user's: whether the two rule files may be in this public repository, and whether 3.5.0 may be published. Until then nothing of it is pushed.
+1. **The AI edit** (2026-12-23, see "AI edit") **and its picks window** (2026-12-24): built, tried in Final Cut and published as 3.5.0 on 2026-12-24, with the user's yes ("update my mac and publish"), also to the two rule files being public. What comes next is what they say after their first real edits with it.
 2. **Test and iterate further to improve the app and the balancing.** Ongoing.
 3. Keep this file updated and synced as you go.
 
@@ -143,7 +143,7 @@ Looked into for 2.6.0 and **not** adopted. Do not redo these without a new reaso
 - **Counting only the stretches that hold sound**, so that uncut and tightly cut footage read alike. Tried offline on both of the user's timelines, with the loudness taken from the 50 ms stretches within 20 dB of the plain figure. On the finished 934-clip project it moved 203 of 827 speech clips by more than 0.5 dB, 99 by more than 1 dB and 41 by more than 2 dB. On the uncut project the median reading rose 3.3 dB, so every clip there would end up about 3 dB quieter. The targets were set by ear with the plain figure, and the user's complaint about the uncut project was that it was too quiet. Since 2.5.0 a clip with pauses is split and each stretch is measured on its own anyway.
 - **A limiter instead of clipping the crests of clicks.** Final Cut's Limiter effect (the Effects browser lists two with that name; the first shows one control in the inspector, "amount", and keeps the rest in its effect editor) was put on a clip recorded hot, and the clip's volume was raised 6 dB. The export still sat at 0.0 dBFS, trimmed and sustained peaks included: effects come before the clip's volume, so the limiter never saw the boost. On a clip peaking at -6 it changed the level by half a decibel at its default setting. To protect anything, the whole boost would have to move into a Gain effect placed before the limiter, on every such clip, with Undo switching both off. The crests it would save last under a millisecond and cannot be heard.
 
-## AI edit: Edit Tech and Edit Vlog (3.5.0, being built since 2026-12-23, NOT published)
+## AI edit: Edit Tech and Edit Vlog (3.5.0, published 2026-12-24)
 
 The user's words: "Let's build an AI edit feature … The AI edit feature should automatically clip up my footage when selected inside a project and do a complete review, cuts, similar to how the majority of my finalized projects … end up. The vlogs have a different style, so make two modes, "edit tech" and "edit vlog" … you must do your ABSOLUTE BEST to perfect this to be exactly how I would do it."
 
@@ -553,10 +553,11 @@ On 2026-12-22 somebody else installed the helper from a download and the install
 
 ## Where things stand
 
-- **3.5.0 is built and not published** (2026-12-24, build 26; build 25 of the day before had no picks window and is replaced). It carries Edit Tech and Edit Vlog with the picks window, captions that hold on voice-overs, auditions and upright frames, footage fitted to another frame rate, and the way out when macOS stops handing out sound. The ZIP was built from the last commit that touches `Helper/` and lies beside this repository on the build machine. With it: every check group, the installer's test, the signature after unpacking, and its picks window opened and closed. Not with this very build: a run in Final Cut, where the last test copy of the same morning was. It goes out as it is, once the user has said yes. If anything in `Helper/`, `Style/`, `Title/` or the installer changes before that, build and test another.
+- **3.5.0 is what people have** (published 2026-12-24 about 11:10 EST, build 26). It reaches every installed helper by itself within a day, and is on the user's MacBook since the same hour, put there in the background with `Helper/install.zsh`; Accessibility stayed on. It carries Edit Tech and Edit Vlog with the picks window, captions that hold on voice-overs, auditions and upright frames, footage fitted to another frame rate, and the way out when macOS stops handing out sound. The ZIP was built from the last commit that touches `Helper/`. With it: every check group, the installer's test, the signature after unpacking, and its picks window opened and closed. Not with this very build: a run in Final Cut, where the last test copy of the same morning was. The public download was compared with the tested ZIP afterwards. Never swap it: a change needs 3.5.1.
 - **Tried in Final Cut 13.0.1** on 2026-12-23, in a scratch library: whole edits of both styles with their exports held against the raw files, captions on ordinary, connected, detached, converted and upright clips and on auditions, a balance with an Undo, an echo run and rehearsals on odd timelines. Everything since 3.2.0 had only been checked against a stand-in until then, and the caption on a voice-over turned out to be broken in 3.4.2. On 2026-12-24 whole edits with the picks window, through the Services menu as well, and twelve more videos cut from their raw footage.
-- **3.4.2 is what people have** (published 2026-12-22). It reaches every installed helper by itself within a day. The numbers 3.4.0 and 3.4.1 are used up: 3.4.0 was on the user's MacBook, 3.4.1's ZIP was given out.
+- **3.4.2** was published on 2026-12-22. The numbers 3.4.0 and 3.4.1 are used up: 3.4.0 was on the user's MacBook, 3.4.1's ZIP was given out.
 - **Not seen by anybody:** the whole of a first installation on a Mac that never had the helper, with macOS's own questions.
+- **3.5.0 from GitHub itself** (2026-12-24, on the build machine): the published 3.4.2 and 3.3.0 both updated themselves to it, signature good.
 - How a release reaches the user's Mac was last watched with 3.3.0 (2026-12-21): a copy labelled 3.2.9 updated itself to it, byte for byte the release build, with the Accessibility permission still on and nothing brought to the front. On 2026-12-23 the published 3.4.2 updated itself to a build of this version labelled 3.5.0, through a stand-in feed (`Tools/qa/make-update-feed.zsh`), and its signature held.
 - Earlier: 3.2.0 (one caption command, Whisper inside the app, reader fix for clips of sound alone) and 3.1.0 (echo, presets, notice fix).
 - **Not run on the user's projects by 3.0.** One of them was balanced by hand on 2026-12-18 with the same recipe, and the user liked it. Running 3.0 on it should find little to change.
