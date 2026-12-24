@@ -18,6 +18,8 @@ final class ReviewApp: NSObject, NSApplicationDelegate {
     nonisolated static let unreadable: Int32 = 11
     /// It did not answer any more, and made an end of itself. For the helper that is an accident like any other.
     nonisolated static let stuck: Int32 = 12
+    /// It was closed, and the last changes could not be saved.
+    nonisolated static let unsaved: Int32 = 13
 
     private let folder: URL
     private var window: ReviewWindow?
@@ -45,7 +47,7 @@ final class ReviewApp: NSObject, NSApplicationDelegate {
         guard let window = Self.window(folder) else { Self.end(Self.unreadable) }
         self.window = window
         NSApp.mainMenu = Self.menu(window)
-        window.ended = { Self.end($0 == .make ? Self.make : 0) }
+        window.ended = { Self.end($0 == .make ? Self.make : $0 == .unsaved ? Self.unsaved : 0) }
         let center = NSWorkspace.shared.notificationCenter
         for name in [NSWorkspace.willUnmountNotification, NSWorkspace.didUnmountNotification, NSWorkspace.didMountNotification] { center.addObserver(window, selector: #selector(ReviewWindow.drivesChanged), name: name, object: nil) }
         // Where it was left the last time, or in the middle.
@@ -207,6 +209,8 @@ final class ReviewRun: ReviewHandle {
         case make
         /// It was closed. The picks are kept.
         case later
+        /// It was closed, and the last changes are lost.
+        case unsaved
         /// It is gone without a word: it crashed, or somebody made an end of it. `atOnce` when it had hardly begun.
         case lost(atOnce: Bool)
         /// It could not open the picks.
@@ -228,7 +232,8 @@ final class ReviewRun: ReviewHandle {
         _ = fcntl(pipe.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
         child.terminationHandler = { [began] child in
             let code = child.terminationStatus, isOrderly = child.terminationReason == .exit, atOnce = ProcessInfo.processInfo.systemUptime - began < 10
-            AIEdit.later { ended(!isOrderly ? .lost(atOnce: atOnce) : code == ReviewApp.make ? .make : code == 0 ? .later : code == ReviewApp.unreadable ? .unreadable : .lost(atOnce: atOnce)) }
+            let known: [Int32: End] = [ReviewApp.make: .make, 0: .later, ReviewApp.unsaved: .unsaved, ReviewApp.unreadable: .unreadable]
+            AIEdit.later { ended((isOrderly ? known[code] : nil) ?? .lost(atOnce: atOnce)) }
         }
         do { try child.run() } catch { return nil }
     }

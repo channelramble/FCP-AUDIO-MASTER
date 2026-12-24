@@ -72,6 +72,8 @@ enum EditDialog {
         var takes: Double
         /// The cuts that can be opened again, the last one first.
         var picks = [EditReviews.Last]()
+        /// "the file of IMG_1": without it there can be no new cut. The picks may do without it.
+        var missing: String?
     }
 
     /// Asks. Nil when the editor cancels.
@@ -132,6 +134,7 @@ enum EditDialog {
     }
 
     static func describe(_ style: EditStyle, _ subject: Subject) -> String {
+        if let missing = subject.missing { return "Could not find \(missing), so there can be no new cut of \(subject.isWhole ? "this timeline" : "this selection"). The picks can still be opened." }
         var text = "\(subject.isWhole ? "The whole timeline" : "The selection"): \(MixReport.count(subject.clips, "clip")), \(EditReport.clock(subject.seconds)). The cut becomes a new project, “\(shortened(subject.name))”. This one stays as it is."
         if !subject.left.isEmpty { text += "\nNot taken over: \(subject.left.map { EditShoot.count($0.count, $0.what) }.joined(separator: ", "))." }
         let minutes = Int((subject.takes / 60).rounded(.up))
@@ -140,8 +143,11 @@ enum EditDialog {
 
     private static func time(_ last: EditReviews.Last) -> String { last.date.formatted(Date.FormatStyle(locale: Locale(identifier: "en_US")).month(.abbreviated).day().hour().minute()) }
 
-    /// One of several, in the list to choose from.
-    static func named(_ last: EditReviews.Last) -> String { "\(last.state == nil ? time(last) : "As in this project"), \(EditReport.clock(last.seconds)) long, \(last.changes > 0 ? MixReport.count(last.changes, "change") : "as it was picked")" }
+    /// One of several, in the list to choose from. `isCut` when they are of what the open project came to, and not of the footage.
+    static func named(_ last: EditReviews.Last, isCut: Bool = false) -> String {
+        let when = last.state == nil ? time(last) : last.found == .made ? "As in this project" : last.made.map { "As in “\(shortened($0, to: 40))”" } ?? "As of \(time(last))"
+        return "\(when), \(EditReport.clock(last.seconds)) long, \(last.changes > 0 ? MixReport.count(last.changes, "change") : "as it was picked")\(isCut ? ", a cut of this cut" : "")"
+    }
 
     /// What it says about a cut that is still there: of the same clips, the one the open project was made of, or one of its other clips.
     static func describe(_ last: EditReviews.Last) -> String {
@@ -149,7 +155,7 @@ enum EditDialog {
         if last.isStuck { return "The window with the picks from \(date) closed by itself twice. This time the project is made from them as they are, without it: \(it)." }
         switch last.found {
         case .footage: return (last.changes > 0 ? "You looked over the picks for these clips on \(date): \(it)." : "The picks for these clips from \(date) are still here: \(it).") + " Opening them again needs no listening and asks nobody."
-        case .made: return "This project was made from picks that are still here: \(it). Opening them makes a new project and leaves this one as it is."
+        case .made: return (last.isAhead ? "You changed the picks of this project on \(date): \(it)." : "This project was made from picks that are still here: \(it).") + " Opening them makes a new project and leaves this one as it is."
         case .clips: return "There are picks from \(date) with these clips in them: \(it)."
         case .project: return "There are picks from \(date) for other clips of this project: \(it)."
         }
@@ -200,15 +206,16 @@ enum EditDialog {
                 field.setAccessibilityLabel(name)
                 return field
             }
-            opening = box("Open with a teaser from the video, in black and white", options.opening)
+            // Picks that are there have their teaser already, and a window to change it in.
+            opening = box("Open with a teaser from the video, in black and white" + (kept == nil ? "" : " (new cut)"), options.opening)
             balance = box("Balance voices:", options.balance)
             leave = box("Leave the cut parts in the timeline, switched off (V for on)", options.leaveCuts)
             captions = box("Caption voices that are hard to hear", options.captions)
             review = box("Show me the picks before the project is made", options.review)
             speech = number(options.levels.speech, "Speech level in dB")
             limit = number(options.levels.limit, "Highest level in dB")
-            // Picks of other clips are only offered.
-            let isFirst = kept?.isOwn == true
+            // Picks of other clips are only offered, unless there is nothing else.
+            let isFirst = kept?.isOwn == true || (kept != nil && subject.missing != nil)
             (edit, again) = (isFirst ? .alertSecondButtonReturn : .alertFirstButtonReturn, kept.map { _ in isFirst ? .alertFirstButtonReturn : .alertSecondButtonReturn })
             super.init()
 
@@ -216,7 +223,7 @@ enum EditDialog {
             // What is wrong comes first. What the window is about still stands there.
             alert.informativeText = [message, kept.map(EditDialog.describe), EditDialog.describe(style, subject)].compactMap { $0 }.joined(separator: "\n\n")
             if isFirst { alert.addButton(withTitle: "Open Last Picks") }
-            alert.addButton(withTitle: EditDialog.new(beside: kept)).isEnabled = !minds.isEmpty
+            alert.addButton(withTitle: EditDialog.new(beside: kept)).isEnabled = !minds.isEmpty && subject.missing == nil
             if kept != nil, !isFirst { alert.addButton(withTitle: "Open Those Picks") }
             alert.addButton(withTitle: "Cancel")
 
@@ -260,13 +267,13 @@ enum EditDialog {
             }
             func label(_ text: String) -> NSTextField { NSTextField(labelWithString: text) }
             var rows: [NSView] = [row([label("What stays is decided by"), popup]), explanation]
-            if let advice = EditDialog.advice(minds: minds, last: last ?? EditOptions.last(style), standings: standings) {
+            if subject.missing == nil, let advice = EditDialog.advice(minds: minds, last: last ?? EditOptions.last(style), standings: standings) {
                 let line = NSTextField(wrappingLabelWithString: advice)
                 small(line)
                 rows.append(line)
             }
             if subject.picks.count > 1 {
-                for last in subject.picks { picks.addItem(withTitle: EditDialog.named(last)) }
+                for last in subject.picks { picks.addItem(withTitle: EditDialog.named(last, isCut: last.found == .footage && kept?.found == .made)) }
                 picks.selectItem(at: options.opens.flatMap { id in subject.picks.firstIndex { $0.id == id } } ?? 0)
                 picks.setAccessibilityLabel("Picks to open")
                 rows.insert(row([label("Picks to open:"), picks]), at: 0)
@@ -274,7 +281,7 @@ enum EditDialog {
             let head = rows.count
             rows += [opening, row([balance, label("speech"), speech, label("dB, nothing over"), limit, label("dB")]), leave]
             if style == .vlog { rows.append(captions) }
-            rows += [review, label("Note about this video:"), note]
+            rows += [review, label(kept == nil ? "Note about this video:" : "Note about this video, for a new cut:"), note]
             let stack = NSStackView(views: rows)
             stack.orientation = .vertical
             stack.alignment = .leading
@@ -315,7 +322,8 @@ enum EditDialog {
             for field in [speech, limit] { field.isEnabled = balance.state == .on }
             // The rules on this Mac do not know what is said, so they can neither pick a moment nor follow a wish. What was set
             // or typed stays, in case somebody else is chosen after all.
-            for control in [opening, note] as [NSControl] { control.isEnabled = mind != .own }
+            for control in [opening, note] as [NSControl] { control.isEnabled = mind != .own && subject.missing == nil }
+            popup.isEnabled = subject.missing == nil
             note.placeholderString = mind == .own ? "Only Claude or ChatGPT can follow a note" : example
             aim()
         }

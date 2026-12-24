@@ -47,9 +47,10 @@ stop_helper() {
     place=$(/bin/ps -p "$pid" -o comm= || true)
     [[ "$place" == "$1/Contents/MacOS/$2" || "$place" == */AppTranslocation/*/"${1:t}/Contents/MacOS/$2" ]] || continue
     # The helper's second process holds the Whisper server and ends it when the helper goes. Stopped by itself, it
-    # would leave the server running with nobody to end it (versions before 3.4.1).
+    # would leave the server running with nobody to end it (versions before 3.4.1). The window with the picks of an edit
+    # is a process of its own too. It closes when the helper goes, and says why before it does.
     arguments=$(/bin/ps -p "$pid" -o args= || true)
-    [[ "$arguments" == *' --leash '* ]] && continue
+    [[ "$arguments" == *' --leash '* || "$arguments" == *' --review '* ]] && continue
     /bin/kill -TERM "$pid" 2>/dev/null || true
   done
 }

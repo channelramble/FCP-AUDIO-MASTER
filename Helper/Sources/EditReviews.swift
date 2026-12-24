@@ -81,9 +81,12 @@ struct EditReviews {
         var date: Date
         var changes: Int
         var seconds: Double
-        /// The changes as they were when the open project was made. There were others after that, for another project. Nil when these are
-        /// the picks as they are now.
+        /// The changes as they were when a project was made. There were others after that. Nil when these are the picks as they are now.
         var state: URL?
+        /// That project's name. Nil when it is not known any more.
+        var made: String?
+        /// They were changed after the open project was made, and no other project has these changes.
+        var isAhead = false
         /// Its window has closed by itself, and once more when it was opened again. The project is made without it then.
         var isStuck = false
         /// The levels chosen for it. Only known of the one that is offered first.
@@ -120,6 +123,22 @@ struct EditReviews {
 
     /// The changes a project was made with, in the folder of its cut.
     private static func state(_ project: String, in place: URL) -> URL { place.appendingPathComponent("made-\(stamp(project).prefix(12)).json") }
+
+    /// All of those that are in a folder.
+    private func states(_ place: URL) -> [URL] {
+        ((try? FileManager.default.contentsOfDirectory(atPath: place.path)) ?? []).filter { $0.hasPrefix("made-") && $0.hasSuffix(".json") }.sorted().map { place.appendingPathComponent($0) }
+    }
+
+    private func read(_ file: URL) -> Changes? { try? JSONDecoder().decode(Changes.self, from: Data(contentsOf: file)) }
+
+    /// Whether two of them come to the same video. As it was picked there may be no file at all.
+    private static func isSame(_ one: Changes?, _ other: Changes?) -> Bool { one?.choices == other?.choices || (one?.count ?? 0 == 0 && other?.count ?? 0 == 0) }
+
+    /// Whether no project was made of the picks in a folder as they are now.
+    private func isLoose(_ place: URL) -> Bool {
+        let now = changes(place)
+        return !states(place).contains { Self.isSame(read($0), now) }
+    }
 
     /// The end of a folder's name. The latest is the last by name as well.
     private static func moment(_ date: Date) -> String {
@@ -165,8 +184,9 @@ struct EditReviews {
             for index in thought.unheard { thought.shoot.recordings[index].isMute = true }
             try timeline.write(to: place.appendingPathComponent(Part.timeline), options: .atomic)
         } else {
-            // Footage that was moved, or whose drive has another name by now. Final Cut finds it, and so the cut has to.
-            var found = Dictionary(zip(job.shoot.recordings.map(\.asset.identifier), job.files), uniquingKeysWith: { first, _ in first })
+            // Footage that was moved, or whose drive has another name by now. Final Cut finds it, and so the cut has to. What it cannot find
+            // stays where it was.
+            var found = Dictionary(zip(job.shoot.recordings.map(\.asset.identifier), job.files).filter { !$1.path.hasPrefix(AIEdit.nowhere.path) }, uniquingKeysWith: { first, _ in first })
             own.files = zip(own.shoot.recordings, own.files).map { recording, file in
                 let now = found[recording.asset.identifier] ?? find(recording.media) ?? file
                 found[recording.asset.identifier] = now
@@ -182,7 +202,7 @@ struct EditReviews {
     }
 
     /// Notes that a project was made of a cut, so that the cut is found again when that project is open. Its name can have been that of
-    /// another one, which is gone. From now on it leads to this cut alone.
+    /// another one, which is gone or has another name by now. From now on it leads to this cut alone.
     func made(_ name: String, in place: URL) {
         guard var own = about(place) else { return }
         for other in places() where other.lastPathComponent != place.lastPathComponent {
@@ -190,22 +210,32 @@ struct EditReviews {
             forget(name, in: other)
         }
         // The picks can be changed after this, for another project. Whoever comes back to this one finds them as they are in it.
-        try? ((try? Data(contentsOf: place.appendingPathComponent(Part.changes))) ?? Data("{}".utf8)).write(to: Self.state(name, in: place), options: .atomic)
-        guard !own.made.contains(name) || own.lost != nil else { return }
+        let state = Self.state(name, in: place)
+        if FileManager.default.fileExists(atPath: state.path), !Self.isSame(read(state), changes(place)) { putAside(state) }
+        try? ((try? Data(contentsOf: place.appendingPathComponent(Part.changes))) ?? Data("{}".utf8)).write(to: state, options: .atomic)
         own.lost = nil
-        if !own.made.contains(name) { own.made.append(name) }
+        // What was changed here after one project was made has become this one, and the other has a version of its own elsewhere.
+        own.made.removeAll { $0 == name || !FileManager.default.fileExists(atPath: Self.state($0, in: place).path) }
+        own.made.append(name)
         try? write(own, in: place)
+    }
+
+    /// The project of these changes has another name by now, or it is gone. They are still there to be opened.
+    private func putAside(_ state: URL) {
+        try? FileManager.default.moveItem(at: state, to: state.deletingLastPathComponent().appendingPathComponent("made-\(Self.moment(Date())).json"))
     }
 
     private func forget(_ project: String, in place: URL) {
         guard var about = about(place) else { return }
         about.made.removeAll { $0 == project }
         try? write(about, in: place)
-        try? FileManager.default.removeItem(at: Self.state(project, in: place))
+        let state = Self.state(project, in: place), then = read(state)
+        // Not when they are there once more: as they are now, or of another project.
+        if Self.isSame(then, changes(place)) || states(place).contains(where: { $0.lastPathComponent != state.lastPathComponent && Self.isSame(read($0), then) }) { try? FileManager.default.removeItem(at: state) } else { putAside(state) }
     }
 
-    /// The folder to go on in with some picks. Those of a project that was made of them, when they were changed after that, become a cut of
-    /// their own: neither version is lost.
+    /// The folder to go on in with some picks. Those a project was made with, when they were changed after that, become a cut of their own:
+    /// neither version is lost. What they were changed to stays with that project as well, unless it has become another one.
     func part(_ last: Last, of project: String, date: Date = Date()) throws -> URL {
         guard let state = last.state else { return last.folder }
         let files = FileManager.default, old = last.folder, place = folder.appendingPathComponent(old.lastPathComponent.dropLast(Self.moment(date).count) + Self.moment(date), isDirectory: true)
@@ -218,7 +248,7 @@ struct EditReviews {
             (about.made, about.lost) = ([project], nil)
             try write(about, in: place)
         }
-        forget(project, in: old)
+        if about(old)?.made.contains(project) == true, isLoose(old) { try? files.removeItem(at: Self.state(project, in: old)) } else { forget(project, in: old) }
         return place
     }
 
@@ -288,44 +318,58 @@ struct EditReviews {
         } catch { throw CaptionError("These picks cannot be opened any more. A new edit makes new ones.") }
     }
 
-    /// The cuts that can be opened again: those of this footage, or else what the open project was made of, or else those with most of these
-    /// clips in them, or else those of other clips of the open project. The one that was worked on last comes first: what somebody has just
-    /// closed is what they mean, also when they left it as it was picked. `media` are Final Cut's names for the files of the clips at hand.
+    /// The cuts that can be opened again: what the open project was made of and those of this footage, or else those with most of these clips
+    /// in them, or else those of other clips of the open project. The one that was worked on last comes first: what somebody has just closed
+    /// is what they mean, also when they left it as it was picked. `media` are Final Cut's names for the files of the clips at hand.
     func last(_ key: String?, _ style: EditStyle, project: String, home: EditHome, media: Set<String>) -> [Last] {
         typealias One = (place: URL, about: About)
         let known: [One] = places(style).compactMap { place in about(place).map { (place, $0) } }
         func those(_ found: Last.Found, _ cuts: [One]) -> [Last] {
-            // A library that was renamed or moved has the same footage in it. Only when there are such cuts in both, those of this one count.
-            let here = cuts.filter { Self.isSame($0.about.home, home, event: false) }
+            // A copy of the library can have cuts of the same footage. Then only those of the one that is open count. One that is not where it
+            // was is no such copy: it was renamed or moved, or its drive has another name today.
+            let here = cuts.filter { Self.isSame($0.about.home, home, event: false) || !FileManager.default.fileExists(atPath: $0.about.home.library.path) }
             var out = (here.isEmpty ? cuts : here).map { place, about in
-                let now = changes(place), last = Last(found: found, folder: place, date: now?.date ?? about.date, changes: now?.count ?? 0, seconds: now?.seconds ?? about.seconds, isStuck: about.lost ?? 0 > 1)
-                // The picks as the open project was made of them come first, and then what became of them.
-                guard found == .made, let data = try? Data(contentsOf: Self.state(project, in: place)) else { return [last] }
-                let then = try? JSONDecoder().decode(Changes.self, from: data)
-                if then?.choices == now?.choices || (then?.count ?? 0 == 0 && now?.count ?? 0 == 0) { return [last] }
-                return [Last(found: found, folder: place, date: then?.date ?? about.date, changes: then?.count ?? 0, seconds: then?.seconds ?? about.seconds, state: Self.state(project, in: place)), last]
-            }.sorted { $0.last!.date > $1.last!.date }
+                let now = changes(place)
+                var last = Last(found: found, folder: place, date: now?.date ?? about.date, changes: now?.count ?? 0, seconds: now?.seconds ?? about.seconds, isStuck: about.lost ?? 0 > 1), others = [Last]()
+                func then(_ state: URL) -> Last? {
+                    let then = read(state)
+                    guard !Self.isSame(then, now) else { return nil }
+                    return Last(found: found, folder: place, date: then?.date ?? about.date, changes: then?.count ?? 0, seconds: then?.seconds ?? about.seconds, state: state, made: about.made.first { Self.state($0, in: place).lastPathComponent == state.lastPathComponent })
+                }
+                switch found {
+                case .made: others = FileManager.default.fileExists(atPath: Self.state(project, in: place).path) ? [then(Self.state(project, in: place))].compactMap { $0 } : []
+                // Perhaps it is a project that was made of them and has another name by now.
+                case .clips:
+                    others = states(place).compactMap(then).sorted { $0.date > $1.date }.reduce(into: []) { known, one in
+                        if !known.contains(where: { Self.isSame($0.state.flatMap(read), one.state.flatMap(read)) }) { known.append(one) }
+                    }
+                case .footage, .project: break
+                }
+                // Somebody has come back to the picks of the open project, changed something and closed the window: they go on with that. When the
+                // changes have become another project, the picks come first as they are in this one.
+                last.isAhead = found == .made && !others.isEmpty && isLoose(place)
+                return (all: found == .made && !last.isAhead ? others + [last] : [last] + others, date: last.date)
+            }.sorted { $0.date > $1.date }.map(\.all)
             // The first of them is offered, so it has to open. Whether the others do is seen when one is chosen.
             while let first = out.first?.first {
                 if let cut = try? open(first.folder) { out[0][0].levels = cut.job.options.levels; break }
                 out.removeFirst()
             }
-            return Array(out.joined().prefix(8))
-        }
-        if let key {
-            let same = those(.footage, known.filter { $0.place.lastPathComponent.hasPrefix(key + "-") })
-            if !same.isEmpty { return same }
+            return Array(out.joined())
         }
         // Two events can have projects of the same name, and only the one that was saved last is known to be open. Their files tell them
-        // apart. A clip that was put into the project by hand has none of them.
-        let named = known.filter { $0.about.made.contains(project) }, shared = named.filter { !$0.about.media.isDisjoint(with: media) }
-        let made = those(.made, shared.isEmpty ? named.filter { Self.isSame($0.about.home, home) } : shared)
-        if !made.isEmpty { return made }
-        let some = those(.clips, known.filter { 2 * $0.about.media.intersection(media).count > media.count })
-        return some.isEmpty ? those(.project, known.filter { $0.about.project == project && Self.isSame($0.about.home, home) }) : some
+        // apart: those it has the most of. A clip that was put into the project by hand is in none of them.
+        let named = known.filter { $0.about.made.contains(project) }, most = named.map { $0.about.media.intersection(media).count }.max() ?? 0
+        let shared = named.filter { $0.about.media.intersection(media).count == most }, own = shared.filter { Self.isSame($0.about.home, home) }
+        var out = those(.made, own.isEmpty && most > 0 ? shared : own)
+        // The finished project may have been cut once more, on purpose or by mistake. What it was made of is still what is meant first.
+        if let key { out += those(.footage, known.filter { cut in cut.place.lastPathComponent.hasPrefix(key + "-") && !out.contains { $0.folder.lastPathComponent == cut.place.lastPathComponent } }) }
+        if out.isEmpty { out = those(.clips, known.filter { 2 * $0.about.media.intersection(media).count > media.count }) }
+        if out.isEmpty { out = those(.project, known.filter { $0.about.project == project && Self.isSame($0.about.home, home) }) }
+        return Array(out.prefix(8))
     }
 
-    private func changes(_ place: URL) -> Changes? { try? JSONDecoder().decode(Changes.self, from: Data(contentsOf: place.appendingPathComponent(Part.changes))) }
+    private func changes(_ place: URL) -> Changes? { read(place.appendingPathComponent(Part.changes)) }
 
     /// Forgets the cuts that nobody has opened or changed for a month.
     func tidy(days: Double = 30) {

@@ -86,10 +86,12 @@ there() {
 # run <name> [rule for the sandbox …]: the installer, with macOS refusing what the rules say. It is started as Terminal
 # starts it, by its first line, so what that line says about the person's own shell settings is part of the test.
 run() {
-  local case="$root/$1"; shift
+  local case="$root/$1" refuses=(); shift
   print -l '(version 1)' '(allow default)' "$@" > "$case/rules.sb"
+  # Only where something is refused: nothing in a sandbox may run `ps`, which the installer asks where a helper runs from.
+  if (( $# )); then refuses=(/usr/bin/sandbox-exec -f "$case/rules.sb"); fi
   HOME="$case/home" FINAL_CUT_APP="${WITHOUT_FINAL_CUT:-$case/Final Cut Pro.app}" FCP_AUDIO_MASTER_NO_MODEL=1 \
-    /usr/bin/sandbox-exec -f "$case/rules.sb" "$case/release/Install.command" >> "$case/output" 2>&1
+    $refuses "$case/release/Install.command" >> "$case/output" 2>&1
   print $? > "$case/status"
 }
 # What macOS does for a folder of another app that Terminal may not look into: the files are there, and cannot be read.
@@ -132,6 +134,16 @@ prepare closed;   settings closed
 prepare alone;    settings alone;   /bin/rm -rf "$root/alone/release/"{Style,Helper,Title}
 prepare source;   settings source;  /bin/rm -rf "$root/source/release/Helper/$app"
 prepare options;  settings options; print 'setopt noclobber' > "$root/options/home/.zshenv"
+# The installed helper is at work: itself, the process that holds the speech server, and the window with the picks of an edit.
+prepare running;  settings running; there running 3.3.0
+works="$root/running/Applications/$app/Contents/MacOS/FCPAudioMaster"
+print 'unsigned sleep(unsigned); int main(void) { sleep(120); return 0; }' > "$root/sleeps.c"
+/usr/bin/cc -o "$works" "$root/sleeps.c" || { print -u2 'There is no compiler here.'; exit 2; }
+/usr/bin/codesign --force --deep --sign - "$root/running/Applications/$app" 2>/dev/null
+# Not among the jobs that are waited for below. They end by themselves after two minutes.
+"$works" > /dev/null 2>&1 &! helper=$!
+"$works" --leash 1 > /dev/null 2>&1 &! leash=$!
+"$works" --review "$root/running/home/picks" > /dev/null 2>&1 &! review=$!
 there guarded; /usr/bin/plutil -replace CFBundleVersion -string 1 "$root/guarded/Applications/$app/Contents/Info.plist"
 /usr/bin/codesign --force --deep --sign - "$root/guarded/Applications/$app" 2>/dev/null
 /usr/bin/xattr -r -w com.apple.quarantine '0083;00000000;Safari;' "$root/held/release/Helper/$app"
@@ -158,6 +170,7 @@ run closed "(deny file-read-data (subpath \"$root/closed/release\"))(allow file-
 run alone &
 run source &
 { run options; run options; } &
+run running &
 wait
 
 status_is new 0; helper_in new Applications; subtitle_is new "$uid"; shortcut_in new "$finals"
@@ -209,6 +222,13 @@ opened behind "$root/behind/home/Applications/$app --args" || fail behind 'the h
 # What Install.command needs is not there, or cannot be read: said in words that help, before anything is installed.
 for case in closed alone source; do status_is $case 1; nothing_in $case Applications; nothing_in $case home/Movies; says $case 'Nothing was installed.'; done
 says closed 'macOS does not let Terminal read the folder'; says alone 'Extract the whole ZIP first'; says source 'This is the source code'
+
+# The helper ends when it is replaced. The other two end by themselves once it is gone: one has the speech server to close, and the
+# other tells whoever is choosing among the picks why it closes.
+status_is running 0; version_in running Applications "$release"
+/bin/kill -0 $helper 2>/dev/null && fail running 'the old helper was left running'
+for one in leash review; do /bin/kill -0 ${(P)one} 2>/dev/null || fail running "the process with --$one was stopped"; done
+/bin/kill $leash $review 2>/dev/null
 
 # An option the person set for their own shell.
 status_is options 0; helper_in options Applications; silent options 'file exists'

@@ -629,6 +629,10 @@ import AppKit
         expect(!remembered(.tech, all).review && remembered(.vlog, all).review, "and that stays")
         // The last picks: of the same clips and of the project made from them they come first, of other clips second.
         let moment = Date(timeIntervalSince1970: 1_800_000_000)
+        func labels(_ screen: EditDialog.Screen) -> [String] {
+            func under(_ view: NSView) -> [String] { ((view as? NSTextField).map { [$0.stringValue] } ?? []) + view.subviews.flatMap(under) }
+            return screen.alert.accessoryView.map(under) ?? []
+        }
         func picks(_ found: EditReviews.Last.Found, _ place: String = "one", changes: Int = 3) -> EditReviews.Last { .init(found: found, folder: desk.appendingPathComponent(place), date: moment, changes: changes, seconds: 125) }
         for (found, titles, words) in [(EditReviews.Last.Found.footage, ["Open Last Picks", "Edit from Scratch", "Cancel"], "You looked over the picks for these clips on "), (.made, ["Open Last Picks", "Edit This Project", "Cancel"], "This project was made from picks that are still here: 3 changes, 2:05 long."),
                                        (.clips, ["Edit", "Open Those Picks", "Cancel"], "with these clips in them: 3 changes, 2:05 long."), (.project, ["Edit", "Open Those Picks", "Cancel"], "for other clips of this project: 3 changes, 2:05 long.")] {
@@ -641,6 +645,14 @@ import AppKit
             // Nobody can be asked: the picks can still be opened.
             let alone = EditDialog.Screen(.vlog, own, EditOptions(), minds: [], message: nil)
             expect(alone.alert.buttons.map(\.isEnabled) == titles.map { !$0.hasPrefix("Edit") }, "with nobody to ask: \(alone.alert.buttons.map(\.isEnabled))")
+            // What is only for a new cut says so.
+            expect(last.opening.title.hasSuffix("(new cut)") && labels(last).contains("Note about this video, for a new cut:") && !screen.opening.title.contains("new cut") && labels(screen).contains("Note about this video:"), "what is for a new cut: \(labels(last))")
+            // A file of the footage is not there: no new cut, whatever the picks are of, and nothing that is only for one.
+            let without = EditDialog.Screen(.tech, own.with { $0.missing = "the file of IMG_2" }, EditOptions(mind: .own, note: "Keep the test"), minds: [], last: .codex, standings: out, message: nil)
+            expect(without.alert.buttons.map(\.title) == ["Open Last Picks", titles[isFirst ? 1 : 0], "Cancel"] && without.alert.buttons.map(\.isEnabled) == [true, false, true], "without a file: \(without.alert.buttons.map(\.title))")
+            expect(without.alert.informativeText.contains(words) && without.alert.informativeText.hasSuffix("Could not find the file of IMG_2, so there can be no new cut of this selection. The picks can still be opened."), "what is wrong: \(without.alert.informativeText)")
+            expect([without.popup, without.opening, without.note].allSatisfy { !$0.isEnabled } && [without.balance, without.leave, without.review].allSatisfy(\.isEnabled) && !labels(without).contains { $0.contains("sign in") || $0.contains("install") }, "what there is to choose: \(labels(without))")
+            expect(without.again == .alertFirstButtonReturn && without.edit == .alertSecondButtonReturn && without.read(EditOptions(), opens: true).0.opens == own.picks[0].folder && without.read(EditOptions(), opens: true).1 == nil, "and they are opened")
             // Return is for what the window offers first. Whoever types a wish or chooses somebody else wants a new cut, and gets it with Return.
             func returns(_ screen: EditDialog.Screen) -> String { screen.alert.buttons.filter { $0.keyEquivalent == "\r" }.map(\.title).joined(separator: ", ") }
             func type(_ text: String, _ screen: EditDialog.Screen) { screen.note.stringValue = text; screen.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: screen.note)) }

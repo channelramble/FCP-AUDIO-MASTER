@@ -1,4 +1,5 @@
 import AppKit
+import IOKit.pwr_mgt
 import os
 
 /// Checks for whole edits: from what was heard to the project file (`AIEdit.make`), the handing over, the library on disk, and the
@@ -16,9 +17,14 @@ import os
     static var said = [String]()
     /// Whether the last message goes by itself.
     static var passing = false
-    var isShowing: Bool { false }
-    func show(_ message: String, lasting seconds: TimeInterval? = nil) { Self.said.append(message); Self.passing = seconds != nil }
-    func hide() {}
+    /// The real one stays on the screen for that long too.
+    private var ends = Date.distantPast
+    var isShowing: Bool { Date() < ends }
+    func show(_ message: String, lasting seconds: TimeInterval? = nil) {
+        Self.said.append(message)
+        (Self.passing, ends) = (seconds != nil, seconds.map { Date().addingTimeInterval($0) } ?? .distantFuture)
+    }
+    func hide() { ends = .distantPast }
 }
 
 @MainActor struct CaptionWorkflow {
@@ -36,6 +42,9 @@ import os
 extension FinalCut {
     static var running: NSRunningApplication? { nil }
     var blockingWindow: String? { nil }
+}
+extension EditReviews.Last.Found {
+    var word: String { "\(self)" }
 }
 extension FinalCut.Process {
     var bundleURL: URL? { EditFlowTests.application }
@@ -881,6 +890,8 @@ final class Host: NSObject, NSApplicationDelegate {
     @MainActor static var chosen: EditOptions?
     @MainActor static var opens: Int?
     @MainActor static var subjects = [EditDialog.Subject]()
+    /// Whether the Mac was kept awake while the window was up.
+    @MainActor static var wasAwake = false
     /// How often a report was opened.
     @MainActor static var reports = 0
     /// Final Cut as an app, where its description of project files is looked for.
@@ -900,6 +911,7 @@ final class Host: NSObject, NSApplicationDelegate {
                 edit.idle = { idle }
                 edit.ask = { _, subject, _ in
                     subjects.append(subject)
+                    wasAwake = wasAwake || keepsAwake()
                     var options = chosen
                     options?.opens = opens.flatMap { subject.picks.indices.contains($0) ? subject.picks[$0].id : nil }
                     return options
@@ -916,6 +928,13 @@ final class Host: NSObject, NSApplicationDelegate {
         func caption() { service.quoteCaptions(pasteboard, userData: nil, error: error) }
         func balance() { service.balanceAudio(pasteboard, userData: "music", error: error) }
         func customize() { service.customizeCaptions(pasteboard, userData: "style", error: error) }
+    }
+
+    /// Whether this program keeps the Mac from going to sleep.
+    static func keepsAwake() -> Bool {
+        var found: Unmanaged<CFDictionary>?
+        guard IOPMCopyAssertionsByProcess(&found) == kIOReturnSuccess, let all = found?.takeRetainedValue() as? [NSNumber: [[String: Any]]] else { return false }
+        return all[NSNumber(value: getpid())]?.contains { ($0[kIOPMAssertionTypeKey] as? String)?.contains("Idle") == true } ?? false
     }
 
     @MainActor static func has(_ text: String) -> Bool { Notice.said.contains { $0.contains(text) } }
@@ -987,6 +1006,7 @@ final class Host: NSObject, NSApplicationDelegate {
         // From then on captions and balances are made as always, and the edit says how far it is when it is asked.
         put("1", "thinks")
         await comes("it goes on: \(Notice.said)") { has("Claude is reading") }
+        expect(!wasAwake && keepsAwake(), "the Mac may sleep over the start window, and not over the edit: \(wasAwake) \(keepsAwake())")
         Notice.said = []
         helper.caption()
         await comes("a caption while Claude reads: \(Notice.said)", within: 3) { has("Added") }
@@ -1016,6 +1036,18 @@ final class Host: NSObject, NSApplicationDelegate {
         expect(Notice.said.last == "Edit Tech is stopping. One moment.", "and asked again meanwhile: \(Notice.said)")
         await comes("it stopped: \(Notice.said)", within: 5) { has("Edit Tech stopped. Nothing was changed, and what was heard so far is kept.") }
         expect(kill(pid_t(got("pid").trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0, 0) != 0 && projects().isEmpty && kept().isEmpty && leftovers().isEmpty, "nothing is left of it: \(projects()) \(kept()) \(leftovers())")
+
+        // Stopped while the result of a caption is still on the screen: each of the two messages waited for the other one to go.
+        begin()
+        put("", "hang")
+        helper.edit()
+        await comes("it runs: \(Notice.said)") { !got("pid").isEmpty && has("Claude is reading") }
+        helper.caption()
+        await comes("a caption: \(Notice.said)") { has("Added") }
+        Notice.said = []
+        helper.edit(); helper.edit()
+        await comes("stopped beside another result: \(Notice.said)", within: 5) { has("Edit Tech stopped. Nothing was changed, and what was heard so far is kept.") }
+        expect(Notice.passing, "and that goes by itself")
 
         // Stopped while it reads: no window comes up any more.
         begin()
@@ -1336,6 +1368,13 @@ final class Host: NSObject, NSApplicationDelegate {
         await comes("closed: \(Notice.said)") { Notice.said.last == "Your picks are kept. Choose Edit Tech on the same clips to go on." }
         expect(second.isStopped && projects().isEmpty, "nothing is made")
 
+        // The disk is full, and somebody has closed the window all the same. Nobody promises them their changes.
+        begin()
+        let lost = await edit(again: true)
+        Notice.said = []
+        lost.ends(.unsaved)
+        await comes("closed without saving: \(Notice.said)") { Notice.said.last == "The last changes to your picks could not be saved." }
+
         // In the project that was made of them they are found too, although its clips are others. That one stays as it is.
         begin()
         try store(event.appendingPathComponent("Lamps – Edit Tech"))
@@ -1345,6 +1384,10 @@ final class Host: NSObject, NSApplicationDelegate {
         expect(subjects.last?.picks.first?.found == .made && third.place.path == first.place.path, "from the finished project: \(String(describing: subjects.last?.picks))")
         third.ends(.make)
         await comes("made once more: \(Notice.said)") { has("“Lamps – Edit Tech 2” is ready") }
+        let archive = library.appendingPathComponent("Finished")
+        for folder in [archive, archive.appendingPathComponent("Lamps – Edit Tech 3")] { try store(folder) }
+        expect(EditLibrary.names(in: library).contains("Lamps – Edit Tech 3") && EditLibrary.freeName("Lamps", .tech, taken: EditLibrary.names(in: library)) == "Lamps – Edit Tech 4", "a name that is taken in another event: \(EditLibrary.names(in: library))")
+        try FileManager.default.removeItem(at: archive)
         expect(projects() == ["Lamps – Edit Tech", "Lamps – Edit Tech 2"] && report().contains("Made from “Lamps”") && report().contains(price), "from the picks of the raw clips: \(projects())\n\(report().prefix(400))")
         // A part of the clips, and the project under another name.
         for name in ["Lamps", "Lamps, the good ones"] {
@@ -1353,7 +1396,7 @@ final class Host: NSObject, NSApplicationDelegate {
             chosen = nil
             helper.edit()
             await comes("cancelled: \(Notice.said)") { has("Cancelled") }
-            expect(subjects.last?.picks.map(\.found) == [.clips], "of a part of the shoot in “\(name)”: \(String(describing: subjects.last?.picks))")
+            expect(subjects.last.map { Set($0.picks.map(\.found.word)) == ["clips"] } == true, "of a part of the shoot in “\(name)”: \(String(describing: subjects.last?.picks))")
         }
         (StandIn.project, StandIn.clips) = ("Lamps", clips)
 
@@ -1361,14 +1404,14 @@ final class Host: NSObject, NSApplicationDelegate {
         begin()
         let fourth = await edit(again: true)
         fourth.ends(.lost(atOnce: false))
-        await comes("it is opened once more") { windows.count == 5 && windows.last?.place.path == fourth.place.path }
+        await comes("it is opened once more") { windows.count == 6 && windows.last?.place.path == fourth.place.path }
         expect(fourth.isStopped && !has("closed by itself"), "without a word: \(Notice.said)")
         windows.last?.ends(.lost(atOnce: false))
         await comes("and then no more: \(Notice.said)") { Notice.said.last == "The window with the picks closed by itself. Your picks are kept. Choose Edit Tech on the same clips to go on." }
         // What an old window has to say does not count any more.
         fourth.ends(.make)
         await sleep(0.3)
-        expect(windows.count == 5 && !has("making the project"), "an old one: \(Notice.said)")
+        expect(windows.count == 6 && !has("making the project"), "an old one: \(Notice.said)")
         // After two of those there would be no window for it any more, which has checks of its own.
         EditReviews().closed(fourth.place, byItself: false)
         for (end, said) in [(ReviewRun.End.lost(atOnce: true), "The window with the picks closed by itself."), (.unreadable, "The picks could not be opened. Choose Edit Tech again.")] {
@@ -1608,14 +1651,69 @@ final class Host: NSObject, NSApplicationDelegate {
         expect(one.review.changes == 1 && two.review.changes == 0, "and neither is lost: \(one.review.changes) \(two.review.changes)")
         expect(names(last("Lamps – Edit Tech")) == [parted.lastPathComponent] && last("Lamps – Edit Tech")[0].state == nil && names(last("Lamps – Edit Tech 2")) == [picks.lastPathComponent], "each project has its own: \(last("Lamps – Edit Tech"))")
         expect(last("Lamps", key: key).count == 2, "from the raw footage both are there")
-        // One that was made as it was picked, and nobody had looked at it before.
+        // One that was made as it was picked, and nobody had looked at it before. Then somebody came back to it from that project, changed
+        // something and closed the window: they go on with that, for as long as it is not another project.
         let plain = try keep(4)
         reviews.made("Lamps – Edit Tech 3", in: plain)
         try touch(plain, 1)
         found = last("Lamps – Edit Tech 3")
-        expect(found.map(\.changes) == [0, 1], "as it was picked, and with the change: \(found)")
-        let untouched = try reviews.open(try reviews.part(found[0], of: "Lamps – Edit Tech 3"))
+        expect(found.map(\.changes) == [1, 0] && found.map(\.isAhead) == [true, false] && found[0].state == nil && found[1].state != nil, "with the change, and as it was picked: \(found)")
+        expect(EditDialog.describe(found[0]).hasPrefix("You changed the picks of this project on ") && EditDialog.named(found[1]).hasPrefix("As in this project, "), "in words: \(EditDialog.describe(found[0]))")
+        let before = try reviews.part(found[1], of: "Lamps – Edit Tech 3"), untouched = try reviews.open(before)
         expect(untouched.changes == nil && untouched.review.changes == 0 && !untouched.isDamaged, "as it was picked")
+        try reviews.save(untouched.review, in: before)
+        found = last("Lamps – Edit Tech 3")
+        expect(names(found) == [before, plain].map(\.lastPathComponent) && found.map(\.changes) == [0, 1] && found.allSatisfy { $0.state == nil && !$0.isAhead }, "both versions are this project's: \(found)")
+        reviews.made("Lamps – Edit Tech 4", in: plain)
+        expect(names(last("Lamps – Edit Tech 3")) == [before.lastPathComponent] && names(last("Lamps – Edit Tech 4")) == [plain.lastPathComponent], "until the change becomes another one: \(last("Lamps – Edit Tech 3"))")
+
+        // The project was given another name. Its clips lead to the picks, and to every version a project was made of, also when the first
+        // name was used again.
+        clear()
+        let named = try keep(8, changed: 7)
+        reviews.made("Lamps – Edit Tech", in: named)
+        try touch(named, 5)
+        reviews.made("Lamps – Edit Tech 2", in: named)
+        var further = try reviews.open(named).review
+        for row in [0, 1] { further.set([row], isOn: !further.isOn(row)) }
+        try reviews.save(further, in: named, date: ago(4))
+        found = last("The lamp, final")
+        expect(found.map(\.found.word) == ["clips", "clips", "clips"] && found.map(\.changes) == [2, 0, 1] && found.map(\.made) == [nil, "Lamps – Edit Tech 2", "Lamps – Edit Tech"], "all three versions: \(found)")
+        expect(EditDialog.named(found[1]).hasPrefix("As in “Lamps – Edit Tech 2”, "), "in words: \(EditDialog.named(found[1]))")
+        let another = try keep(3)
+        reviews.made("Lamps – Edit Tech", in: another)
+        found = last("The lamp, final").filter { $0.folder.lastPathComponent == named.lastPathComponent }
+        expect(found.map(\.changes) == [2, 0, 1] && found.last?.made == nil && EditDialog.named(found[2]).hasPrefix("As of ") && names(last("Lamps – Edit Tech")) == [another.lastPathComponent], "its name is another project's now: \(found)")
+        let taken = try reviews.part(found[2], of: "The lamp, final")
+        let known = try reviews.open(taken).review.changes
+        expect(known == 1 && names(last("The lamp, final")).first == taken.lastPathComponent && last("The lamp, final")[0].found == .made, "chosen once, it is known: \(last("The lamp, final"))")
+
+        // Two weeks begin with the same clip, and both have a project of the same name.
+        clear()
+        let weeks = [try keep(9, event: "Week 1", media: ("media-5", "media-6")), try keep(2, event: "Week 2", media: ("media-5", "media-7"))]
+        for week in weeks { reviews.made("Lamps – Edit Tech", in: week) }
+        for (index, media) in ["media-6", "media-7"].enumerated() {
+            let home = EditHome(library: library, event: "Week \(index + 1)")
+            expect(names(last("Lamps – Edit Tech", ["media-5", media], home: home)) == [weeks[index].lastPathComponent] && names(last("Lamps – Edit Tech", ["media-5"], home: home)) == [weeks[index].lastPathComponent], "week \(index + 1): \(last("Lamps – Edit Tech", ["media-5", media], home: home))")
+        }
+
+        // Its drive has another name today, and one of two cuts was opened since. Both are still there, under this name and under that. A copy
+        // of the library that is there as well has its own.
+        clear()
+        let (cutOne, cutTwo) = (try keep(5, key: key), try keep(3, key: key)), today = EditHome(library: room.appendingPathComponent("T7 1/Home.fcpbundle"), event: "Day 1:2")
+        try reviews.renew(cutOne, for: { var it = made; it.home = today; return it }(), timeline: nil)
+        expect(names(last("Lamps", key: key)).count == 2 && names(last("Lamps", key: key, home: today)).count == 1, "before it has that name: \(last("Lamps", key: key, home: today))")
+        try FileManager.default.createDirectory(at: today.library, withIntermediateDirectories: true)
+        expect(names(last("Lamps", key: key)) == [cutTwo.lastPathComponent] && names(last("Lamps", key: key, home: today)) == [cutOne.lastPathComponent], "two copies of a library: \(last("Lamps", key: key))")
+        try FileManager.default.removeItem(at: today.library)
+
+        // Somebody has cut the finished project once more. What it was made of still comes first.
+        clear()
+        let source = try keep(5), cutAgain = try keep(1, key: key, project: "Lamps – Edit Tech")
+        reviews.made("Lamps – Edit Tech", in: source)
+        found = last("Lamps – Edit Tech", key: key)
+        expect(names(found) == [source, cutAgain].map(\.lastPathComponent) && found.map(\.found.word) == ["made", "footage"], "a cut of a cut: \(found)")
+        expect(EditDialog.named(found[1], isCut: true).hasSuffix(", a cut of this cut"), "in words: \(EditDialog.named(found[1], isCut: true))")
 
         // A window that closes by itself is not opened a third time. One that closes as it should is as good as any.
         clear()
@@ -1694,6 +1792,25 @@ final class Host: NSObject, NSApplicationDelegate {
         (StandIn.project, StandIn.selection) = ("Lamps, by hand", (["piece-2"], board))
         helper.edit()
         await comes("nothing to cut: \(Notice.said)") { has("There is nothing to cut in the selection, only 1 clip that is switched off.") }
+        // The project was given another name. Its clips are known, and the window comes up at the line all the same.
+        finished()
+        (StandIn.project, StandIn.playhead) = ("The lamp, final", "00:00:05:15")
+        window = await picks(helper, opening: 0)
+        expect(subjects.last?.picks.first?.found == .clips && spot(window) == "media-2 1.9", "under another name: \(spot(window))")
+        window.ends(.later)
+        // A clip was put into it whose file is gone since, or a bad take was thrown away. A new cut would need the file. The picks do not.
+        for (name, isFinished) in [("Lamps – Edit Tech", true), ("Lamps", false)] {
+            finished()
+            if !isFinished { (StandIn.project, StandIn.clips) = (name, clips); StandIn.layOut() }
+            let bad = files()[0], bin = room.appendingPathComponent("Bin.wav")
+            try FileManager.default.moveItem(at: bad, to: bin)
+            window = await picks(helper, opening: 0)
+            expect(subjects.last?.missing == "the file of IMG_1" && window.place.path == first.place.path && window.shown == 1, "without a file in “\(name)”: \(String(describing: subjects.last?.missing))")
+            let known = try EditReviews().open(window.place).job.files
+            expect(known.map(\.path) == files().map(\.path), "where it was stays known: \(known)")
+            window.ends(.later)
+            try FileManager.default.moveItem(at: bin, to: bad)
+        }
         // The raw clips are no such project: the window comes up at its beginning.
         begin()
         (StandIn.project, StandIn.clips, StandIn.playhead) = ("Lamps", clips, "00:00:05:15")
@@ -1754,6 +1871,15 @@ final class Host: NSObject, NSApplicationDelegate {
         await comes("a file that is needed: \(Notice.said)") { has("but the file of IMG_1 could not be found. Connect the drive, then open the project file in Movies › AI Edits.") }
         expect(reports == 1 && projects().isEmpty, "and its report opens: \(reports)")
         try FileManager.default.moveItem(at: aside, to: gone)
+        // They connect the drive and open the project file by hand. That project leads to its picks like any other.
+        let byHand = window.place.path
+        finished()
+        StandIn.playhead = "00:00:05:15"
+        window = await picks(helper, opening: 0)
+        expect(subjects.last?.picks.first?.found == .made && window.place.path == byHand && spot(window) == "media-2 1.9", "a project that was opened by hand: \(String(describing: subjects.last?.picks.first))")
+        window.ends(.later)
+        (StandIn.project, StandIn.clips, StandIn.playhead) = ("Lamps", clips, nil)
+        StandIn.layOut()
 
         // Make Project is pressed while a caption is at work. The window is gone, so something else has to say that it was understood.
         begin()

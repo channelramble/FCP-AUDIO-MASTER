@@ -35,6 +35,9 @@ enum EditLibrary {
     /// The names of the projects in an event, as they are on disk.
     static func projects(in event: URL) -> [String] { folders(in: event).filter(isStored).map(\.lastPathComponent) }
 
+    /// The names of all projects in a library. One that was dragged into another event still has its name.
+    static func names(in library: URL) -> [String] { events(in: library).flatMap(projects) }
+
     /// What a library calls itself. Every clip copied out of it says so too.
     static func identifier(of library: URL) -> String? {
         guard let data = try? Data(contentsOf: library.appendingPathComponent("Settings.plist")),
@@ -68,7 +71,7 @@ enum EditLibrary {
         return (own + libraries).first.map { EditHome(library: $0, event: "AI Edits") }
     }
 
-    /// A name no project of the event has yet: "Phones – Edit Tech", then "Phones – Edit Tech 2".
+    /// A name none of these projects has yet: "Phones – Edit Tech", then "Phones – Edit Tech 2".
     static func freeName(_ project: String, _ style: EditStyle, taken: [String]) -> String {
         // The drive does not tell small letters from capitals, so two such names would be one folder.
         let known = Set(taken.map { plain($0).lowercased() })

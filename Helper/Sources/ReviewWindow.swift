@@ -8,8 +8,8 @@ import AVFoundation
 /// be closed at any time and opened again another day.
 @MainActor
 final class ReviewWindow: NSObject {
-    /// How the editor left it.
-    enum End { case make, later }
+    /// How the editor left it. `unsaved` when it was closed though the last changes could not be put down.
+    enum End { case make, later, unsaved }
 
     private(set) var review: EditReview
     private(set) var list = ReviewList()
@@ -1147,7 +1147,7 @@ final class ReviewWindow: NSObject {
         guard !isOver else { return }
         (isLeaving, make.isEnabled) = (false, run.seconds > 0)
         switch missing {
-        case .footage(let clips): say(clips.isEmpty ? "Connect the drive with the footage first. Final Cut needs its files." : "Connect the drive with \(AIEdit.listed(clips)) first, or take out what is from there.", for: 15)
+        case .footage(let clips): say(clips.isEmpty ? "Connect the drive with the footage first. If it has another name now, close this window and choose \(review.style.title) on the same clips again." : "Connect the drive with \(AIEdit.listed(clips)) first, or take out what is from there.", for: 15)
         case .library: say("Connect the drive with the library “\(job.home.library.deletingPathExtension().lastPathComponent)” first. If you have moved it, close this window and choose \(review.style.title) on the same clips again.", for: 15)
         case nil: leave(.make)
         }
@@ -1179,7 +1179,7 @@ final class ReviewWindow: NSObject {
         toldTimer?.invalidate()
         letGo()
         window.orderOut(nil)
-        ended(end)
+        ended(trouble != nil ? .unsaved : end)
     }
 
     // MARK: Keys

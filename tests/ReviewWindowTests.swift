@@ -1211,13 +1211,13 @@ import os
         stuck.leaveForLater(nil)
         expect(ends.isEmpty && text(stuck).contains { $0.contains("Press Later again to close anyway.") }, "once it says so: \(text(stuck))")
         stuck.leaveForLater(nil)
-        expect(ends == [.later], "but it can be closed")
+        expect(ends == [.unsaved], "but it can be closed, and nobody says that everything is kept: \(ends)")
         // The helper is gone, or the Mac is being shut down: there is nobody to ask.
         let last = open(cut(), full)
         ends = []
         last.ended = { ends.append($0) }
         last.leave(.later, isForced: true)
-        expect(ends == [.later], "closed in any case")
+        expect(ends == [.unsaved], "closed in any case: \(ends)")
         // Nothing is in the video.
         let empty = open(cut { ($0.keep, $0.opening, $0.openings, $0.unsure) = ([], [], [], []) }, shelf)
         empty.review.rows.indices.filter { empty.review.isOn($0) }.forEach { empty.select(.line($0)); press(empty, delete) }

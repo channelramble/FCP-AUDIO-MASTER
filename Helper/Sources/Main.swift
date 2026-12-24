@@ -542,7 +542,7 @@ final class CaptionService: NSObject, NSApplicationDelegate {
         if isEditsResult { resultEnds = .distantPast }
         let kept = "Your picks are kept. Choose \(review.style.title) on the same clips to go on.", edit = newEdit(review.style), idle = edit.idle
         switch end {
-        case .make, .later: edit.reviews.closed(place, byItself: false)
+        case .make, .later, .unsaved: edit.reviews.closed(place, byItself: false)
         case .lost: edit.reviews.closed(place, byItself: true)
         case .unreadable: break
         }
@@ -558,6 +558,7 @@ final class CaptionService: NSObject, NSApplicationDelegate {
             startEdit(review.style, rehearsal: nil, making: place)
             return
         case .later: say(kept, lasting: 6)
+        case .unsaved: say("The last changes to your picks could not be saved.", lasting: 8)
         // Whatever it was, it is most likely over: the drive is back, or the one frame that cannot be shown is behind.
         case .lost(atOnce: false) where !review.isAgain && openReview(place, review.style, isAgain: true): return
         case .lost: tell("The window with the picks closed by itself. \(kept)", lasting: 10, idle: idle)
@@ -574,7 +575,10 @@ final class CaptionService: NSObject, NSApplicationDelegate {
     private func stopEdit() {
         editEnds = true
         edit?.cancel()
-        notice.show("Stopping \(editStyle.title)…")
+        // This message has just taken the place of another command's result, and nobody has to wait for that to be read. It goes by itself in
+        // any case: the end of the edit waited for it to go once, and it for the end of the edit.
+        if job == nil, !asking { resultEnds = .distantPast }
+        notice.show("Stopping \(editStyle.title)…", lasting: stopsWithin + 2)
         let mine = editNumber
         Task { @MainActor [weak self] in
             guard let seconds = self?.stopsWithin else { return }

@@ -117,13 +117,15 @@ struct AIEdit {
 
     @MainActor
     func run() async throws -> String {
-        // Nobody may be at the Mac for most of it. One that goes to sleep stops listening, and loses the answer on its way.
+        let order: Order?
+        do { order = making == nil ? try await prepare() : nil } catch let error as CaptionError { throw CaptionError(Self.adapted(error.message)) }
+        // Nobody may be at the Mac for most of it. One that goes to sleep stops listening, and loses the answer on its way. Not before the
+        // start window is closed: that can stay open all night.
         let awake = ProcessInfo.processInfo.beginActivity(options: .userInitiated, reason: style.title)
         defer { ProcessInfo.processInfo.endActivity(awake) }
         if let making { return try await deliver(from: making) }
-        let order: Order
+        guard let order else { throw Cancelled() }
         var result: Result, folder: URL?
-        do { order = try await prepare() } catch let error as CaptionError { throw CaptionError(Self.adapted(error.message)) }
         let job = order.job, copied = order.copied, key = order.key
         do {
             if let picks = order.picks {
@@ -234,10 +236,10 @@ struct AIEdit {
         status("\(style.title): reading “\(fcp.projectName)”…")
         async let ready = EditJudge.ready()
         let project = fcp.projectName, process = fcp.process, playhead = fcp.playhead, chosen = try await copy(fcp)
-        func look(_ copy: (data: Data, isWhole: Bool)) async throws -> (job: Job, takes: Double, key: String?, picks: [EditReviews.Last]) {
+        func look(_ copy: (data: Data, isWhole: Bool)) async throws -> Seen {
             try await self.look(at: copy.data, isWhole: copy.isWhole, project: project, editor: process.processIdentifier, application: process.bundleURL, edition: process.bundleIdentifier)
         }
-        var copied = chosen, seen: (job: Job, takes: Double, key: String?, picks: [EditReviews.Last])
+        var copied = chosen, seen: Seen
         do { seen = try await look(chosen) } catch let error as CaptionError where !chosen.isWhole && opensReview != nil && reviews.hasMade(project, style) {
             // In a project that was made of picks, somebody has clicked a line that is switched off or the title of the teaser. There is
             // nothing to cut in that, and the picks are what they want.
@@ -252,12 +254,30 @@ struct AIEdit {
         if style == .vlog { minds.removeAll { $0 == .own } }
         // The last picks can be opened again without asking anybody.
         guard !minds.isEmpty || !seen.picks.isEmpty else { throw CaptionError(Self.nobody(EditJudge.standings)) }
+        if seen.lost != nil { minds = [] }
         var job = seen.job
-        let subject = EditDialog.Subject(name: job.name, clips: job.shoot.recordings.count, seconds: job.shoot.seconds, isWhole: copied.isWhole, left: job.shoot.left, takes: seen.takes, picks: seen.picks)
+        let subject = EditDialog.Subject(name: job.name, clips: job.shoot.recordings.count, seconds: job.shoot.seconds, isWhole: copied.isWhole, left: job.shoot.left, takes: seen.takes, picks: seen.picks, missing: seen.missing)
         guard let options = ask(style, subject, minds) else { throw Cancelled() }
         job.options = options
         let picks = options.opens.flatMap { id in seen.picks.first { $0.id == id } }
-        return Order(job: job, copied: copied.data, key: seen.key, picks: picks, spot: picks?.found == .made ? Self.spot(in: chosen.data, playhead: chosen.isWhole ? playhead : nil) : nil, editor: process.processIdentifier)
+        // A new cut needs all of its files. The window does not offer one then.
+        if picks == nil, let lost = seen.lost { throw lost }
+        // A project that has another name by now is only known by its clips. The raw footage begins with the first of them.
+        let isAt = picks?.found == .made || (picks?.found == .clips && project != picks.flatMap { try? reviews.open($0.folder).job.project })
+        return Order(job: job, copied: copied.data, key: seen.key, picks: picks, spot: isAt ? Self.spot(in: chosen.data, playhead: chosen.isWhole ? playhead : nil) : nil, editor: process.processIdentifier)
+    }
+
+    /// What is known of the clips at hand before anybody is asked.
+    private struct Seen {
+        var job: Job
+        /// A guess at how long the listening and the question take, in seconds.
+        var takes = 0.0
+        /// The name cuts of this footage are kept under.
+        var key: String?
+        var picks: [EditReviews.Last]
+        /// "the file of IMG_1", when there can be no new cut over that, and what is said about it.
+        var missing: String?
+        var lost: CaptionError?
     }
 
     /// The moment of the footage somebody is at in a project: under the playhead when nothing is selected, or else at the beginning of the
@@ -308,7 +328,7 @@ struct AIEdit {
 
     /// Reads the copy, finds the files and the place for the new project, and says how long the rest will take. Nothing in here
     /// needs the main thread.
-    private func look(at copied: Data, isWhole: Bool, project: String, editor: pid_t, application: URL?, edition: String?) async throws -> (job: Job, takes: Double, key: String?, picks: [EditReviews.Last]) {
+    private func look(at copied: Data, isWhole: Bool, project: String, editor: pid_t, application: URL?, edition: String?) async throws -> Seen {
         let shoot = try EditShoot(clipboard: copied)
         guard !shoot.recordings.isEmpty || shoot.left.isEmpty else {
             throw CaptionError("There is nothing to cut in \(isWhole ? "this timeline" : "the selection"), only \(shoot.left.map { EditShoot.count($0.count, $0.what) }.joined(separator: ", ")). \(style.title) cuts video clips with sound in the main storyline.")
@@ -320,23 +340,30 @@ struct AIEdit {
         var found = [String: URL](), files = [URL](), away = [String]()
         for recording in shoot.recordings {
             try Task.checkCancellation()
-            guard let file = found[recording.asset.identifier] ?? recording.media.url(editor: editor) else { away.append(recording.name); continue }
+            // One that is not there keeps its place among them, with a path that nothing has.
+            let file = found[recording.asset.identifier] ?? recording.media.url(editor: editor)
+            if file == nil { away.append(recording.name) }
             found[recording.asset.identifier] = file
-            files.append(file)
+            files.append(file ?? Self.nowhere.appendingPathComponent(recording.asset.identifier))
         }
         // A folder that macOS keeps the helper out of looks the same as a drive that is not there.
-        let its = Set(away).count == 1 ? "its" : "their"
-        guard away.isEmpty else { throw CaptionError("Could not find \(Self.listed(away)). Connect \(its) drive, or allow \(its) folder in System Settings › Privacy & Security › Files & Folders.") }
+        let its = Set(away).count == 1 ? "its" : "their", lost = CaptionError("Could not find \(Self.listed(away)). Connect \(its) drive, or allow \(its) folder in System Settings › Privacy & Security › Files & Folders.")
         let libraries = Set(shoot.recordings.compactMap(\.media.libraryID))
         guard let home = EditLibrary.home(of: project, footage: shoot.recordings.compactMap(\.media.relativePath), ids: libraries, in: MediaLocator.openLibraries(of: editor)) else {
-            throw CaptionError("Could not find the library this project is in, so there is no place for a new one. Nothing was changed.")
+            throw away.isEmpty ? CaptionError("Could not find the library this project is in, so there is no place for a new one. Nothing was changed.") : lost
         }
-        let job = Job(project: project, shoot: shoot, files: files, home: home, name: EditLibrary.freeName(project, style, taken: EditLibrary.projects(in: home.folder)), options: EditOptions(),
+        let job = Job(project: project, shoot: shoot, files: files, home: home, name: EditLibrary.freeName(project, style, taken: EditLibrary.names(in: home.library)), options: EditOptions(),
                       form: EditLibrary.description(in: application), hasTitle: EditLibrary.hasTitle(for: edition))
         // Without a window for it nobody could open the last cut again.
-        let key = EditReviews.key(style, shoot, files: files, language: language)
-        return (job, Self.estimate(shoot, files: files, language: language), key, opensReview == nil ? [] : reviews.last(key, style, project: project, home: home, media: job.media))
+        let key = away.isEmpty ? EditReviews.key(style, shoot, files: files, language: language) : nil, picks = opensReview == nil ? [] : reviews.last(key, style, project: project, home: home, media: job.media)
+        // Somebody has thrown a bad take away, or put a clip from another drive into the finished project. A new cut would need its file, and
+        // the picks that are there may well do without it.
+        guard away.isEmpty || !picks.isEmpty else { throw lost }
+        return Seen(job: job, takes: away.isEmpty ? Self.estimate(shoot, files: files, language: language) : 0, key: key, picks: picks, missing: away.isEmpty ? nil : Self.listed(away), lost: away.isEmpty ? nil : lost)
     }
+
+    /// Stands in the path of a file that could not be found. Nothing is ever in there.
+    static let nowhere = URL(fileURLWithPath: "/dev/null", isDirectory: true)
 
     /// "the file of IMG_1", "the files of IMG_1, IMG_2, IMG_3 and 4 more clips".
     static func listed(_ names: [String]) -> String {
@@ -372,13 +399,17 @@ struct AIEdit {
         var result = result
         let home = job.home
         // The name was chosen a quarter of an hour ago. A project that has it by now would be taken for this one.
-        if await EditLibrary.holds(home, result.project.name) {
-            let name = EditLibrary.freeName(job.project, style, taken: EditLibrary.projects(in: home.folder))
+        let taken = await Task.detached { EditLibrary.names(in: home.library) }.value
+        if taken.contains(where: { EditLibrary.plain($0) == EditLibrary.plain(result.project.name) }) {
+            let name = EditLibrary.freeName(job.project, style, taken: taken)
             (result.project.name, result.report.name) = (name, name)
             result.document = result.project.document()
         }
         let place = try await Self.keep(result)
         let file = place.appendingPathExtension("fcpxml"), report = place.appendingPathExtension("txt")
+        // Whoever has this project open and chooses the command again finds the picks it was made of. Also when its file is opened by hand,
+        // because the drive or Final Cut was not there.
+        if let cut = result.cut { reviews.made(result.project.name, in: cut) }
         // Somebody who has just been through every line does not need the list of them. When something did not work, or the project is not
         // there, it says why.
         var isNews = !result.isLookedOver || result.hasTrouble
@@ -404,8 +435,6 @@ struct AIEdit {
         case nil: break
         }
         if editor.isRunning() { status("\(style.title): handing “\(result.project.name)” to Final Cut…") }
-        // Whoever has this project open and chooses the command again finds the picks it was made of.
-        if let cut = result.cut { reviews.made(result.project.name, in: cut) }
         let end = await EditLibrary.hand(file, result.project.name, to: home, through: editor)
         if let kept = Self.kept(end, shown) { return undelivered(kept.why, kept.what) }
         let whole = Set(result.project.pieces.filter(\.isOn).map(\.recording)).filter { !job.shoot.recordings[$0].isMute && result.report.shoot.recordings[$0].isMute }.count
