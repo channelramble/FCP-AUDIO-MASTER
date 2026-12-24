@@ -85,7 +85,7 @@ struct ReviewFilm: @unchecked Sendable {
                 if let track { pictures[source.look] = track; isSeen = place(picture, track, within: source.pictureRange) }
             }
             shown.append((whole, isSeen ? source.look : nil))
-            guard !recording.isMute else { continue }
+            guard !recording.isMute || recording.isUnheard else { continue }
             let gain = Self.gain(piece, shoot, heard[piece.recording])
             if let before, before != gain { side = 1 - side }
             before = gain

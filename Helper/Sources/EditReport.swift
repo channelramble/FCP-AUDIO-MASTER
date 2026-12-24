@@ -108,8 +108,9 @@ struct EditReport {
 
     /// The clips in which nobody says a word and of which nothing stays. They are in no list of lines. Of two such clips, a minute
     /// and half a minute long, the author had used nineteen seconds. The markers in the timeline name the same ones.
-    static func wordless(_ shoot: EditShoot, _ phrases: [EditPhrase], _ pieces: [EditPiece]) -> Shots {
-        let voiced = Set(phrases.filter { !$0.isSilent }.map(\.recording)), seen = Set(pieces.filter(\.isOn).map(\.recording))
+    /// Those the editor has taken out are none of them.
+    static func wordless(_ shoot: EditShoot, _ phrases: [EditPhrase], _ pieces: [EditPiece], dropped: Set<Int> = []) -> Shots {
+        let voiced = Set(phrases.filter { !$0.isSilent }.map(\.recording)).union(dropped), seen = Set(pieces.filter(\.isOn).map(\.recording))
         return shots(of: shoot) { !voiced.contains($0) && !seen.contains($0) }
     }
 
@@ -211,12 +212,12 @@ struct EditReport {
             lines += reasons(Self.joined(spoken) { unnamed.contains($0.id) }.map { .init(ids: $0.map(\.id), why: "") }, between: "")
         }
 
-        let wordless = Self.wordless(shoot, phrases, pieces), isLeft = pieces.contains { wordless.named.contains($0.recording) }
+        let wordless = Self.wordless(shoot, phrases, pieces, dropped: decision.dropped), isLeft = pieces.contains { wordless.named.contains($0.recording) }
         lines += list("SHOTS IN WHICH NOBODY SPEAKS. There is nothing to judge them by, so they " + (isLeft ? "went too:" : "went. A marker stands where they were. Copy from “\(project)” what the video needs:"), wordless)
         // A clip without sound stays as it is. One that could not be listened to stays too, and is named among the notes.
         lines += list("CLIPS WITHOUT SOUND. Nothing says what of them is worth seeing, so they are in the video as a whole. Trim them to what it needs:", Self.shots(of: shoot) { index in
             let clip = shoot.recordings[index]
-            return clip.isMute && (!clip.asset.hasAudio || clip.volume <= EditSetting.silence) && !decision.dropped.contains(index)
+            return clip.isMute && !clip.isUnheard && !decision.dropped.contains(index)
         })
 
         // Two within a couple of seconds are found together. The ones that are switched off nobody will hear.

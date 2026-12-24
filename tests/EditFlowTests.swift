@@ -367,6 +367,15 @@ final class Host: NSObject, NSApplicationDelegate {
         result = try await run(.vlog)
         expect(result.project.captions.isEmpty && got("fixes.calls").isEmpty && !result.document.contains("Can you pass me"), "no captions unasked")
 
+        // A teaser of two lines that nobody asked for is offered as the one it is, and not in halves.
+        let price = number("The price"), cable = number("Can you"), whole = got("cut.json")
+        put(whole.replacingOccurrences(of: "\"cold_open\": \"\(price)\"", with: "\"cold_open\": \"\(price), \(cable)\""), "cut.json")
+        let thought = try await AIEdit(style: .tech).think(job(.tech) { $0.opening = false })
+        expect(thought.decision.opening.isEmpty && thought.decision.teaser == [price, cable] && !thought.decision.openings.isEmpty && !thought.decision.openings.contains(cable), "a teaser nobody asked for: \(String(describing: thought.decision.teaser)) \(thought.decision.openings)")
+        result = try await run(.tech)
+        expect(result.project.pieces.filter(\.isOpening).flatMap(\.phrases) == [price, cable] && result.report.decision.teaser == nil, "and one that somebody did: \(lines(result))")
+        put(whole, "cut.json")
+
         // The rules on this Mac ask nobody, and say that there is no teaser.
         put(nil, "cut.calls")
         result = try await run(.tech) { $0.mind = .own }
@@ -597,6 +606,19 @@ final class Host: NSObject, NSApplicationDelegate {
             await sleep(0.1)
             expect(isTold == isStuck, "\(name): the helper \(isTold ? "hears" : "does not hear") of it")
         }
+        reset()
+        // Whoever takes such a clip out reads that, and not that it is in the video whole.
+        let (taken, takenJob) = fresh("taken") { index in
+            if index == 0 { throw CaptionError("It is damaged.") }
+            return hearing(footage[index])
+        }
+        put("{\"structured_output\": {\"keep\": \"1-9\", \"once\": [], \"hold\": [], \"cold_open\": \"\", \"unsure\": \"\", \"careful\": []}}", "cut.json")
+        let thought = try await taken.think(takenJob)
+        var looked = EditReview(thought.shoot, phrases: thought.phrases, decided: thought.decision, style: .tech)
+        looked.set(looked.rows.indices.filter { looked.rows[$0].kind == .mute }, isOn: false)
+        let without = try await taken.build(takenJob, thought, looked: looked)
+        expect(without.project.pieces.allSatisfy { $0.recording == 1 } && without.report.notes.contains("“IMG_1 & \(mark)” could not be listened to, and you took it out.") && !without.report.text.contains("in the video whole"), "one that was taken out: \(without.report.notes)")
+        expect(without.project.marks.isEmpty && !without.report.text.contains("SHOTS IN WHICH") && without.report.text.contains("  0:00  Out: IMG_1 & \(mark), 0:30 long\n"), "and it is no shot that went by itself: \(without.project.marks) \(without.report.text)")
         reset()
         // Once is an accident. After the second one nothing would be heard any more.
         let (still, stillJob) = fresh("still", { $0.standstill = 0.2 }) { _ in await standStill(); throw CancellationError() }

@@ -110,6 +110,8 @@ struct EditShoot {
         var volume: Double { settings.first?.setting.volume ?? 0 }
         var loudness: Double? { settings.first?.setting.loudness }
         var isolation: Double? { settings.first?.setting.isolation }
+        /// It counts as one without sound because it could not be listened to. In the video it has its sound.
+        var isUnheard: Bool { isMute && asset.hasAudio && volume > EditSetting.silence }
     }
 
     var frame: RationalTime

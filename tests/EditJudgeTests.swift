@@ -817,6 +817,11 @@ import AppKit
         expect(text.contains("so they went too:\n  0:20  IMG_3, 0:20 long"), "a clip without a word that was left in: \(text)")
         text = report { $0.shoot = shoot(.init(1, 30), [30, 12, 20, 5, 0.5, 0.4]) }.text
         expect(text.contains("  0:15  IMG_3, 0:20 long\n  and 2 clips of less than a second\n"), "scraps without a word: \(text)")
+        // A clip without sound that the editor has taken out is among what was changed, and is no shot that went by itself.
+        func silent(_ change: (inout EditReport) -> Void = { _ in }) -> String { report { $0.shoot.recordings[2].isMute = true; $0.shoot.recordings[2].asset.hasAudio = false; change(&$0) }.text }
+        expect(silent().contains("  0:15  IMG_3, 0:20 long") && silent().contains("CLIPS WITHOUT SOUND."), "a clip without sound: \(silent())")
+        text = silent { $0.decision.dropped = [2] }
+        expect(!text.contains("IMG_3") && !text.contains("SHOTS IN WHICH") && !text.contains("CLIPS WITHOUT SOUND"), "one that was taken out by hand: \(text)")
         // What is private and in the teaser is heard twice.
         text = report { $0.decision.careful = [.init(ids: [7], why: "a street")] }.text
         expect(text.contains("  0:08  “Wait, it is on fire!” – a street, also in the teaser (IMG_1 0:25)\n"), "private and in the teaser: \(text)")

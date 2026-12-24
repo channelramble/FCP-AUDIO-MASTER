@@ -660,7 +660,7 @@ struct AIEdit {
         var phrases = [EditPhrase](), notes = [String](), unheard = [Int]()
         for index in shoot.recordings.indices where !shoot.recordings[index].isMute {
             guard let hearing = heard[shoot.recordings[index].asset.identifier] else {
-                notes.append("“\(shoot.recordings[index].name)” \(empty.contains(shoot.recordings[index].asset.identifier) ? "has a sound track with nothing on it" : "could not be listened to") and is in the video whole.")
+                notes.append("“\(shoot.recordings[index].name)” \(empty.contains(shoot.recordings[index].asset.identifier) ? "has a sound track with nothing on it" : "could not be listened to")\(Self.whole)")
                 shoot.recordings[index].isMute = true
                 unheard.append(index)
                 continue
@@ -676,14 +676,21 @@ struct AIEdit {
         if style == .tech, mind != .own { decision.beginWithLines(phrases) }
         // Not with its lines named by the rules on this Mac: those were found the way this corrects.
         if style == .tech { decision.retakes = EditTakes.retakes(phrases, decision, once: mind == .own ? [] : decision.once.map(\.ids)) }
-        // A teaser is a glimpse. One that runs on is a beginning told twice. It is only suggested then, as is one nobody asked for.
-        if !job.options.opening || !EditPlanner.isGlimpse(EditPlanner.opening(shoot, phrases: phrases, decision: decision, rhythm: .of(style)), shoot) {
-            decision.openings = (decision.opening + decision.openings).filter { decision.keep.contains($0) }
+        // A teaser is a glimpse. One that runs on is a beginning told twice, and is only suggested, line by line. One nobody asked for is
+        // suggested as it is.
+        let isGlimpse = EditPlanner.isGlimpse(EditPlanner.opening(shoot, phrases: phrases, decision: decision, rhythm: .of(style)), shoot)
+        if !job.options.opening || !isGlimpse {
+            if isGlimpse, decision.opening.count > 1, decision.opening.allSatisfy(decision.keep.contains) { decision.teaser = decision.opening } else {
+                decision.openings = (decision.opening + decision.openings).filter { decision.keep.contains($0) }
+            }
             decision.opening = []
         }
         guard EditPlanner.pieces(shoot, phrases: phrases, decision: decision, rhythm: .of(style)).contains(where: \.isOn) else { throw CaptionError("Nothing would be left of these clips, so no project was made.") }
         return Thought(shoot: shoot, heard: heard, phrases: phrases, decision: decision, mind: mind == .own ? "the rules on this Mac" : mind.title, notes: notes, unheard: unheard)
     }
+
+    /// How a note about a clip ends that could not be judged.
+    private static let whole = " and is in the video whole."
 
     /// Makes the project of what stays: as it was decided, or as the editor has left it after looking it over.
     func build(_ job: Job, _ thought: Thought, looked: EditReview? = nil) async throws -> Result {
@@ -691,6 +698,10 @@ struct AIEdit {
         let text = EditTranscript(recordings: shoot.recordings.map { .init(name: $0.name, seconds: $0.seconds) }, phrases: phrases).text
         var notes = thought.notes, sounds = [Int: EditSound](), hasTrouble = false
         func complain(_ text: String) { notes.append(text); hasTrouble = true }
+        // The first notes are about the clips that could not be judged, one about each. The editor may have taken some out.
+        for (number, index) in thought.unheard.enumerated() where decision.dropped.contains(index) && notes.indices.contains(number) && notes[number].hasSuffix(Self.whole) {
+            notes[number] = notes[number].dropLast(Self.whole.count) + ", and you took it out."
+        }
         for index in shoot.recordings.indices where !shoot.recordings[index].isMute { sounds[index] = heard[shoot.recordings[index].asset.identifier]?.sound }
         let opening = EditPlanner.opening(shoot, phrases: phrases, decision: decision, rhythm: rhythm)
         // Whoever has looked it over knows why there is none.
@@ -863,7 +874,7 @@ struct AIEdit {
         func next(_ recording: Int, _ frame: Double) -> Int? { project.pieces.firstIndex { !$0.isOpening && $0.spot >= EditPiece.Spot(recording: recording, frame: frame) } }
         // The shots the report names, unless they are there switched off. Thirty of them can come in a row, and with a marker for each the
         // last one would stand a second further on, over the next line. So those with one place have one marker.
-        let shots = EditReport.wordless(project.shoot, phrases, project.pieces).named.filter { index in !project.pieces.contains { $0.recording == index } }
+        let shots = EditReport.wordless(project.shoot, phrases, project.pieces, dropped: decision.dropped).named.filter { index in !project.pieces.contains { $0.recording == index } }
         for row in Dictionary(grouping: shots, by: { next($0, 0) }).values {
             let names = row.prefix(20).map { EditReport.withLength(project.shoot.recordings[$0]) } + (row.count > 20 ? ["and \(row.count - 20) more"] : [])
             gone.append((row[0], 0, "Cut: \(row.count == 1 ? "a shot" : "\(row.count) shots") in which nobody speaks – \(names.joined(separator: "; "))"))

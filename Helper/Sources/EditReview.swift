@@ -52,6 +52,9 @@ struct EditReview {
         var kind: Kind
         /// In order. Lines that belong together are one place, and no line is in two.
         var rows: [Int]
+
+        /// The reason that was given. Nil where none was asked for.
+        var why: String? { switch kind { case .once(let why), .personal(let why): return why; default: return nil } }
     }
 
     /// How long a pause may be that is left as it is.
@@ -68,6 +71,8 @@ struct EditReview {
         /// The phrases that open the video.
         var opening: [Int]
         var pauses = Pauses.usual
+        /// The teasers the editor has made. They can be chosen again after another one was tried.
+        var teasers: [[Int]]?
     }
 
     let style: EditStyle
@@ -110,7 +115,9 @@ struct EditReview {
 
     private static func rows(_ shoot: EditShoot, _ phrases: [EditPhrase], _ decided: EditDecision, _ style: EditStyle) -> [Row] {
         let known = Dictionary(phrases.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        var lines = EditTakes.lines(phrases, keep: decided.keep, once: decided.once.map(\.ids), style), noises = [[Int]](), isOpen = false
+        // Without a single reason they were named by a comparison of words, on this Mac, and that is what finds the takes as well.
+        let read = decided.once.contains { !$0.why.isEmpty } ? decided.once.map(\.ids) : []
+        var lines = EditTakes.lines(phrases, keep: decided.keep, once: read, style), noises = [[Int]](), isOpen = false
         if style == .vlog { lines = talks(lines, phrases, decided) } else {
             lines = sentences(lines, phrases, decided)
             breathe(&lines, phrases, decided)
@@ -188,12 +195,14 @@ struct EditReview {
 
     private static func talks(_ lines: [EditLine], _ phrases: [EditPhrase], _ decided: EditDecision) -> [EditLine] {
         let known = Dictionary(phrases.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first }), several = lines.filter { $0.takes.count > 1 }, apart = Set(several.flatMap(\.ids)), pause = EditRhythm.of(.vlog).pause
+        // An exchange that was named goes and comes back by itself.
+        let named = Dictionary(decided.once.enumerated().flatMap { number, cut in cut.ids.map { ($0, number) } }, uniquingKeysWith: { first, _ in first })
         var runs = [[EditPhrase]](), before: EditPhrase?
         // What is heard: the words, and the sounds that stay.
         for phrase in phrases where !phrase.isSilent || decided.keep.contains(phrase.id) {
             defer { before = phrase }
             guard !apart.contains(phrase.id) else { continue }
-            if let before, !apart.contains(before.id), before.recording == phrase.recording, decided.keep.contains(before.id) == decided.keep.contains(phrase.id), phrase.stretch.start - before.stretch.end <= pause { runs[runs.count - 1].append(phrase) } else { runs.append([phrase]) }
+            if let before, !apart.contains(before.id), before.recording == phrase.recording, decided.keep.contains(before.id) == decided.keep.contains(phrase.id), named[before.id] == named[phrase.id], phrase.stretch.start - before.stretch.end <= pause { runs[runs.count - 1].append(phrase) } else { runs.append([phrase]) }
         }
         func parted(_ run: [EditPhrase]) -> [[EditPhrase]] {
             guard run.count > 1, run[run.count - 1].stretch.end - run[0].stretch.start > talk else { return [run] }
@@ -208,17 +217,26 @@ struct EditReview {
     private static func places(_ rows: [Row], _ place: [Int: Int], _ phrases: [EditPhrase], _ decided: EditDecision, _ style: EditStyle) -> [Place] {
         // Nobody wants to be asked about a line two times. It is at one place, for the reason that weighs most.
         var out = [Place](), taken = Set<Int>()
-        func among(_ ids: [Int], picked: Bool) -> [Int] { Set(ids.compactMap { place[$0] }).filter { rows[$0].wasPicked == picked && !taken.contains($0) }.sorted() }
-        func add(_ kind: Place.Kind, _ rows: [Int]) { out.append(Place(kind: kind, rows: rows)); taken.formUnion(rows) }
-        for cut in decided.careful { add(.personal(cut.why), among(cut.ids, picked: true)) }
+        func among(_ ids: [Int], picked: Bool) -> [Int] { Set(ids.compactMap { place[$0] }).filter { rows[$0].wasPicked == picked }.sorted() }
+        func add(_ kind: Place.Kind, _ rows: [Int]) { let free = rows.filter { !taken.contains($0) }; out.append(Place(kind: kind, rows: free)); taken.formUnion(free) }
+        /// Two reasons can be about one row. Both are said there, or nobody would hear of the second.
+        func name(_ cuts: [EditDecision.Cut], picked: Bool, _ kind: (String) -> Place.Kind) {
+            for cut in cuts {
+                let rows = among(cut.ids, picked: picked)
+                guard !rows.isEmpty, rows.allSatisfy(taken.contains), let at = out.firstIndex(where: { !Set($0.rows).isDisjoint(with: rows) }), let why = out[at].why else { add(kind(cut.why), rows); continue }
+                let reasons = [why, cut.why].map { $0.trimmingCharacters(in: CharacterSet(charactersIn: ". ")) }.filter { !$0.isEmpty }
+                if reasons.count < 2 || !why.contains(reasons[1]) { out[at].kind = kind(reasons.joined(separator: "; ")) }
+            }
+        }
+        name(decided.careful, picked: true) { .personal($0) }
         for (one, other) in EditTakes.doubles(phrases, keep: decided.keep, style) {
             guard let first = place[one], let second = place[other], first != second, !taken.contains(first), !taken.contains(second) else { continue }
             add(.twice, [min(first, second), max(first, second)])
         }
-        for cut in decided.once { add(.once(cut.why), among(cut.ids, picked: false)) }
+        name(decided.once, picked: false) { .once($0) }
         // Close calls that follow each other in the video are one.
         var last: Int?
-        for number in among(decided.unsure.filter(decided.keep.contains), picked: true) {
+        for number in among(decided.unsure.filter(decided.keep.contains), picked: true) where !taken.contains(number) {
             if let last, !rows[(last + 1)..<number].contains(where: \.wasPicked), rows[last].recording == rows[number].recording { out[out.count - 1].rows.append(number) } else { out.append(Place(kind: .close, rows: [number])) }
             last = number
         }
@@ -309,6 +327,9 @@ struct EditReview {
         guard ids.isEmpty || isGlimpse(ids) else { return false }
         var new = choices
         new.opening = ids
+        // What the editor has made stays among them, this one and the one before it, which may be another take of one that was suggested.
+        let own = [choices.opening, ids].filter { !$0.isEmpty && !suggested.contains($0) && new.teasers?.contains($0) != true }
+        if ids != choices.opening, !own.isEmpty { new.teasers = (new.teasers ?? []) + own }
         for row in Set(ids.compactMap { place[$0] }) {
             guard let number = rows[row].line.takes.firstIndex(where: { !Set($0).isDisjoint(with: ids) }) else { continue }
             (new.takes[row], new.on[row]) = (number, true)
@@ -320,11 +341,9 @@ struct EditReview {
     }
 
     /// The teasers there are to choose from: the one that was picked, the others that were suggested, and what the editor has chosen.
-    var teasers: [[Int]] {
-        var out = (decided.opening.isEmpty ? [] : [decided.opening]) + decided.openings.filter { known[$0]?.isSilent == false }.map { [$0] }
-        if !choices.opening.isEmpty, !out.contains(choices.opening) { out.append(choices.opening) }
-        return out
-    }
+    var teasers: [[Int]] { (suggested + (choices.teasers ?? []) + (choices.opening.isEmpty ? [] : [choices.opening])).reduce(into: []) { if !$0.contains($1) { $0.append($1) } } }
+
+    private var suggested: [[Int]] { (decided.opening.isEmpty ? decided.teaser.map { [$0] } ?? [] : [decided.opening]) + decided.openings.filter { known[$0]?.isSilent == false }.map { [$0] } }
 
     mutating func pause(_ pauses: Pauses) {
         var new = choices
@@ -392,7 +411,7 @@ struct EditReview {
         // Another take most likely says the same address again.
         out.careful = out.careful.compactMap { cut in
             var ids = [Int]()
-            for number in Set(cut.ids.compactMap { place[$0] }).sorted() where isOn(number) && choices.takes[number] != rows[number].home { ids += rows[number].line.takes[choices.takes[number]] }
+            for number in Set(cut.ids.compactMap { place[$0] }).sorted() where isOn(number) && choices.takes[number] != rows[number].home { ids += rows[number].line.takes[choices.takes[number]].filter(out.keep.contains) }
             ids += cut.ids.filter { out.keep.contains($0) && !ids.contains($0) }
             return ids.isEmpty ? nil : .init(ids: ids.sorted(), why: cut.why)
         }
@@ -465,10 +484,12 @@ struct EditReview {
             }
             // A shot can lie in a piece with lines, between two of them.
             guard piece.stands == nil else { continue }
-            for row in wordless[piece.recording] ?? [] where out.begins[row] == nil {
+            for row in wordless[piece.recording] ?? [] {
                 let first = rows[row].kind == .mute ? Double(piece.first) : shoot.place(of: rows[row].stretch.start, in: piece.recording), last = rows[row].kind == .mute ? Double(piece.end) : shoot.place(of: rows[row].stretch.end, in: piece.recording)
                 guard first < Double(piece.end), last > Double(piece.first) else { continue }
-                (out.begins[row], out.ends[row]) = ((Double(at) + max(0, first - Double(piece.first))) / shoot.fps, (Double(at) + min(last, Double(piece.end)) - Double(piece.first)) / shoot.fps)
+                // A clip without sound that was cut up in the timeline goes on in the next piece.
+                if out.begins[row] == nil { out.begins[row] = (Double(at) + max(0, first - Double(piece.first))) / shoot.fps }
+                out.ends[row] = (Double(at) + min(last, Double(piece.end)) - Double(piece.first)) / shoot.fps
             }
         }
         out.seconds = Double(at) / shoot.fps
@@ -527,6 +548,9 @@ struct EditReview {
         // A shot begins where the last word before it ends, and the piece with that word goes on a little longer. The word is meant there.
         return (said + shots.map { ($0.row, $0.away + 0.3) }).min { $0.away < $1.away }?.row
     }
+
+    /// How long a row is, in seconds. Of a clip without sound only what is in the timeline counts.
+    func length(of row: Int) -> Double { rows[row].kind == .mute ? shoot.recordings[rows[row].recording].seconds : rows[row].stretch.length }
 
     /// Where a take is in the footage.
     func stretch(_ row: Int, take: Int) -> (recording: Int, stretch: EditStretch)? {

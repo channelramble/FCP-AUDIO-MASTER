@@ -45,6 +45,8 @@ final class ReviewWindow: NSObject {
     private var follows = false, isAway = false
     /// What is being heard, a line or the teaser, since when, and what was heard before it: a key comes a little after what it is meant for.
     private var hearing: (item: ReviewList.Item?, since: TimeInterval) = (nil, 0), heardBefore: ReviewList.Item?
+    /// The teaser that was taken out. V brings it back.
+    private var teaserBefore = [Int]()
     /// The places that were played. Only of those Tab says that they are done.
     private var played = Set<Int>()
     /// A picture is made of the last of several quick changes. And only a long wait for one is worth a word.
@@ -285,7 +287,7 @@ final class ReviewWindow: NSObject {
             look.isChanged = review.isChanged(row)
             look.time = run.begins[row].map(ReviewList.clock) ?? "–"
             look.words = ReviewList.name(review, row)
-            look.note = own.line.takes.isEmpty || own.kind == .noise ? ReviewList.clock(own.stretch.length) : ReviewList.takes(review, row)
+            look.note = own.line.takes.isEmpty || own.kind == .noise ? ReviewList.clock(review.length(of: row)) : ReviewList.takes(review, row)
             look.isWorthALook = list.view != .looks && review.places.enumerated().contains { $0.element.rows.contains(row) && !isDone($0.offset) }
             // Of a line that is in, a few words may be out.
             if look.isOn, own.line.ids.contains(where: review.choices.without.contains) { look.words = review.words(own.line.takes[review.choices.takes[row]].filter { !review.choices.without.contains($0) }) }
@@ -313,7 +315,7 @@ final class ReviewWindow: NSObject {
         told.textColor = .secondaryLabelColor
         if left.isEmpty { told.stringValue = review.places.isEmpty ? "" : "Every place that was worth a look is done." } else {
             // Heard with a little of what is around it, and a moment to decide.
-            let seconds = left.reduce(0) { $0 + review.places[$1].rows.reduce(6) { $0 + min(15, review.rows[$1].stretch.length) } }, minutes = max(1, Int((seconds / 60).rounded()))
+            let seconds = left.reduce(0) { $0 + review.places[$1].rows.reduce(6) { $0 + min(15, review.length(of: $1)) } }, minutes = max(1, Int((seconds / 60).rounded()))
             told.stringValue = "\(left.count == review.places.count ? "" : "Still ")\(MixReport.count(left.count, "place")) \(left.count == 1 ? "is" : "are") worth a look, about \(MixReport.count(minutes, "minute"))."
         }
     }
@@ -690,6 +692,7 @@ final class ReviewWindow: NSObject {
     /// Opens the video with these phrases, or with nothing.
     private func tease(_ ids: [Int], plays: Bool = true) {
         var isShort = true, back = review
+        if ids.isEmpty, !review.opening.isEmpty { teaserBefore = review.opening }
         if plays || !follows { screen.pause() }
         back.open(with: ids)
         let new = review.rows.indices.filter { back.isOn($0) && !review.isOn($0) }
@@ -716,10 +719,11 @@ final class ReviewWindow: NSObject {
     private func goBack(_ canGo: Bool, _ work: (inout EditReview) -> [Int]) {
         guard canGo else { return }
         var rows = [Int]()
+        let teaser = review.choices.opening
         screen.pause()
         change { rows = work(&$0) }
-        // What has changed is shown, wherever it is.
-        if let first = rows.first { go(to: first) } else if items.contains(.teaser) { select(.teaser) }
+        // What has changed is shown, wherever it is. Other pauses are everywhere.
+        if let first = rows.first { go(to: first) } else if review.choices.opening != teaser, items.contains(.teaser) { select(.teaser) }
     }
 
     /// Goes to a line, and opens the gap it is in.
@@ -751,12 +755,16 @@ final class ReviewWindow: NSObject {
     @objc func takeBefore(_ sender: Any?) { turnTake(-1) }
     @objc func useAsTeaser(_ sender: Any?) {
         guard let row = aimed.first, review.rows[row].kind == .line else { say("Only something that is said can be the teaser."); return }
-        // Without the words that were left out of the line.
-        tease(review.rows[row].line.takes[review.choices.takes[row]].filter { review.phrase($0)?.isSilent == false && !review.choices.without.contains($0) })
+        // Without the words that were left out of the line. With none left it would mean no teaser at all.
+        let words = review.rows[row].line.takes[review.choices.takes[row]].filter { review.phrase($0)?.isSilent == false && !review.choices.without.contains($0) }
+        if !words.isEmpty { tease(words) }
     }
 
-    /// The first one whose lines are in the video, or else the first one there is.
-    private func turnTeaserOnOrOff() { tease(review.opening.isEmpty ? review.teasers.first { $0.allSatisfy(review.isIn) } ?? review.teasers.first ?? [] : [], plays: false) }
+    /// Back with the one there was, or else with the first one whose lines are in the video, or else with the first one there is.
+    private func turnTeaserOnOrOff() {
+        let teasers = review.teasers
+        tease(review.opening.isEmpty ? teasers.first { $0 == teaserBefore && $0.allSatisfy(review.isIn) } ?? teasers.first { $0.allSatisfy(review.isIn) } ?? teasers.first ?? [] : [], plays: false)
+    }
 
     // MARK: Places worth a look
 

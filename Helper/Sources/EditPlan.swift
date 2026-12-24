@@ -23,6 +23,8 @@ struct EditDecision: Equatable, Codable {
     /// Other lines that would do for it. Which one is best is a matter of taste, and with a few to choose from nobody has to go
     /// through the whole footage again.
     var openings = [Int]()
+    /// The teaser as it was chosen, when the video is not to have one. It is offered all the same.
+    var teaser: [Int]?
     /// Where it was close.
     var unsure = Set<Int>()
     /// What stays and says something in public that may be meant for nobody: an address, a phone number, a full name.
@@ -287,13 +289,13 @@ enum EditPlanner {
         for phrase in kept where phrase.isSilent && decision.moved[phrase.id] == nil { quiet.append((phrase.recording, phrase.stretch.start)) }
         for shot in decision.shots { quiet.append((shot.recording, shot.stretch.start)) }
         for (index, recording) in shoot.recordings.enumerated() where recording.isMute && !decision.dropped.contains(index) { quiet.append((index, 0)) }
-        func isCrossed(_ id: Int) -> Bool {
-            guard let one = known[id], let other = known[place(id)] else { return false }
+        func isParted(_ id: Int, _ next: Int) -> Bool {
+            guard let one = known[id], let other = known[next] else { return false }
             let from = (one.recording, one.stretch.start), to = (other.recording, other.stretch.start)
             return quiet.contains { from < to ? from < $0 && $0 < to : to < $0 && $0 < from }
         }
         // One for which nothing that stays was shot in between is where it belongs as it is.
-        var away = Set(order.filter { id in decision.moved[id] != nil && (order.contains { $0 != id && spoken.contains($0) && ($0 < id) != comes($0, before: id) } || isCrossed(id)) })
+        var away = Set(order.filter { id in decision.moved[id] != nil && (order.contains { $0 != id && spoken.contains($0) && ($0 < id) != comes($0, before: id) } || isParted(id, place(id))) })
         // Unless one that stands elsewhere would come between: of two lines in a row that both have an earlier take, either both are
         // moved or none.
         while let next = order.first(where: { id in decision.moved[id] != nil && !away.contains(id) && away.contains { spoken.contains($0) && ((place($0), $0) < (id, id)) != comes($0, before: id) } }) { away.insert(next) }
@@ -301,7 +303,8 @@ enum EditPlanner {
         for id in order {
             defer { before = id }
             guard away.contains(id) else { continue }
-            if let before, before < id, rows.last?.last == before { rows[rows.count - 1].append(id) } else { rows.append([id]) }
+            // Said in one breath, they are parted all the same when something stands between the places they go to.
+            if let before, before < id, rows.last?.last == before, !isParted(place(before), place(id)) { rows[rows.count - 1].append(id) } else { rows.append([id]) }
         }
         return (rows, order.last(where: spoken.contains))
     }
@@ -342,7 +345,7 @@ enum EditPlanner {
             }
             found.sort { $0.first < $1.first }
             // A shot in which nobody speaks has no lines to leave. Without it nothing in the timeline would say that there was one.
-            if leaveCuts, found.isEmpty, own.allSatisfy(\.isSilent) { found = whole(isOn: false) } else if leaveCuts, rhythm.shot < .infinity {
+            if leaveCuts, !found.contains(where: \.isOn), own.allSatisfy(\.isSilent) { found = whole(isOn: false) } else if leaveCuts, rhythm.shot < .infinity {
                 let away = own.filter { elsewhere.contains($0.id) }.map { (first: Int(shoot.place(of: $0.stretch.start, in: index)), end: Int(shoot.place(of: $0.stretch.end, in: index).rounded(.up))) }
                 for part in parts {
                     let there = (found.map { (first: $0.first, end: $0.end) } + away.filter { place in part.contains(place.first) }).filter { part.contains($0.first) }.sorted { $0.first < $1.first }

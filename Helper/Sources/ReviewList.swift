@@ -122,10 +122,9 @@ struct ReviewList: Equatable {
         }
     }
 
-    /// The answer that is in force, by its number. Nil when the lines were changed in some other way.
+    /// The answer that is in force, by its number, whichever take a line has. Nil when only some of the lines were changed.
     static func answer(_ review: EditReview, _ place: EditReview.Place) -> Int? {
-        guard isSettled(review, place) else { return 0 }
-        return answers(place).indices.dropFirst().first { number in
+        answers(place).indices.first { number in
             let answer = answers(place)[number]
             return place.rows.allSatisfy { review.isOn($0) == (answer.rows.contains($0) ? answer.isOn : review.picks.on[$0]) }
         }
@@ -143,7 +142,7 @@ struct ReviewList: Equatable {
         case .line: return review.words(row)
         case .noise: return "Sounds without words"
         case .shot: return own.isWordless ? "\(clip), nobody speaks" : "Nobody speaks here"
-        case .mute: return "\(clip), a clip without sound"
+        case .mute: return "\(clip), \(review.shoot.recordings[own.recording].isUnheard ? "nothing was heard in it" : "a clip without sound")"
         }
     }
 
@@ -163,7 +162,7 @@ struct ReviewList: Equatable {
         let worth = rows.filter { review.matters[$0] }, shown = named?.row ?? worth.first ?? first
         let lines = worth.filter { review.rows[$0].kind == .line }.count, shots = worth.count - lines
         let count = worth.isEmpty ? MixReport.count(rows.count, "scrap") : [lines > 0 ? MixReport.count(lines, "line") : "", shots > 0 ? MixReport.count(shots, "shot") : ""].filter { !$0.isEmpty }.joined(separator: ", ")
-        let seconds = worth.reduce(0) { $0 + review.rows[$1].stretch.length }
+        let seconds = worth.reduce(0) { $0 + review.length(of: $1) }
         return ("cut · \(count)" + (worth.isEmpty ? "" : ", \(clock(seconds))"), review.rows[shown].kind == .line ? "“\(name(review, shown))”" : name(review, shown), named?.why ?? "")
     }
 

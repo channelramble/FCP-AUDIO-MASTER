@@ -40,7 +40,7 @@ import os
     static func shoot(_ seconds: [Double], mute: Set<Int> = [], start: RationalTime = RationalTime(0, 1)) -> EditShoot {
         var shoot = EditShoot(frame: RationalTime(100, 3000), width: 1920, height: 1080)
         for (index, length) in seconds.enumerated() {
-            let asset = EditAsset(identifier: "file-\(index)", name: "IMG_\(index + 1)", start: start, length: RationalTime(Int64(length * 30), 30))
+            let asset = EditAsset(identifier: "file-\(index)", name: "IMG_\(index + 1)", start: start, length: RationalTime(Int64(length * 30), 30), hasAudio: !mute.contains(index))
             shoot.recordings.append(.init(name: asset.name, asset: asset, media: MediaReference(identifier: asset.identifier), parts: [EditStretch(start: 0, end: length)], isMute: mute.contains(index)))
             shoot.seconds += length
         }
@@ -164,6 +164,10 @@ import os
             review.set(answers[1].rows, isOn: answers[1].isOn)
             expect(ReviewList.isSettled(review, place) && ReviewList.answer(review, place) == 1, "and then it is settled")
         }
+        // With another take a line is in the video as before, and the answer that keeps it is the one in force.
+        var other = Self.review { ($0.unsure, $0.once) = ([2], []) }
+        other.choose(0, for: 0)
+        expect(ReviewList.isSettled(other, other.places[0]) && ReviewList.answer(other, other.places[0]) == 0, "kept, with another take: \(String(describing: ReviewList.answer(other, other.places[0])))")
         // Two lines that say the same, and a story of several.
         let twice = Self.review { _ in }, both = EditReview.Place(kind: .twice, rows: [1, 2])
         var one = twice
@@ -181,6 +185,13 @@ import os
         review.choose(0, for: 0)
         expect(ReviewList.takes(review, 0) == "take 1 of 2", "the other one")
         expect(ReviewList.name(review, 7) == "“IMG_3”, a clip without sound", "a clip without sound: \(ReviewList.name(review, 7))")
+        // One that could not be listened to has its sound in the video, and nobody should think that it has none.
+        var deaf = shoot([60, 12], mute: [1])
+        deaf.recordings[1].asset.hasAudio = true
+        func name(_ shoot: EditShoot) -> String { ReviewList.name(EditReview(shoot, phrases: said(["One line that stays here."]), decided: { var it = EditDecision(); it.keep = [1]; return it }(), style: .tech), 2) }
+        expect(name(deaf) == "“IMG_2”, nothing was heard in it", "one that could not be listened to: \(name(deaf))")
+        deaf.recordings[1].settings = [(0, EditSetting(role: "dialogue", volume: EditSetting.silence))]
+        expect(name(deaf) == "“IMG_2”, a clip without sound", "one that is turned all the way down: \(name(deaf))")
         let quiet = EditReview(shoot([60, 12]), phrases: said(["One line that stays here."]), decided: { var it = EditDecision(); it.keep = [1]; return it }(), style: .tech)
         expect(quiet.rows.last.map { _ in ReviewList.name(quiet, quiet.rows.count - 1) } == "“IMG_2”, nobody speaks", "a clip without words")
     }
@@ -419,6 +430,33 @@ import os
         _ = card("look at the light", in: window.window.contentView!)?.accessibilityPerformPress()
         expect(window.review.opening == [9] && window.review.isOn(6) && !window.review.isOn(1) && said(window, "Back in for the teaser: “Now we turn it on and look at the light.”   ⌘Z"), "a card: \(text(window))")
         expect(card("look at the light", in: window.window.contentView!)?.acceptsFirstMouse(for: nil) == false, "a click that brings the window to the front chooses nothing")
+        window.leave(.later)
+
+        // A teaser of one's own comes back with V, and the arrows still find it after another one was tried.
+        window = open(cut(), shelf)
+        window.select(.line(0))
+        press(window, 17, "t")
+        expect(window.current == .teaser && window.review.opening == [2] && window.look(.teaser).note == "3 of 3", "one's own: \(window.look(.teaser))")
+        press(window, 9, "v")
+        expect(window.review.opening.isEmpty, "none")
+        press(window, 9, "v")
+        expect(window.review.opening == [2], "the same one again: \(window.review.opening)")
+        press(window, right)
+        expect(window.review.opening == [9], "the first one: \(window.review.opening)")
+        press(window, left)
+        expect(window.review.opening == [2], "and back: \(window.review.opening)")
+        // Other pauses are everywhere. Taking them back leaves everybody where they are, and taking a teaser back shows it.
+        let pauses = find(NSPopUpButton.self, in: window.window.contentView!) { $0.accessibilityLabel() == "Pauses" }!
+        window.select(.line(5))
+        pauses.selectItem(at: 0)
+        _ = pauses.sendAction(pauses.action, to: pauses.target)
+        expect(window.review.choices.pauses == .short, "shorter pauses")
+        window.undoChange(nil)
+        expect(window.review.choices.pauses == .usual && window.current == .line(5), "still at the same line: \(String(describing: window.current))")
+        window.redoChange(nil)
+        expect(window.review.choices.pauses == .short && window.current == .line(5), "and forwards: \(String(describing: window.current))")
+        window.undoChange(nil); window.undoChange(nil)
+        expect(window.review.opening == [9] && window.current == .teaser, "the teaser: \(String(describing: window.current))")
         window.leave(.later)
 
         // Two lines that say the same: V is for the one that is heard, and not for both.
@@ -949,6 +987,11 @@ import os
         // The sound is from the same moments. What is not there is silent.
         let loud = try await levels(film, at: [0.5, 1.25, 2, 3], mixed: false)
         expect(abs(loud[0] - 0.03) < 0.001 && abs(loud[1] - 0.02) < 0.001 && loud[2] == 0 && abs(loud[3] - 0.08) < 0.001, "its sound: \(loud)")
+        // A clip that could not be listened to counts as one without sound, and is heard all the same.
+        var deaf = shoot
+        (deaf.recordings[0].isMute, deaf.recordings[1].isMute, deaf.recordings[1].asset.hasAudio) = (true, true, false)
+        let still = try await levels(ReviewFilm.make(pieces, deaf, sources: [0: first, 1: second]), at: [0.5, 1.25, 2, 3], mixed: false)
+        expect(abs(still[0] - 0.03) < 0.001 && still[1] == 0 && abs(still[3] - 0.08) < 0.001, "one that nobody could listen to, and one without sound: \(still)")
         // One clip was said quietly, and is as loud as the other here.
         let quiet = EditSound(levels: [Float](repeating: -40, count: 1000)), normal = EditSound(levels: [Float](repeating: -18, count: 800))
         let even = ReviewFilm.make(pieces, shoot, sources: [0: first, 1: second], heard: [0: quiet, 1: normal]), louder = try await levels(even, at: [0.01, 0.5, 0.99, 1.01, 1.25, 1.49, 3], mixed: true)
