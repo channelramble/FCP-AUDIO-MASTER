@@ -30,6 +30,99 @@ enum EditJudge {
         var service: String { self == .codex ? "ChatGPT" : "Claude" }
     }
 
+    /// How long a model may think about an answer. Both tools use these words.
+    enum Effort: String, CaseIterable, Codable {
+        case low, medium, high, xhigh, max
+
+        /// What an edit is asked with unless somebody chooses otherwise.
+        static let standard = high
+
+        /// As the window names it.
+        var title: String { self == .xhigh ? "Extra High" : rawValue.capitalized }
+
+        /// How much longer than the standard an answer takes, in seconds, and how long one is waited for. For 44 minutes from the desk
+        /// Opus 5.6 took 37 seconds at high effort, 76 at extra high and eight and a half minutes at max.
+        var extra: Double { self == .max ? 480 : self == .xhigh ? 60 : 0 }
+        var patience: Double { self == .max ? 3600 : self == .xhigh ? 1800 : 900 }
+
+        /// For a task that a long think does nothing for.
+        var modest: Effort { [.xhigh, .max].contains(self) ? .high : self }
+    }
+
+    /// One of a tool's models.
+    struct Model: Equatable {
+        /// What the tool calls it, and what people do.
+        var id: String
+        var name: String
+        /// The first version of the tool that knows it.
+        var since: String?
+        var efforts = Effort.allCases
+
+        /// Whether a tool of this version knows it. One that does not say its version gets the benefit of the doubt.
+        func isKnown(to version: String?) -> Bool {
+            guard let since, let version else { return true }
+            return !Updater.isNewer(since, than: version)
+        }
+    }
+
+    /// Whom a question goes to.
+    struct Agent: Equatable, Codable {
+        var mind: Mind
+        /// Which of its models. Nil is the one the tool takes by itself.
+        var model: String?
+        var effort = Effort.standard
+
+        /// Whether it is the same model of the same tool, however long it may think.
+        func isSame(as other: Agent) -> Bool { mind == other.mind && model == other.model }
+
+        /// As the messages name it: "Claude", "Claude Opus 5.6".
+        var title: String { model.map { EditJudge.title(of: $0, mind) } ?? mind.title }
+        /// As the report names it. The effort is only worth a word when somebody has chosen it.
+        var signature: String { effort == .standard ? title : "\(title) at \(effort.title.lowercased()) effort" }
+    }
+
+    // MARK: Models
+
+    /// The models to choose from, the most capable first.
+    ///
+    /// Claude Code has no list that could be read, so its models stand here, with the version that brought each. Codex keeps one, and
+    /// brings it up to date by itself.
+    static func models(_ mind: Mind) -> [Model] {
+        switch mind {
+        case .claude: return [
+            Model(id: "claude-fable-5-2", name: "Fable 5.2", since: "2.1.321"), Model(id: "claude-opus-5-6", name: "Opus 5.6", since: "2.1.354"),
+            Model(id: "claude-sonnet-5-6", name: "Sonnet 5.6", since: "2.1.354"), Model(id: "claude-haiku-5-5", name: "Haiku 5.5", since: "2.1.293"),
+        ]
+        case .codex: return listed(in: (try? Data(contentsOf: codexHome.appendingPathComponent("models_cache.json"))) ?? Data())
+        case .own: return []
+        }
+    }
+
+    /// The models in Codex's own list, without those it does not show either. The older ones at its end are left out.
+    static func listed(in data: Data) -> [Model] {
+        let list = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["models"] as? [[String: Any]] ?? []
+        let shown = list.filter { $0["visibility"] as? String == "list" }.sorted { ($0["priority"] as? Int ?? .max) < ($1["priority"] as? Int ?? .max) }
+        return Array(shown.compactMap { item -> Model? in
+            guard let id = item["slug"] as? String, !id.isEmpty else { return nil }
+            let efforts = (item["supported_reasoning_levels"] as? [[String: Any]] ?? []).compactMap { ($0["effort"] as? String).flatMap(Effort.init) }
+            // "0.153.0", or its numbers one by one. The list is shared by every Codex on a Mac, and an old one cannot ask for all that is in it.
+            let since = item["minimal_client_version"] as? String ?? (item["minimal_client_version"] as? [Int])?.map(String.init).joined(separator: ".")
+            return Model(id: id, name: item["display_name"] as? String ?? id, since: since, efforts: efforts.isEmpty ? Effort.allCases : Effort.allCases.filter(efforts.contains))
+        }.prefix(5))
+    }
+
+    /// "Claude Opus 5.6", "GPT-6.3-Astra". One that is in no list goes by the name it was set with.
+    static func title(of model: String, _ mind: Mind) -> String {
+        let name = models(mind).first { $0.id == model }?.name ?? model
+        return mind == .claude && name != model ? "Claude \(name)" : name
+    }
+
+    /// Whether the tool on this Mac has a model. One that is in no list was set by hand, and is taken as it is.
+    static func has(_ model: String, _ mind: Mind, _ standings: [Mind: Standing]) -> Bool { models(mind).first { $0.id == model }?.isKnown(to: standings[mind]?.version) ?? true }
+
+    /// Where Codex keeps its things.
+    private static var codexHome: URL { URL(fileURLWithPath: ProcessInfo.processInfo.environment["CODEX_HOME"] ?? FileManager.default.homeDirectoryForCurrentUser.path + "/.codex", isDirectory: true) }
+
     // MARK: What can go wrong
 
     /// What keeps a tool from answering, in words for the editor: what the matter is, and what to do about it. The message on
@@ -42,6 +135,8 @@ enum EditJudge {
             case sign(app: String?)
             /// The plan is used up, with the time it is back when the tool says it.
             case plan(until: String?)
+            /// The model that was chosen is not to be had, or only again later: some have a limit of their own, and the others of the plan go on.
+            case model, limit(until: String?)
             case credit, busy, offline, long, late, refusal, unread
             case other(String)
         }
@@ -53,16 +148,18 @@ enum EditJudge {
             switch kind {
             case .gone: return "\(program) is not on this Mac any more."
             case .start: return "\(program) could not be started. Install it again."
-            case .update: return mind == .claude ? "Claude Code is too old for this. Type “claude update” in Terminal." : "Codex is too old for this. Install the newest one."
-            case .sign(let app?): return "\(program) is not signed in. Open the \(app) app and sign in there."
-            case .sign(nil): return "\(program) is not signed in. Type “\(mind == .claude ? "claude auth login" : "codex login")” in Terminal."
+            // What helps here is a button in the window (`Errand`), and the message about an edit that has ended says to choose it again.
+            case .update: return "\(program) is too old for this.\(mind == .claude ? "" : " Install the newest one.")"
+            case .sign(let app): return "\(program) is not signed in.\(app.map { " Open the \($0) app and sign in there." } ?? "")"
             case .plan(let until): return "Your \(service) plan is used up \(until.map { "until \($0)" } ?? "for now")."
+            case .model: return "Your \(service) plan does not have this model. Choose another one."
+            case .limit(let until): return "Your \(service) plan has no more of this model \(until.map { "until \($0)" } ?? "for now"). Choose another one."
             case .credit: return "The account \(program) is signed in to has no credit left."
             case .busy: return "\(service) is too busy at the moment."
             case .offline: return "\(service) could not be reached. Check the internet connection."
             case .long: return "There is more talk in these clips than \(service) can read at once. Select a part of them."
             case .late: return "\(service) took too long to answer."
-            case .refusal: return "\(service) declined to work on what was said in these clips."
+            case .refusal: return "\(service) declined to work on what was said in these clips. Another model may do it."
             case .unread: return "\(service) gave no answer that can be used."
             case .other(let words): return "\(service) did not answer: \(words)"
             }
@@ -84,20 +181,24 @@ enum EditJudge {
         func has(_ signs: String...) -> Bool { signs.contains { plain.contains($0) } }
         /// The number the service answered with, on its own and not as a part of something longer.
         func has(status numbers: String) -> Bool { plain.range(of: #"\b(\#(numbers))\b"#, options: .regularExpression) != nil }
-        if has("unknown option", "unexpected argument", "unrecognized") { return .update }
+        // An effort it does not know yet: "argument 'xhigh' is invalid. It must be one of…", "unknown variant `max`, expected one of…".
+        if has("unknown option", "unexpected argument", "unrecognized", "allowed choices are", "it must be one of", "unknown variant", "requires a newer version") { return .update }
+        if has("issue with the selected model", "model is not supported when using", "does not exist or you do not have access", "model_not_found") { return .model }
         // It advises to "sign in again" here too, but two that renew one sign-in at the same time are done in a moment.
         if has("another claude code process") { return .other(words) }
         if has("not logged in", "run /login", "invalid api key", "log in again", "sign in again", "failed to authenticate:") || has(status: "401") { return .sign(app: app) }
+        // "Claude's safeguards flagged this message", "Opus 5.6 can't help with this". Before anything about models: it advises to change that.
+        if has("usage policy", "safeguards flagged", "can't help with this", "can’t help with this") { return .refusal }
         // "Server is temporarily limiting requests (not your usage limit)".
         if has("rate limit", "temporarily limiting") { return .busy }
         if has("prompt is too long", "context window", "context limit") { return .long }
-        if has("hit your", "usage limit", "limit reached", "out of extra usage", "out of usage credits") {
-            // "resets 7:49am (Europe/Berlin)", "try again at 7:52 AM."
-            let time = words.range(of: #"(?<=resets |resets at |try again at )(?!at )[^(|·]{2,30}?(?=\s*([(|·]|\.?$))"#, options: [.regularExpression, .caseInsensitive])
-            return .plan(until: time.map { String(words[$0]) })
-        }
+        // "resets 7:49am (Europe/Berlin)", "try again at 7:52 AM."
+        let time = words.range(of: #"(?<=resets |resets at |try again at )(?!at )[^(|·]{2,30}?(?=\s*([(|·]|\.?$))"#, options: [.regularExpression, .caseInsensitive]).map { String(words[$0]) }
+        if has("not available with the claude", "requires usage credits") { return .model }
+        // "You've hit your Opus limit", "You've hit your usage limit for GPT-5.3-Codex-Spark. Switch to another model now".
+        if has("switch to another model", "switch models") || plain.range(of: #"\b(fable|mythos|opus|sonnet|haiku)( \d+(\.\d+)*)? limit\b"#, options: .regularExpression) != nil { return .limit(until: time) }
+        if has("hit your", "usage limit", "limit reached", "out of extra usage", "out of usage credits") { return .plan(until: time) }
         if has("credit balance", "quota exceeded", "insufficient_quota") { return .credit }
-        if has("usage policy") { return .refusal }
         if has("connection", "connect to", "error sending request", "network", "timed out") { return .offline }
         if has("overloaded", "at capacity", "internal server error") || has(status: "429|500|502|503|504|529") { return .busy }
         return words.isEmpty ? .unread : .other(words)
@@ -166,6 +267,94 @@ enum EditJudge {
         return found.isEmpty ? "For edits, neither Claude Code nor Codex was found: Edit Tech decides on this Mac alone, and Edit Vlog needs one of them." : "For edits, \(found.joined(separator: " and ")) \(found.count == 1 ? "is" : "are") on this Mac."
     }
 
+    // MARK: Getting a tool ready
+
+    /// What a tool can do about its trouble by itself. The window has a button for it, because not everybody has ever seen a Terminal.
+    enum Errand: String, Codable {
+        case signIn, update
+
+        /// As the window offers it.
+        func title(_ mind: Mind) -> String { self == .signIn ? "Sign in to \(mind.service)…" : "Update \(mind.program)…" }
+        /// What is said meanwhile.
+        func said(_ mind: Mind) -> String { self == .signIn ? "approve the sign-in to \(mind.service) in your browser. The window comes back by itself…" : "updating \(mind.program). This takes a minute or two, and then the window comes by itself…" }
+        /// And when it was no use.
+        func failed(_ agent: Agent) -> String { self == .signIn ? "\(agent.mind.program) is still not signed in." : "\(agent.mind.program) is still too old\(agent.model == nil ? "" : " for \(agent.title)")." }
+    }
+
+    /// What has to be done first before somebody can be asked, as far as it can be done from here. The sign-in comes before the update that
+    /// only a newer model needs: whoever has just asked for it is still at the Mac. Codex has no command that brings every kind of
+    /// installation up to date, and the one that came with an application is signed in there.
+    static func errand(for agent: Agent, _ standings: [Mind: Standing]) -> Errand? {
+        standings[agent.mind]?.trouble.flatMap(errand) ?? (agent.mind == .claude && agent.model.map { !has($0, .claude, standings) } == true ? .update : nil)
+    }
+
+    private static func errand(for trouble: Trouble) -> Errand? {
+        trouble.kind == .sign(app: nil) ? .signIn : trouble.kind == .update && trouble.mind == .claude ? .update : nil
+    }
+
+    /// The checks have less time than an editor: everything that is waited for here is as much shorter as this says.
+    static var pace = 1.0
+
+    private static let updates = OSAllocatedUnfairLock(initialState: [Mind: Task<String, Never>]())
+    /// The one that is being brought up to date at this moment, also when nobody waits for it any more.
+    static var updating: Mind? { updates.withLock { $0.keys.first } }
+
+    /// Has a tool sign in or bring itself up to date, and gives its last words. To sign in it opens its maker's page in the browser, where
+    /// the editor approves it, and nothing of that passes through here. It is waited for ten minutes.
+    ///
+    /// An update always runs to its end, whoever still waits for it. One that is cut off can leave no tool at all: npm puts the old version
+    /// away before the new one is in its place.
+    static func run(_ errand: Errand, _ mind: Mind, within limit: Double? = nil) async throws -> String {
+        let seconds = limit ?? 600 * pace
+        guard errand == .update else { return try await carryOut(errand, mind, within: seconds) }
+        let update = updates.withLock { running in
+            if let one = running[mind] { return one }
+            let one = Task.detached {
+                let said = (try? await carryOut(errand, mind, within: 7200 * pace)) ?? ""
+                updates.withLock { $0[mind] = nil }
+                return said
+            }
+            running[mind] = one
+            return one
+        }
+        let end = Date().addingTimeInterval(seconds)
+        while updates.withLock({ $0[mind] == update }) {
+            guard Date() < end else { return "" }
+            try await Task.sleep(nanoseconds: 100_000_000)
+        }
+        return await update.value
+    }
+
+    private static func carryOut(_ errand: Errand, _ mind: Mind, within seconds: Double) async throws -> String {
+        guard let tool = tool(mind) else { return "" }
+        return try await withFolder { room in
+            let output = room.appendingPathComponent("out.txt"), errors = room.appendingPathComponent("errors.txt"), status: Int32
+            do { status = try await launch(tool, errand == .update ? ["update"] : mind == .claude ? ["auth", "login"] : ["login"], in: room, input: nil, output: output, errors: errors, within: seconds) }
+            catch is CancellationError { throw CancellationError() }
+            // Nobody has approved it, and what it said last was how to do it in a terminal.
+            catch { return "" }
+            // A sign-in that did not come about leaves everything as it was. An update shows in the version.
+            if status == 0, errand == .signIn { setLack(nil, mind) }
+            return explanation(in: text(of: output) + "\n" + text(of: errors))
+        }
+    }
+
+    /// The last thing a tool has said that explains anything: not the address of its page, nor how to go on in a terminal.
+    static func explanation(in said: String) -> String {
+        complaint(said.split(whereSeparator: \.isNewline).filter { line in !["://", "paste code", "if prompted", "device-auth", "browser"].contains { line.lowercased().contains($0) } }.joined(separator: "\n"))
+    }
+
+    /// What a question found missing of a tool that seemed fine. It is kept for the next window, and often enough that one belongs to another
+    /// run of the helper: it quits a while after an edit. An update is not missing any more once the tool has another version.
+    private static func lack(_ mind: Mind, _ version: String?) -> Errand? {
+        guard let kept = UserDefaults.standard.string(forKey: "edit.lack.\(mind.rawValue)")?.split(separator: " ", maxSplits: 1).map(String.init), let errand = kept.first.flatMap(Errand.init) else { return nil }
+        return errand == .update && kept.dropFirst().first != version ? nil : errand
+    }
+
+    private static func setLack(_ errand: Errand?, _ mind: Mind, _ version: String? = nil) {
+        UserDefaults.standard.set(errand.map { [$0.rawValue, version].compactMap { $0 }.joined(separator: " ") }, forKey: "edit.lack.\(mind.rawValue)")
+    }
+
     // MARK: Who can be asked
 
     /// What was found out about a tool.
@@ -176,6 +365,9 @@ enum EditJudge {
         var trouble: Trouble?
         /// Whether every question is paid for by itself: with an API key, and not by a plan.
         var isMetered = false
+        /// Nothing seems to be wrong with it, and the last question came back all the same: its sign-in has run out, or it does not know
+        /// what it was asked with.
+        var lacked: Errand?
     }
 
     private static let known = OSAllocatedUnfairLock(initialState: [Mind: Standing]())
@@ -228,7 +420,8 @@ enum EditJudge {
             let isOut = state.contains("\"loggedin\":false") || state.contains("notloggedin")
             // Codex used to say "Logged in using an API key", and now says "API key configured".
             return Standing(tool: tool, version: version, trouble: isOut ? Trouble(mind: mind, kind: .sign(app: app(of: tool))) : nil,
-                            isMetered: ["\"authmethod\":\"api", "\"authmethod\":\"third", "usinganapikey", "apikeyconfigured"].contains { state.contains($0) })
+                            isMetered: ["\"authmethod\":\"api", "\"authmethod\":\"third", "usinganapikey", "apikeyconfigured"].contains { state.contains($0) },
+                            lacked: isOut ? nil : lack(mind, version))
         }
         return lacking ?? Standing(tool: tools[0])
     }
@@ -335,8 +528,8 @@ enum EditJudge {
 
     /// Puts the transcript to a tool. Takes minutes: a shoot of an hour and a half is some thirty thousand words of reading and
     /// a good deal of thinking.
-    static func ask(_ mind: Mind, guide: String, transcript: String, upTo last: Int, within seconds: Double = 900) async throws -> EditDecision {
-        try decision(from: try await answer(mind, instructions: guide, text: transcript, form: schema, within: seconds), upTo: last)
+    static func ask(_ agent: Agent, guide: String, transcript: String, upTo last: Int, within seconds: Double? = nil) async throws -> EditDecision {
+        try decision(from: try await answer(agent, instructions: guide, text: transcript, form: schema, within: seconds ?? agent.effort.patience * pace), upTo: last)
     }
 
     // MARK: Reading captions over
@@ -363,11 +556,13 @@ enum EditJudge {
     /// their place in the list. That "a case made of letter" is leather cannot be told from the sound alone.
     ///
     /// Tried on 390 captions of two finished vlogs, against what the author had written there in the end: of 41 that were
-    /// changed, 33 came closer to the author's and 1 moved away.
-    static func proofread(_ mind: Mind, _ lines: [Line], transcript: String, within seconds: Double = 240) async throws -> [Int: String] {
+    /// changed, 33 came closer to the author's and 1 moved away. That was at high effort. The cut waits for this, and more is not asked for.
+    static func proofread(_ agent: Agent, _ lines: [Line], transcript: String, within seconds: Double = 240) async throws -> [Int: String] {
         guard !lines.isEmpty else { return [:] }
+        var agent = agent
+        agent.effort = agent.effort.modest
         let list = lines.enumerated().map { "\($0.offset + 1). [clip \($0.element.recording + 1), \(String(format: "%.1f", $0.element.second))] \($0.element.text.split(whereSeparator: \.isWhitespace).joined(separator: " "))" }
-        let answer = try await answer(mind, instructions: readingRules, text: transcript + "\n\nCAPTIONS\n" + list.joined(separator: "\n") + "\n", form: readingForm, within: seconds)
+        let answer = try await answer(agent, instructions: readingRules, text: transcript + "\n\nCAPTIONS\n" + list.joined(separator: "\n") + "\n", form: readingForm, within: seconds)
         return fixes(from: answer, for: lines.map(\.text))
     }
 
@@ -414,8 +609,21 @@ enum EditJudge {
         var room: URL { folder.appendingPathComponent("room", isDirectory: true) }
     }
 
-    /// Puts a question to a tool and gives its answer, in the form asked for.
-    private static func answer(_ mind: Mind, instructions: String, text: String, form: String, within seconds: Double) async throws -> [String: Any] {
+    /// Puts a question to a tool and gives its answer, in the form asked for. One whose sign-in has run out notices it only here, and the
+    /// window has to know of it the next time.
+    private static func answer(_ agent: Agent, instructions: String, text: String, form: String, within seconds: Double) async throws -> [String: Any] {
+        do {
+            let answer = try await put(agent, instructions: instructions, text: text, form: form, within: seconds)
+            setLack(nil, agent.mind)
+            return answer
+        } catch let trouble as Trouble {
+            if let errand = errand(for: trouble) { setLack(errand, agent.mind, standings[agent.mind]?.version) }
+            throw trouble
+        }
+    }
+
+    private static func put(_ agent: Agent, instructions: String, text: String, form: String, within seconds: Double) async throws -> [String: Any] {
+        let mind = agent.mind
         func trouble(_ kind: Trouble.Kind) -> Trouble { Trouble(mind: mind, kind: kind) }
         guard let tool = tool(mind) else { throw trouble(.gone) }
         // One that was too slow for `ready` was not looked at yet, and what an old one does with these options is not harmless.
@@ -426,8 +634,7 @@ enum EditJudge {
             guard let said else { throw trouble(.start) }
             version = Self.version(in: said)
         }
-        guard !isOld(mind, version) else { throw trouble(.update) }
-        let set = UserDefaults.standard
+        guard !isOld(mind, version), models(mind).first(where: { $0.id == agent.model })?.isKnown(to: version) != false else { throw trouble(.update) }
         return try await withFolder { folder in
             let papers = Papers(folder: folder)
             try FileManager.default.createDirectory(at: papers.room, withIntermediateDirectories: true)
@@ -443,12 +650,11 @@ enum EditJudge {
             guard mind == .claude else {
                 try (instructions + "\n\nTHE TRANSCRIPT\n\nAnswer with the JSON only. Do not run any commands.\n" + text).write(to: papers.question, atomically: true, encoding: .utf8)
                 try form.write(to: papers.form, atomically: true, encoding: .utf8)
-                var arguments = ["exec", "--skip-git-repo-check", "-s", "read-only", "--ephemeral"] + bare + ["-c", "model_reasoning_effort=\(set.string(forKey: "codexEffort") ?? "high")", "--output-schema", papers.form.path, "-o", papers.answer.path]
-                if let model = set.string(forKey: "codexModel") { arguments += ["-m", model] }
+                var arguments = ["exec", "--skip-git-repo-check", "-s", "read-only", "--ephemeral"] + bare + ["-c", "model_reasoning_effort=\(agent.effort.rawValue)", "--output-schema", papers.form.path, "-o", papers.answer.path]
+                if let model = agent.model { arguments += ["-m", model] }
                 // One of its owner's settings has to come along: that the sign-in is in the Keychain. Without it Codex looks for a file,
                 // finds none, and says to sign in again and again.
-                let place = ProcessInfo.processInfo.environment["CODEX_HOME"] ?? FileManager.default.homeDirectoryForCurrentUser.path + "/.codex"
-                let settings = (try? String(contentsOfFile: place + "/config.toml", encoding: .utf8)) ?? ""
+                let settings = (try? String(contentsOf: codexHome.appendingPathComponent("config.toml"), encoding: .utf8)) ?? ""
                 if let store = settings.firstMatch(of: #/(?m)^\s*(cli_auth_credentials_store\s*=\s*"\w+")/#) { arguments += ["-c", String(store.1)] }
                 let (status, errors) = try await run(arguments + ["-"])
                 if let answer = object(in: papers.answer) { return answer }
@@ -461,8 +667,8 @@ enum EditJudge {
             /// `settings` says which of its owner's settings the tool goes by.
             func asked(settings: String, more: [String: String] = [:]) async throws -> [String: Any] {
                 var arguments = ["-p", "--output-format", "json", "--json-schema", form, "--system-prompt-file", papers.rules.path, "--tools", "", "--no-session-persistence",
-                                 "--setting-sources", settings, "--disable-slash-commands", "--strict-mcp-config", "--effort", set.string(forKey: "editEffort") ?? "high"]
-                if let model = set.string(forKey: "claudeModel") { arguments += ["--model", model] }
+                                 "--setting-sources", settings, "--disable-slash-commands", "--strict-mcp-config", "--effort", agent.effort.rawValue]
+                if let model = agent.model { arguments += ["--model", model] }
                 let (status, errors) = try await run(arguments, more: more)
                 guard let object = object(in: papers.output) else { throw failure(status, errors) }
                 if let answer = object["structured_output"] as? [String: Any] { return answer }

@@ -14,7 +14,20 @@ import os
 /// around the question take up to half a second each, and a drive that was asleep takes seconds to say whether a file is there.
 struct AIEdit {
     /// What Final Cut is in use for. Other commands have to wait that long.
-    enum Turn { case reading, importing }
+    enum Turn {
+        case reading, importing
+        /// Final Cut is free, but the window comes back as soon as somebody is signed in, and it takes the keyboard.
+        case errand
+
+        /// What another command is told.
+        func said(_ style: EditStyle) -> String {
+            switch self {
+            case .reading: return "\(style.title) is reading the timeline. Try again in a moment."
+            case .importing: return "\(style.title) is handing its project to Final Cut. Try again in a moment."
+            case .errand: return "\(style.title) is waiting for a sign-in or an update. Choose it twice to stop it."
+            }
+        }
+    }
 
     /// The window was closed with Cancel.
     struct Cancelled: LocalizedError { var errorDescription: String? { "Cancelled. Nothing was changed." } }
@@ -39,8 +52,9 @@ struct AIEdit {
     var board = NSPasteboard.general
     /// Final Cut at the end of the edit.
     var editor = EditLibrary.Editor()
-    /// For how many seconds nobody has touched the keyboard or the mouse.
+    /// For how many seconds nobody has touched the keyboard or the mouse, and for how many no key and no button was pressed.
     var idle: @Sendable () -> Double = AIEdit.sinceInput
+    var still: @Sendable () -> Double = AIEdit.sincePress
     /// Hears a file.
     var ears = Ears()
     /// Reads how loud a stretch of a file is: from a second on, for some seconds.
@@ -112,6 +126,7 @@ struct AIEdit {
     }
 
     @Sendable static func sinceInput() -> Double { CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: ~0)!) }
+    @Sendable static func sincePress() -> Double { [.keyDown, .leftMouseDown].map { CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: $0) }.min()! }
 
     // MARK: Running
 
@@ -248,23 +263,74 @@ struct AIEdit {
             seen = all
         }
         var minds = await ready
+        // An update that an edit before this one did not wait for. Until it is done there may be no tool at all.
+        if let mind = EditJudge.updating {
+            borrows(.errand)
+            status("\(style.title): \(EditJudge.Errand.update.said(mind))")
+            _ = try await EditJudge.run(.update, mind)
+            minds = await EditJudge.ready()
+            borrows(.reading)
+        }
         // Stopped meanwhile: no window comes up for something that is over.
         try Task.checkCancellation()
         // What is decided on this Mac alone was learned from videos made at the desk. For a day out it would be a guess.
         if style == .vlog { minds.removeAll { $0 == .own } }
         // The last picks can be opened again without asking anybody.
-        guard !minds.isEmpty || !seen.picks.isEmpty else { throw CaptionError(Self.nobody(EditJudge.standings)) }
+        let canHelp = seen.lost == nil && [.claude, .codex].contains { EditJudge.errand(for: .init(mind: $0), EditJudge.standings) != nil }
+        guard !minds.isEmpty || !seen.picks.isEmpty || canHelp else { throw CaptionError(Self.nobody(EditJudge.standings)) }
         if seen.lost != nil { minds = [] }
         var job = seen.job
-        let subject = EditDialog.Subject(name: job.name, clips: job.shoot.recordings.count, seconds: job.shoot.seconds, isWhole: copied.isWhole, left: job.shoot.left, takes: seen.takes, picks: seen.picks, missing: seen.missing)
-        guard let options = ask(style, subject, minds) else { throw Cancelled() }
+        var subject = EditDialog.Subject(name: job.name, clips: job.shoot.recordings.count, seconds: job.shoot.seconds, isWhole: copied.isWhole, left: job.shoot.left, takes: seen.takes, picks: seen.picks, missing: seen.missing, editor: process.processIdentifier)
+        guard var options = ask(style, subject, minds) else { throw Cancelled() }
+        // Somebody has to sign in first, or a tool to be brought up to date. The window comes back after it.
+        while let errand = options.errand {
+            borrows(.errand)
+            (minds, subject.remark) = try await getReady(options.agent, errand)
+            subject.before = options
+            // It takes the keyboard. Not in the middle of a word somebody types elsewhere, for half a minute at most: Return begins the edit.
+            var patience = 60
+            while patience > 0, still() < 2 {
+                patience -= 1
+                try await Task.sleep(nanoseconds: 500_000_000)
+            }
+            borrows(.reading)
+            guard let more = ask(style, subject, minds.filter { style == .tech || $0 != .own }) else { throw Cancelled() }
+            options = more
+        }
         job.options = options
         let picks = options.opens.flatMap { id in seen.picks.first { $0.id == id } }
         // A new cut needs all of its files. The window does not offer one then.
         if picks == nil, let lost = seen.lost { throw lost }
+        // Without a window nobody was chosen, and there is nobody to sign in.
+        if picks == nil, style == .vlog, options.mind == .own { throw CaptionError(Self.nobody(EditJudge.standings)) }
         // A project that has another name by now is only known by its clips. The raw footage begins with the first of them.
         let isAt = picks?.found == .made || (picks?.found == .clips && project != picks.flatMap { try? reviews.open($0.folder).job.project })
         return Order(job: job, copied: copied.data, key: seen.key, picks: picks, spot: isAt ? Self.spot(in: chosen.data, playhead: chosen.isWhole ? playhead : nil) : nil, editor: process.processIdentifier)
+    }
+
+    /// Has a tool sign in or bring itself up to date, or both, until the one the editor wants can be asked. Gives who can be asked now, and
+    /// what to say when it was no use.
+    @MainActor
+    private func getReady(_ wanted: EditJudge.Agent, _ first: EditJudge.Errand) async throws -> (minds: [EditJudge.Mind], remark: String?) {
+        var agent = wanted, next: EditJudge.Errand? = first, done = Set<EditJudge.Errand>(), minds = [EditJudge.Mind](), words = "", remark: String?
+        while let errand = next {
+            if done.insert(errand).inserted {
+                status("\(style.title): \(errand.said(agent.mind))")
+                words = try await EditJudge.run(errand, agent.mind)
+                minds = await EditJudge.ready()
+                try Task.checkCancellation()
+                // Nothing seemed to be wrong with it before either. Then it counts that this was no use.
+                next = EditJudge.errand(for: agent, EditJudge.standings) ?? EditJudge.standings[agent.mind]?.lacked.flatMap { done.contains($0) ? $0 : nil }
+            } else {
+                remark = errand.failed(agent) + (words.isEmpty ? "" : " It says: “\(Self.brief(words))”")
+                // Its own model may do, and that one only needs the sign-in.
+                guard errand == .update, agent.model != nil else { break }
+                agent.model = nil
+                next = EditJudge.errand(for: agent, EditJudge.standings)
+            }
+        }
+        let left = EditJudge.standings[agent.mind]?.trouble ?? (EditJudge.tool(agent.mind) == nil ? .init(mind: agent.mind, kind: .gone) : nil)
+        return (minds, remark ?? left?.localizedDescription)
     }
 
     /// What is known of the clips at hand before anybody is asked.
@@ -623,7 +689,7 @@ struct AIEdit {
         // The model takes three gigabytes of memory, and nothing more is asked of it when this is over, however it ends.
         defer { if whisper { Self.later { [keepsWhisper] in if !keepsWhisper() { WhisperServer.shared.stop() } } } }
 
-        let whole = waiting.reduce(0) { $0 + $1.length }, rest: Double = job.options.mind == .own ? 20 : 120, idle = idle
+        let whole = waiting.reduce(0) { $0 + $1.length }, rest: Double = job.options.mind == .own ? 20 : 120 + job.options.agent.effort.extra, idle = idle
         var done = 0.0, spent = 0.0, why = "", stuck = 0
         for (number, item) in waiting.enumerated() {
             try Task.checkCancellation()
@@ -679,7 +745,7 @@ struct AIEdit {
     /// Listens, asks, and knows what stays.
     func think(_ job: Job) async throws -> Thought {
         // Read first: without it nothing can be decided, and that is better known before the listening than after.
-        let mind = job.options.mind, guide = mind == .own ? "" : try EditJudge.guide(style, note: job.options.note)
+        let agent = job.options.agent, mind = agent.mind, guide = mind == .own ? "" : try EditJudge.guide(style, note: job.options.note)
         let heard = try await listen(job)
         try Task.checkCancellation()
         var shoot = job.shoot
@@ -696,7 +762,7 @@ struct AIEdit {
         guard phrases.contains(where: { !$0.isSilent }) else { throw CaptionError("No speech was found in these clips, so there is nothing to cut by.") }
 
         let transcript = EditTranscript(recordings: shoot.recordings.map { .init(name: $0.name, seconds: $0.seconds) }, phrases: phrases), text = transcript.text
-        var decision = try await decide(mind, guide: guide, transcript: transcript, text: text)
+        var decision = try await decide(agent, guide: guide, transcript: transcript, text: text)
         try Task.checkCancellation()
         decision.tidy(phrases)
         if style == .tech, mind != .own { decision.beginWithLines(phrases) }
@@ -712,15 +778,18 @@ struct AIEdit {
             decision.opening = []
         }
         guard EditPlanner.pieces(shoot, phrases: phrases, decision: decision, rhythm: .of(style)).contains(where: \.isOn) else { throw CaptionError("Nothing would be left of these clips, so no project was made.") }
-        return Thought(shoot: shoot, heard: heard, phrases: phrases, decision: decision, mind: mind == .own ? "the rules on this Mac" : mind.title, notes: notes, unheard: unheard)
+        return Thought(shoot: shoot, heard: heard, phrases: phrases, decision: decision, mind: mind == .own ? Self.rules : agent.signature, notes: notes, unheard: unheard)
     }
+
+    /// Who decided when nobody was asked, as the report names them.
+    static let rules = "the rules on this Mac"
 
     /// How a note about a clip ends that could not be judged.
     private static let whole = " and is in the video whole."
 
     /// Makes the project of what stays: as it was decided, or as the editor has left it after looking it over.
     func build(_ job: Job, _ thought: Thought, looked: EditReview? = nil) async throws -> Result {
-        let shoot = thought.shoot, phrases = thought.phrases, heard = thought.heard, mind = job.options.mind, decision = looked?.decision ?? thought.decision, rhythm = looked?.rhythm ?? .of(style)
+        let shoot = thought.shoot, phrases = thought.phrases, heard = thought.heard, agent = job.options.agent, mind = agent.mind, decision = looked?.decision ?? thought.decision, rhythm = looked?.rhythm ?? .of(style)
         let text = EditTranscript(recordings: shoot.recordings.map { .init(name: $0.name, seconds: $0.seconds) }, phrases: phrases).text
         var notes = thought.notes, sounds = [Int: EditSound](), hasTrouble = false
         func complain(_ text: String) { notes.append(text); hasTrouble = true }
@@ -764,11 +833,11 @@ struct AIEdit {
         }
         // Two things that take a minute each and have nothing to do with each other.
         enum Part { case sounds([Int: EditProject.Sound], unread: Int), captions([EditCaption], remark: String?) }
-        let bare = project, toRead = mind == .own ? 0 : project.captions.count, reading = "\(mind.title) is checking \(MixReport.count(toRead, "caption"))…"
+        let bare = project, toRead = mind == .own ? 0 : project.captions.count, reading = "\(agent.title) is checking \(MixReport.count(toRead, "caption"))…"
         try await withThrowingTaskGroup(of: Part.self) { group in
             var isReading = toRead > 0
             if job.options.balance { group.addTask { let (sounds, unread) = try await balance(bare, levels: job.options.levels); return .sounds(sounds, unread: unread) } } else if isReading { say(reading) }
-            if isReading { group.addTask { let (captions, remark) = try await proofread(bare, transcript: text, mind: mind); return .captions(captions, remark: remark) } }
+            if isReading { group.addTask { let (captions, remark) = try await proofread(bare, transcript: text, agent: agent); return .captions(captions, remark: remark) } }
             for try await part in group {
                 switch part {
                 case .sounds(let sounds, let unread):
@@ -798,16 +867,17 @@ struct AIEdit {
     }
 
     /// Whether a question that failed after some seconds is worth a second try. A slip of the network is over a moment later, and
-    /// a plan that is used up is not back.
-    static func asksAgain(after error: Error, _ seconds: Double) -> Bool {
-        guard let trouble = error as? EditJudge.Trouble else { return seconds < 300 }
+    /// a plan that is used up is not back. With a long think ahead it is worth it for longer.
+    static func asksAgain(after error: Error, _ seconds: Double, effort: EditJudge.Effort = .standard) -> Bool {
+        let worth = effort.patience / 3
+        guard let trouble = error as? EditJudge.Trouble else { return seconds < worth }
         // Without a network Claude Code has tried for three minutes by itself.
-        return !trouble.isLasting && seconds < (trouble.kind == .offline ? 60 : 300)
+        return !trouble.isLasting && seconds < (trouble.kind == .offline ? 60 : worth)
     }
 
     /// Asks for what stays, and once more when that can help.
-    private func decide(_ mind: EditJudge.Mind, guide: String, transcript: EditTranscript, text: String) async throws -> EditDecision {
-        guard mind != .own else {
+    private func decide(_ agent: EditJudge.Agent, guide: String, transcript: EditTranscript, text: String) async throws -> EditDecision {
+        guard agent.mind != .own else {
             say("deciding what stays…")
             var decision = try EditModel.decision(transcript.phrases, recordings: transcript.recordings)
             decision.retakes = EditTakes.retakes(transcript.phrases, decision, once: [])
@@ -816,15 +886,12 @@ struct AIEdit {
         }
         let last = transcript.phrases.last?.id ?? 0, began = ProcessInfo.processInfo.systemUptime
         func asked() async throws -> EditDecision {
-            // Answers took between half a minute and two minutes. After a quarter of an hour none is coming.
-            try await saying({ $0 < 170 ? "\(mind.title) is reading what was said. This takes a minute or two…" : "\(mind.title) is taking longer than usual to read what was said…" }) {
-                try await EditJudge.ask(mind, guide: guide, transcript: text, upTo: last, within: 900)
-            }
+            try await saying({ Self.reading(agent, for: $0) }) { try await EditJudge.ask(agent, guide: guide, transcript: text, upTo: last) }
         }
         do { return try await asked() } catch {
             try Task.checkCancellation()
             var why = error
-            if Self.asksAgain(after: error, ProcessInfo.processInfo.systemUptime - began) {
+            if Self.asksAgain(after: error, ProcessInfo.processInfo.systemUptime - began, effort: agent.effort) {
                 try await Task.sleep(nanoseconds: 5_000_000_000)
                 do { return try await asked() } catch {
                     try Task.checkCancellation()
@@ -833,6 +900,22 @@ struct AIEdit {
             }
             throw CaptionError("\(Self.brief(why.localizedDescription)) What was heard is kept: choose \(style.title) again to ask once more.")
         }
+    }
+
+    /// Which step a message is about: what comes before its first number. The rest changes all along. The name of a model has a number in it
+    /// too, so of somebody who does something only that counts.
+    static func step(_ message: String) -> String {
+        String(message[(message.range(of: " is ")?.lowerBound ?? message.startIndex)...].prefix { !$0.isNumber && $0 != "," && $0 != "…" })
+    }
+
+    /// What is said while the answer is on its way. At the standard effort it took between half a minute and two minutes.
+    static func reading(_ agent: EditJudge.Agent, for seconds: Double) -> String {
+        "\(agent.title) is " + (seconds < 170 + 2 * agent.effort.extra ? "reading what was said. \(wait(agent.effort))…" : "taking longer than usual to read what was said…")
+    }
+
+    /// How long the answer takes, in words.
+    static func wait(_ effort: EditJudge.Effort) -> String {
+        effort.extra == 0 ? "This takes a minute or two" : "At \(effort.title.lowercased()) effort this can take \(MixReport.count(Int((effort.extra / 60 + 2).rounded()), "minute")) or more"
     }
 
     /// The first sentence or so of what went wrong. A tool's own words can go on for lines, and a message on the screen has one.
@@ -844,13 +927,13 @@ struct AIEdit {
 
     /// Has the captions read over by whoever decided on the cut. When that fails they stay as they were heard: a wrong word is
     /// no reason to lose an edit.
-    private func proofread(_ project: EditProject, transcript: String, mind: EditJudge.Mind) async throws -> (captions: [EditCaption], remark: String?) {
+    private func proofread(_ project: EditProject, transcript: String, agent: EditJudge.Agent) async throws -> (captions: [EditCaption], remark: String?) {
         let captions = project.captions
-        guard !captions.isEmpty, mind != .own else { return (captions, nil) }
+        guard !captions.isEmpty, agent.mind != .own else { return (captions, nil) }
         let (lines, places) = Self.asked(project)
         do {
             // It takes half a minute, and the cut waits for it. One that does not come is not worth a long wait.
-            let fixes = try await EditJudge.proofread(mind, lines, transcript: transcript, within: 240)
+            let fixes = try await EditJudge.proofread(agent, lines, transcript: transcript, within: 240)
             return (zip(captions, places).map { caption, line in
                 guard let text = fixes[line] else { return caption }
                 var caption = caption
@@ -859,7 +942,7 @@ struct AIEdit {
             }, nil)
         } catch {
             try Task.checkCancellation()
-            return (captions, "\(mind.title) could not read the captions over, so they are as they were heard.")
+            return (captions, "\(agent.title) could not read the captions over, so they are as they were heard.")
         }
     }
 

@@ -45,8 +45,26 @@ import AppKit
     static func use(claude: String? = nil, codex: String? = nil, more: [String: String] = [:]) {
         var set = more
         for (name, lines) in [("claude", claude), ("codex", codex)] { set[name + "Tool"] = script(desk.appendingPathComponent(name), lines ?? "exit 127").path }
-        UserDefaults.standard.setVolatileDomain(set, forName: UserDefaults.argumentDomain)
+        // What the program itself has set stays.
+        var all = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain).filter { $0.key.hasPrefix("edit.") }
+        all.merge(set) { $1 }
+        UserDefaults.standard.setVolatileDomain(all, forName: UserDefaults.argumentDomain)
     }
+
+    /// macOS keeps the settings of a program like this one in the real home folder, whatever HOME says. Here they go no further than its memory.
+    static func keepSettingsHere() {
+        func keep(_ value: Any?, _ name: NSString) {
+            var kept = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
+            kept[name as String] = value
+            UserDefaults.standard.setVolatileDomain(kept, forName: UserDefaults.argumentDomain)
+        }
+        let object: @convention(block) (AnyObject, AnyObject?, NSString) -> Void = { keep($1, $2) }, flag: @convention(block) (AnyObject, Bool, NSString) -> Void = { keep(NSNumber(value: $1), $2) }
+        for (name, own) in [("setObject:forKey:", imp_implementationWithBlock(object)), ("setBool:forKey:", imp_implementationWithBlock(flag))] {
+            class_getInstanceMethod(UserDefaults.self, NSSelectorFromString(name)).map { _ = method_setImplementation($0, own) }
+        }
+    }
+    /// What is kept of the last edit and of the tools.
+    static func forget() { for name in UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain).keys where name.hasPrefix("edit.") { UserDefaults.standard.set(nil, forKey: name) } }
 
     /// What Claude Code says when asked about itself. What follows is for the question.
     static func claude(_ rest: String = "", version: String = "2.9.0", signedIn: String = #"{"loggedIn": true, "authMethod": "claude.ai"}"#) -> String {
@@ -58,8 +76,8 @@ import AppKit
 
     static let kept = #"{"keep":"1-3","once":[],"hold":[],"cold_open":"","unsure":"","careful":[]}"#
 
-    static func ask(_ mind: Mind, transcript: String = "    1 0.5 +0.5 2.0s | Hello there\n", within seconds: Double = 20) async -> Result<EditDecision, any Error> {
-        do { return .success(try await EditJudge.ask(mind, guide: "Decide what stays. \(mark)", transcript: transcript, upTo: 3, within: seconds)) } catch { return .failure(error) }
+    static func ask(_ mind: Mind, model: String? = nil, effort: EditJudge.Effort = .standard, transcript: String = "    1 0.5 +0.5 2.0s | Hello there\n", within seconds: Double = 20) async -> Result<EditDecision, any Error> {
+        do { return .success(try await EditJudge.ask(.init(mind: mind, model: model, effort: effort), guide: "Decide what stays. \(mark)", transcript: transcript, upTo: 3, within: seconds)) } catch { return .failure(error) }
     }
     /// What kept it from answering.
     static func trouble(_ result: Result<EditDecision, any Error>) -> Kind? {
@@ -92,6 +110,7 @@ import AppKit
         }
         try files.createDirectory(at: desk, withIntermediateDirectories: true)
         unsetenv("CODEX_HOME")
+        keepSettingsHere()
         // Should a tool not be ended any more, this would wait for it forever.
         DispatchQueue.global().asyncAfter(deadline: .now() + 240) {
             for name in ["one", "two"] { if let number = number(name) { kill(number, SIGKILL) } }
@@ -103,11 +122,15 @@ import AppKit
         troubles()
         places()
         await standings()
+        models()
         await questions()
+        await errands()
         await endings()
+        await limits()
         try guides()
         try rules()
         window()
+        await asking()
         try report()
         print(failures == 0 ? "All checks of who decides passed." : "\(failures) checks of who decides failed.")
         exit(failures == 0 ? 0 : 1)
@@ -188,33 +211,52 @@ import AppKit
             (.claude, "API Error: Server is temporarily limiting requests (not your usage limit) · Try again in a moment.", .busy),
             (.claude, "API Error: Connection refused (ECONNREFUSED)", .offline),
             (.claude, "API Error: Claude Code is unable to respond to this request, which appears to violate our Usage Policy", .refusal),
+            (.claude, "API Error: Opus 5.6's safeguards flagged this message (https://example.com/aup). This sometimes happens with safe, normal conversations. Try rephrasing the request in a new session or change your model.", .refusal),
+            (.claude, "API Error: Opus 5.6 can't help with this. Start a new session to continue.", .refusal),
+            // One model's own limit. The others of the plan go on.
+            (.claude, "You've hit your Opus limit · resets Dec 26, 3:30pm", .limit(until: "Dec 26, 3:30pm")),
+            (.claude, "You've reached your Fable limit. Switch to another model to continue.", .limit(until: nil)),
+            (.claude, "You've hit your Opus 5.6 limit · resets 7:49am (Europe/Berlin)", .limit(until: "7:49am")),
+            (.claude, "You're out of usage credits. Switch to another model", .limit(until: nil)),
+            (.claude, "You've hit your monthly spend limit. Switch models to continue.", .limit(until: nil)),
+            (.claude, "Fable 5.2 requires usage credits. Switch to another model, or manage usage credits in Settings.", .model),
+            (.claude, "Claude Opus is not available with the Claude Pro plan. If you have updated your subscription plan recently, run /logout and /login for the plan to take effect.", .model),
+            (.claude, "You've hit your session limit · resets 7:49am (Europe/Berlin)", .plan(until: "7:49am")),
             (.claude, "error: unknown option '--json-schema'", .update),
+            (.claude, "error: option '--effort <level>' argument 'xhigh' is invalid. Allowed choices are low, medium, high, max.", .update),
+            (.claude, "error: option '--effort <level>' argument 'xhigh' is invalid. It must be one of: low, medium, high, max", .update),
+            (.claude, "There's an issue with the selected model (claude-lamp-9). It may not exist or you may not have access to it. Run --model to pick a different model.", .model),
             (.claude, "API Error: 403 Your account does\nnot have access.", .other("API Error: 403 Your account does not have access.")),
             (.claude, "", .unread),
             (.codex, "ERROR: You’ve hit your usage limit. Upgrade to Pro, or try again at 7:52 AM.", .plan(until: "7:52 AM")),
             (.codex, "ERROR: unexpected status 401 Unauthorized: Missing bearer or basic authentication in header, url: https://example.com/v1, cf-ray: 9a529c0", .sign(app: "ChatGPT")),
             (.codex, "ERROR: unexpected status 403 Forbidden: no, cf-ray: 9a503b429-X", .other("ERROR: unexpected status 403 Forbidden: no, cf-ray: 9a503b429-X")),
+            (.codex, "ERROR: You've hit your usage limit for GPT-Lamp-9. Switch to another model now, or try again at 3:52 PM.", .limit(until: "3:52 PM")),
+            (.codex, "ERROR: The 'gpt-lamp-9' model requires a newer version of Codex. Please upgrade to the latest app or CLI and try again.", .update),
             (.codex, "ERROR: Quota exceeded. Check your plan and billing details.", .credit),
             (.codex, "ERROR: Codex ran out of room in the model's context window.", .long),
             (.codex, "ERROR: Selected model is at capacity. Please try a different model.", .busy),
             (.codex, "ERROR: Rate limit reached for the model on tokens per min.", .busy),
             (.codex, "ERROR: Connection failed: error sending request", .offline),
             (.codex, "error: unexpected argument '--ignore-user-config' found", .update),
+            (.codex, "Error: unknown variant `max`, expected one of `low`, `medium`, `high`", .update),
+            (.codex, "ERROR: The 'gpt-lamp-9' model is not supported when using Codex with a ChatGPT account.", .model),
         ]
         for (mind, said, kind) in table {
             let found = EditJudge.trouble(said, app: mind == .codex ? "ChatGPT" : nil)
             expect(found == kind, "“\(said)” is \(found)")
         }
         // The message on the screen has room for ninety characters, and it has to say something.
-        let kinds: [Kind] = [.gone, .start, .update, .sign(app: nil), .sign(app: "ChatGPT"), .plan(until: nil), .plan(until: "Dec 26, 3:30pm"), .credit, .busy, .offline, .long, .late, .refusal, .unread]
+        let kinds: [Kind] = [.gone, .start, .update, .sign(app: nil), .sign(app: "ChatGPT"), .plan(until: nil), .plan(until: "Dec 26, 3:30pm"), .credit, .busy, .offline, .long, .late, .refusal, .unread, .model, .limit(until: nil), .limit(until: "Dec 26, 3:30pm")]
         for mind in [Mind.claude, .codex] {
             let texts = kinds.map { EditJudge.Trouble(mind: mind, kind: $0).localizedDescription }
             expect(Set(texts).count == kinds.count && texts.allSatisfy { (20...90).contains($0.count) && $0.hasSuffix(".") && !$0.contains("Optional") }, "each trouble has its words: \(texts)")
         }
         func text(_ mind: Mind, _ kind: Kind) -> String { EditJudge.Trouble(mind: mind, kind: kind).localizedDescription }
-        expect(text(.claude, .sign(app: nil)) == "Claude Code is not signed in. Type “claude auth login” in Terminal." && text(.codex, .sign(app: "ChatGPT")) == "Codex is not signed in. Open the ChatGPT app and sign in there.", "how to sign in")
+        // The window has a button for it, so there is no word of a Terminal.
+        expect(text(.claude, .sign(app: nil)) == "Claude Code is not signed in." && text(.codex, .sign(app: "ChatGPT")) == "Codex is not signed in. Open the ChatGPT app and sign in there.", "how to sign in")
         expect(text(.claude, .plan(until: "7:49am")) == "Your Claude plan is used up until 7:49am.", "when the plan is back")
-        expect([Kind.busy, .offline, .late, .unread, .other("x")].allSatisfy { !EditJudge.Trouble(mind: .claude, kind: $0).isLasting } && [Kind.sign(app: nil), .plan(until: nil), .long, .update, .credit].allSatisfy { EditJudge.Trouble(mind: .claude, kind: $0).isLasting }, "what is worth asking again")
+        expect([Kind.busy, .offline, .late, .unread, .other("x")].allSatisfy { !EditJudge.Trouble(mind: .claude, kind: $0).isLasting } && [Kind.sign(app: nil), .plan(until: nil), .long, .update, .credit, .model, .limit(until: nil), .refusal].allSatisfy { EditJudge.Trouble(mind: .claude, kind: $0).isLasting }, "what is worth asking again")
 
         // Codex writes the whole question down before its complaint. What was said on camera is no complaint.
         let echo = "user\n    12 3.4 +0.2 2.0s | error: not logged in, it says\nerror: the usage limit\n\nReconnecting...\n\u{1B}[31mERROR: Connection failed: error sending request\u{1B}[0m\n"
@@ -361,18 +403,20 @@ import AppKit
         printf x >> "$here/calls"
         """
         let answers = "while [ $# -gt 0 ]; do [ \"$1\" = --system-prompt-file ] && cat \"$2\" > \"$here/rules\"; [ \"$1\" = --output-schema ] && cat \"$2\" > \"$here/form\"; [ \"$1\" = -o ] && out=\"$2\"; shift; done\n"
-        use(claude: claude(listens + "\n" + answers + "cat \"$here/answer\"\n"), codex: codex(listens + "\n" + answers + "cat \"$here/answer\" > \"$out\"\n"), more: ["claudeModel": "best", "codexEffort": "low"])
+        use(claude: claude(listens + "\n" + answers + "cat \"$here/answer\"\n"), codex: codex(listens + "\n" + answers + "cat \"$here/answer\" > \"$out\"\n"))
         func told() -> [String] { got("told").components(separatedBy: "\n").dropLast() }
         let transcript = "== clip 1, IMG_1, 9 s\n    1 0.5 +0.5 2.0s | Hello, “\(mark)” é 漢 –\n", before = openFiles()
 
         put("{\"type\":\"result\",\"structured_output\":\(kept)}", "answer")
-        var result = await ask(.claude, transcript: transcript)
+        /// What follows a word on the command line.
+        func after(_ option: String) -> String? { told().firstIndex(of: option).flatMap { told().indices.contains($0 + 1) ? told()[$0 + 1] : nil } }
+        var result = await ask(.claude, model: "best", effort: .max, transcript: transcript)
         expect(isKept(result), "Claude's answer: \(result)")
         expect(got("asked") == transcript && got("rules") == "Decide what stays. \(mark)", "it gets the rules and the transcript as they are")
         // The command line can be read by everybody who uses this Mac.
         expect(!got("told").contains(mark), "neither is on the command line: \(got("told"))")
-        for (option, value) in [("--tools", ""), ("--setting-sources", ""), ("--output-format", "json"), ("--effort", "high"), ("--model", "best"), ("--json-schema", EditJudge.schema)] {
-            expect(told().firstIndex(of: option).map { told().indices.contains($0 + 1) && told()[$0 + 1] == value } ?? false, "\(option) is “\(value)”: \(told())")
+        for (option, value) in [("--tools", ""), ("--setting-sources", ""), ("--output-format", "json"), ("--effort", "max"), ("--model", "best"), ("--json-schema", EditJudge.schema)] {
+            expect(after(option) == value, "\(option) is “\(value)”: \(told())")
         }
         expect(["-p", "--no-session-persistence", "--disable-slash-commands", "--strict-mcp-config"].allSatisfy(told().contains), "no tools, no history, nothing of its owner's: \(told())")
         expect(got("there").isEmpty && got("where").contains("/fcp-audio-master-"), "it is started in an empty folder: \(got("where")) \(got("there"))")
@@ -381,14 +425,17 @@ import AppKit
         put("[{\"type\":\"system\"},{\"type\":\"assistant\",\"structured_output\":{\"keep\":\"9\"}},{\"type\":\"result\",\"is_error\":false,\"structured_output\":\(kept)}]", "answer")
         result = await ask(.claude)
         expect(isKept(result), "Claude's answer with everything that happened: \(result)")
+        expect(after("--effort") == "high" && !told().contains("--model"), "when nobody chose anything, the tool takes its own model, at the standard effort: \(told())")
 
         put(kept, "answer")
+        result = await ask(.codex, model: "lamp-9", effort: .xhigh, transcript: transcript)
+        expect(isKept(result) && after("-m") == "lamp-9" && told().contains("model_reasoning_effort=xhigh"), "the answer of Codex, with a model and an effort: \(result) \(told())")
         result = await ask(.codex, transcript: transcript)
-        expect(isKept(result), "the answer of Codex: \(result)")
+        expect(isKept(result) && !told().contains("-m"), "the answer of Codex: \(result)")
         expect(got("asked").hasSuffix(transcript) && got("asked").hasPrefix("Decide what stays. \(mark)") && got("form") == EditJudge.schema, "it gets the same")
         expect(!got("told").contains(mark) && !got("told").contains("cli_auth") && told().first == "exec" && told().last == "-", "through its input: \(told())")
         // None of what it could do harm with: a shell, the internet, its owner's settings and tool servers.
-        for one in ["--ignore-user-config", "--ignore-rules", "--ephemeral", "read-only", "features.shell_tool=false", "features.unified_exec=false", "web_search=\"disabled\"", "features.apps=false", "features.plugins=false", "features.multi_agent=false", "agents.enabled=false", "features.hooks=false", "features.unbounded_connection_retries=false", "model_reasoning_effort=low"] {
+        for one in ["--ignore-user-config", "--ignore-rules", "--ephemeral", "read-only", "features.shell_tool=false", "features.unified_exec=false", "web_search=\"disabled\"", "features.apps=false", "features.plugins=false", "features.multi_agent=false", "agents.enabled=false", "features.hooks=false", "features.unbounded_connection_retries=false", "model_reasoning_effort=high"] {
             expect(told().contains(one), "Codex is called with \(one)")
         }
         // Where the sign-in is kept is the one setting of its owner's that has to come along.
@@ -403,10 +450,16 @@ import AppKit
 
         // Captions to read over: numbered, each on one line, with the place.
         put("{\"structured_output\":{\"fixes\":[{\"n\":2,\"text\":\"2. a case made of leather\"}]}}", "answer")
-        let fixes = try? await EditJudge.proofread(.claude, [.init(recording: 0, second: 1.25, text: "Hello"), .init(recording: 2, second: 61, text: "a case\nmade of letter")], transcript: transcript)
+        let fixes = try? await EditJudge.proofread(.init(mind: .claude), [.init(recording: 0, second: 1.25, text: "Hello"), .init(recording: 2, second: 61, text: "a case\nmade of letter")], transcript: transcript)
         expect(fixes == [1: "a case made of leather"] && got("asked").hasSuffix("\n\nCAPTIONS\n1. [clip 1, 1.2] Hello\n2. [clip 3, 61.0] a case made of letter\n"), "captions read over: \(String(describing: fixes)) \(got("asked").suffix(120))")
+        expect(after("--effort") == "high", "at the standard effort: \(told())")
+        // The cut waits for this, and a longer think finds no more wrong words.
+        for (effort, used) in [(EditJudge.Effort.max, "high"), (.xhigh, "high"), (.low, "low")] {
+            _ = try? await EditJudge.proofread(.init(mind: .claude, model: "best", effort: effort), [.init(recording: 0, second: 1, text: "Hello")], transcript: transcript)
+            expect(after("--effort") == used && after("--model") == "best", "chosen for the cut: \(effort), for the captions: \(told())")
+        }
         put(nil, "calls")
-        let none = try? await EditJudge.proofread(.claude, [], transcript: transcript)
+        let none = try? await EditJudge.proofread(.init(mind: .claude), [], transcript: transcript)
         expect(none == [:] && got("calls").isEmpty, "nothing to read over, nobody asked")
 
         // What Claude Code says in place of an answer.
@@ -437,6 +490,177 @@ import AppKit
             result = await ask(.claude)
             expect(works ? isKept(result) && got("calls") == "xx" : trouble(result) == .sign(app: nil) && got("calls") == "x", "signed in through its settings, version \(version): \(result) after \(got("calls").count) calls")
         }
+    }
+
+    // MARK: Models
+
+    static func models() {
+        let tool = desk.appendingPathComponent("claude")
+        func has(_ model: String, _ version: String?) -> Bool { EditJudge.has(model, .claude, [.claude: .init(tool: tool, version: version)]) }
+        expect(!has("claude-opus-5-6", "2.1.353") && has("claude-opus-5-6", "2.1.354") && has("claude-opus-5-6", nil) && has("claude-haiku-5-5", "2.1.300") && has("one-of-tomorrow", "2.1.101"), "which version knows a model")
+
+        // Codex keeps a list: what it does not show either is left out, and so are the old ones at the end.
+        func item(_ id: String, _ priority: Int, _ more: String = "") -> String { #"{"slug":"\#(id)","display_name":"\#(id.uppercased())","visibility":"list","priority":\#(priority)\#(more)}"# }
+        let list = [item("lamp-3", 3), #"{"slug":"secret","display_name":"Secret","visibility":"hide","priority":0}"#, item("lamp-1", 1, #","supported_reasoning_levels":[{"effort":"high"},{"effort":"low"},{"effort":"beyond"}]"#), item("lamp-2", 2, #","supported_reasoning_levels":[]"#),
+                    item("lamp-6", 6), item("lamp-5", 5), item("lamp-4", 4), #"{"display_name":"Nameless","visibility":"list","priority":0}"#]
+        let found = EditJudge.listed(in: Data("{\"models\":[\(list.joined(separator: ","))]}".utf8))
+        expect(found.map(\.id) == ["lamp-1", "lamp-2", "lamp-3", "lamp-4", "lamp-5"] && found.first?.name == "LAMP-1", "the models of Codex: \(found)")
+        expect(found.first?.efforts == [.low, .high] && found.dropFirst().allSatisfy { $0.efforts == EditJudge.Effort.allCases }, "how long each can think: \(found.map(\.efforts))")
+        // The list is shared by every Codex on a Mac. A model says which version it needs, in either of two ways.
+        let new = EditJudge.listed(in: Data("{\"models\":[\(item("lamp-7", 1, #","minimal_client_version":"0.175.0""#)),\(item("lamp-8", 2, #","minimal_client_version":[0,160,2]"#)),\(item("lamp-9", 3, #","minimal_client_version":null"#))]}".utf8))
+        expect(new.map(\.since) == ["0.175.0", "0.160.2", nil] && new.map { $0.isKnown(to: "0.171.0") } == [false, true, true] && new.allSatisfy { $0.isKnown(to: nil) }, "which version of Codex each needs: \(new)")
+        expect(["", "[]", "{}", "{\"models\":{}}", "{\"models\":[1,\"x\",{}]}"].allSatisfy { EditJudge.listed(in: Data($0.utf8)).isEmpty }, "a list that cannot be read is no list")
+        let place = home.appendingPathComponent(".codex/models_cache.json")
+        expect(EditJudge.models(.codex).isEmpty && EditJudge.models(.own).isEmpty, "without a list: \(EditJudge.models(.codex))")
+        try? files.createDirectory(at: place.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? "{\"models\":[\(item("lamp-1", 1))]}".write(to: place, atomically: true, encoding: .utf8)
+        expect(EditJudge.models(.codex).map(\.id) == ["lamp-1"], "with one: \(EditJudge.models(.codex))")
+
+        // What the messages and the report say.
+        typealias Agent = EditJudge.Agent
+        let named = [Agent(mind: .claude), .init(mind: .claude, model: "claude-opus-5-6"), .init(mind: .claude, model: "claude-opus-5-6", effort: .max), .init(mind: .codex, model: "lamp-1", effort: .xhigh), .init(mind: .codex, model: "lamp-9"), .init(mind: .claude, model: "best")]
+        expect(named.map(\.signature) == ["Claude", "Claude Opus 5.6", "Claude Opus 5.6 at max effort", "LAMP-1 at extra high effort", "lamp-9", "best"] && named[2].title == "Claude Opus 5.6", "how they are named: \(named.map(\.signature))")
+        try? files.removeItem(at: place)
+    }
+
+    // MARK: Getting a tool ready
+
+    static func errands() async {
+        typealias Errand = EditJudge.Errand
+        // What has to be done first. Nothing else can be done from here: Codex has no command that brings every kind of it up to date, and
+        // the one that came with an app is signed in there.
+        let tool = desk.appendingPathComponent("claude"), opus = "claude-opus-5-6"
+        for (mind, model, version, kind, wanted) in [(.claude, nil, "2.1.329", .sign(app: nil), .signIn), (.claude, opus, "2.1.329", .sign(app: nil), .signIn), (.claude, opus, "2.1.329", nil, .update), (.claude, opus, "2.1.354", nil, nil), (.claude, nil, "2.1.329", nil, nil), (.claude, "claude-haiku-5-5", "2.1.329", nil, nil),
+                                                     (.claude, nil, "2.1.50", .update, .update), (.claude, opus, nil, nil, nil), (.claude, nil, nil, .start, nil), (.codex, nil, "0.170.0", .sign(app: nil), .signIn), (.codex, nil, "0.170.0", .sign(app: "ChatGPT"), nil), (.codex, nil, "0.98.0", .update, nil), (.own, nil, nil, nil, nil)] as [(Mind, String?, String?, Kind?, Errand?)] {
+            let found = EditJudge.errand(for: .init(mind: mind, model: model), [mind: .init(tool: tool, version: version, trouble: kind.map { .init(mind: mind, kind: $0) })])
+            expect(found == wanted, "what helps \(mind) \(version ?? "") with \(model ?? "its own model") when \(kind.map { "\($0)" } ?? "nothing is wrong"): \(found.map { "\($0)" } ?? "nothing")")
+        }
+        expect(EditJudge.errand(for: .init(mind: .claude), [:]) == nil, "one that nothing is known of")
+
+        // They are the tools' own commands, without a Terminal: there is nothing to read from. What they said last is for when it was no use.
+        let does = "printf '%s\\n' \"$*\" > \"$here/errand\"; cat > \"$here/input\"; pwd > \"$here/where\"; echo 'Opening the browser…'; echo 'The lamp is out'; exit 1"
+        use(claude: claude(does), codex: codex(does))
+        _ = await EditJudge.ready(within: 40)
+        for (errand, mind, words) in [(.signIn, .claude, "auth login"), (.update, .claude, "update"), (.signIn, .codex, "login")] as [(Errand, Mind, String)] {
+            put("x", "input")
+            let said = try? await EditJudge.run(errand, mind)
+            expect(got("errand") == words + "\n" && got("input").isEmpty && got("where").contains("/fcp-audio-master-") && said == "The lamp is out", "\(errand) of \(mind): \(got("errand")) \(said ?? "failed")")
+        }
+        // The address of the page is long and explains nothing, and there is no terminal to paste a code into. That is what they really print.
+        let asks = "echo 'Opening browser to sign in…'; echo \"If the browser didn't open, visit: https://example.com/oauth?code=true\"; printf 'Paste code here if prompted > '"
+        let points = "echo 'If your browser did not open, navigate to this URL to authenticate:'; echo; echo 'https://example.com/oauth?code=true'; echo; echo 'On a remote or headless machine? Use `codex login --device-auth` instead.'"
+        use(claude: claude(asks), codex: codex(points))
+        var said = try? await EditJudge.run(.signIn, .claude), other = try? await EditJudge.run(.signIn, .codex)
+        expect(said == "" && other == "", "an address and a prompt: \(said ?? "failed") \(other ?? "failed")")
+        use(claude: claude(asks + "; echo; echo 'Login failed: Request failed with status code 400' >&2; exit 1"))
+        said = try? await EditJudge.run(.signIn, .claude)
+        expect(said == "Login failed: Request failed with status code 400", "and why it failed: \(said ?? "failed")")
+        // Nobody approves it. What it has said by then is no reason.
+        use(claude: claude("echo 'Waiting for the lamp'; exec sleep 50"))
+        said = try? await EditJudge.run(.signIn, .claude, within: 1)
+        expect(said == "", "when the time is up: \(said ?? "failed")")
+        // A tool that is gone meanwhile, or no program at all, is no accident either.
+        try? Data().write(to: tool)
+        said = try? await EditJudge.run(.signIn, .claude)
+        expect(said == "", "an empty file in its place: \(said ?? "failed")")
+        // Nobody approves it, and the edit is stopped: the tool goes too.
+        use(claude: claude("echo $$ > \"$here/one\"; exec sleep 50"))
+        put(nil, "one")
+        let waiting = Task { try await EditJudge.run(.signIn, .claude) }
+        let isWaiting = await comes { number("one") != nil }
+        waiting.cancel()
+        var isStopped = false
+        do { _ = try await waiting.value } catch { isStopped = error is CancellationError }
+        let isGone = await comes { !isRunning("one") }
+        expect(isWaiting && isStopped && isGone, "stopped while it waits for the browser")
+
+        // Too old for the model that was chosen: it is not even asked. The others of its models it knows.
+        put("{\"structured_output\":\(kept)}", "answer")
+        use(claude: claude("cat > /dev/null; printf x >> \"$here/calls\"; cat \"$here/answer\"", version: "2.1.353"))
+        _ = await EditJudge.ready(within: 40)
+        put(nil, "calls")
+        var result = await ask(.claude, model: opus)
+        expect(trouble(result) == .update && got("calls").isEmpty, "a model it does not know: \(result)")
+        result = await ask(.claude, model: "claude-haiku-5-5")
+        expect(isKept(result) && got("calls") == "x", "and one it knows: \(result)")
+
+        // It takes itself to be signed in, and that has run out. Nobody finds out before a question, so the window has to be told of it.
+        use(claude: claude("cat > /dev/null; [ \"$1 $2\" = 'auth login' ] && exit 0; cat \"$here/answer\"", version: "2.1.150"), codex: codex())
+        func isDoubted(_ errand: Errand = .signIn) async -> Bool { _ = await EditJudge.ready(within: 40); return EditJudge.standings[.claude]?.lacked == errand && EditJudge.standings[.claude]?.trouble == nil }
+        let out = "{\"type\":\"result\",\"is_error\":true,\"result\":\"Failed to authenticate: OAuth session expired and could not be refreshed\"}"
+        let atFirst = await isDoubted()
+        put(out, "answer")
+        result = await ask(.claude)
+        let then = await isDoubted()
+        expect(!atFirst && trouble(result) == .sign(app: nil) && then && EditJudge.standings[.codex]?.lacked == nil, "a sign-in that has run out: \(EditJudge.standings)")
+        put("{\"structured_output\":\(kept)}", "answer")
+        result = await ask(.claude)
+        let afterAnswer = await isDoubted()
+        expect(isKept(result) && !afterAnswer, "an answer clears that up: \(EditJudge.standings)")
+        put(out, "answer")
+        _ = await ask(.claude)
+        // The helper may have quit before the window comes up again, so it is written down.
+        expect(UserDefaults.standard.string(forKey: "edit.lack.claude") == "signIn 2.1.150", "kept for the next window: \(UserDefaults.standard.string(forKey: "edit.lack.claude") ?? "nothing")")
+        // A sign-in that was declined has changed nothing.
+        use(claude: claude("cat > /dev/null; [ \"$1 $2\" = 'auth login' ] && exit 1; cat \"$here/answer\"", version: "2.1.150"), codex: codex())
+        _ = try? await EditJudge.run(.signIn, .claude)
+        let afterNone = await isDoubted()
+        use(claude: claude("cat > /dev/null; [ \"$1 $2\" = 'auth login' ] && exit 0; cat \"$here/answer\"", version: "2.1.150"), codex: codex())
+        _ = try? await EditJudge.run(.signIn, .claude)
+        let afterSignIn = await isDoubted()
+        expect(afterNone && !afterSignIn, "and so does signing in, when it comes about: \(afterNone) \(EditJudge.standings)")
+        // The same for an effort it has never heard of.
+        put("{\"type\":\"result\",\"is_error\":true,\"result\":\"error: option '--effort <level>' argument 'xhigh' is invalid. Allowed choices are low, medium, high, max.\"}", "answer")
+        result = await ask(.claude, effort: .xhigh)
+        let isOld = await isDoubted(.update)
+        // An update shows in the version. One that finds nothing newer was none.
+        _ = try? await EditJudge.run(.update, .claude)
+        let isStillOld = await isDoubted(.update)
+        use(claude: claude("cat > /dev/null; cat \"$here/answer\"", version: "2.1.151"), codex: codex())
+        let isNew = await isDoubted(.update)
+        expect(trouble(result) == .update && isOld && isStillOld && !isNew, "one that does not know the effort: \(result) \(isOld) \(isStillOld) \(isNew)")
+        put(nil, "answer")
+        forget()
+
+        // An update goes on when nobody waits for it any more. npm puts the old version away before the new one is there, and one that is cut
+        // off in between leaves none. A second one joins it.
+        use(claude: claude("echo x >> \"$here/calls\"; sleep 2; : > \"$here/done\"; echo 'Lamp 2 is here'"), codex: codex())
+        for name in ["calls", "done"] { put(nil, name) }
+        let update = Task { try await EditJudge.run(.update, .claude) }
+        let isUpdating = await comes { got("calls") == "x\n" }, began = Date()
+        update.cancel()
+        var isLeft = false
+        do { _ = try await update.value } catch { isLeft = error is CancellationError }
+        expect(isUpdating && isLeft && Date().timeIntervalSince(began) < 1.5 && EditJudge.updating == .claude && !files.fileExists(atPath: desk.appendingPathComponent("done").path), "stopped in the middle of an update")
+        let short = try? await EditJudge.run(.update, .claude, within: 0.2)
+        said = try? await EditJudge.run(.update, .claude)
+        expect(short == "" && said == "Lamp 2 is here" && got("calls") == "x\n" && EditJudge.updating == nil && files.fileExists(atPath: desk.appendingPathComponent("done").path), "it goes on to its end, and is the only one: \(said ?? "failed") \(got("calls"))")
+        for name in ["calls", "done"] { put(nil, name) }
+        use(claude: claude(), codex: codex())
+    }
+
+    /// How long somebody is waited for: a quarter of an hour, or an hour at the most effort. Ten minutes for a sign-in. Here a minute is a tenth of
+    /// a second.
+    static func limits() async {
+        EditJudge.pace = 1.0 / 600
+        defer { EditJudge.pace = 1 }
+        expect(EditJudge.Effort.allCases.map(\.patience) == [900, 900, 900, 1800, 3600], "how long an answer may take: \(EditJudge.Effort.allCases.map(\.patience))")
+        func answered(after seconds: Double, _ effort: EditJudge.Effort) async -> Result<EditDecision, any Error> {
+            use(claude: claude("cat > /dev/null; sleep \(seconds); echo '{\"structured_output\":\(kept)}'", version: "2.1.358"))
+            do { return .success(try await EditJudge.ask(.init(mind: .claude, effort: effort), guide: "Decide what stays.", transcript: "    1 0.5 +0.5 2.0s | Hello there\n", upTo: 3)) } catch { return .failure(error) }
+        }
+        let (high, max) = (await answered(after: 3, .high), await answered(after: 3, .max))
+        expect(trouble(high) == .late && isKept(max), "half an hour until the answer, at high effort and at max: \(high) \(max)")
+        use(claude: claude("exec sleep 20"))
+        var began = Date()
+        let nobody = try? await EditJudge.run(.signIn, .claude), waited = Date().timeIntervalSince(began)
+        expect(nobody == "" && (0.9...12).contains(waited), "nobody signs in for ten minutes: \(nobody ?? "failed") after \(waited) s")
+        use(claude: claude("sleep 3; echo 'Lamp 2 is here'"))
+        began = Date()
+        let slow = try? await EditJudge.run(.update, .claude), left = Date().timeIntervalSince(began), isOn = EditJudge.updating == .claude
+        let isDone = await comes { EditJudge.updating == nil }
+        expect(slow == "" && left > 0.9 && isOn && isDone, "an update of half an hour: \(slow ?? "failed") after \(left) s, \(isOn) \(isDone)")
+        use(claude: claude(), codex: codex())
     }
 
     // MARK: Running and ending
@@ -582,25 +806,49 @@ import AppKit
         EditOptions(mind: .codex, leaveCuts: false, captions: false).remember(.vlog, in: defaults)
         expect(remembered(.tech) == EditOptions(mind: .own, opening: false, balance: false, leaveCuts: true), "the levels and the note begin afresh: \(remembered(.tech))")
         expect(remembered(.vlog) == EditOptions(mind: .codex), "a vlog is asked about elsewhere, and a tech video stays on this Mac: \(remembered(.vlog)) \(remembered(.tech).mind)")
-        expect(remembered(.vlog, [.claude]).mind == .claude && EditOptions.last(.vlog, in: defaults) == .codex, "one that is not there today cannot be chosen")
+        expect(remembered(.vlog, [.claude]).mind == .claude && EditOptions.last(.vlog, in: defaults) == .init(mind: .codex), "one that is not there today cannot be chosen")
 
         // What it says. The names of the clips go out with the transcript, so that is said too.
         let tool = desk.appendingPathComponent("claude")
         func lacking(_ mind: Mind, _ kind: Kind) -> EditJudge.Standing { .init(tool: tool, trouble: .init(mind: mind, kind: kind)) }
         expect(EditDialog.explain(.claude).hasPrefix("What was said, the names of the clips and your note go to Claude as text") && !EditDialog.explain(.claude).contains("API key") && EditDialog.explain(.codex, isMetered: true).contains("An API key pays for it."), "who sees what: \(EditDialog.explain(.codex, isMetered: true))")
         let out = [Mind.claude: lacking(.claude, .sign(app: nil)), .codex: lacking(.codex, .update)]
-        func advice(_ minds: [Mind], _ last: Mind?) -> String { EditDialog.advice(minds: minds, last: last, standings: out) ?? "" }
-        expect(advice([.own], nil) == "Claude Code is not signed in. Type “claude auth login” in Terminal. Codex is too old for this. Install the newest one.", "with nobody else to ask: \(advice([.own], nil))")
-        expect(EditDialog.advice(minds: [.own], last: nil, standings: [:]) == "To have one of them decide, install Claude Code or Codex and sign in.", "with neither on this Mac")
-        expect(advice([.codex, .own], nil).isEmpty && advice([.codex, .own], .codex).isEmpty && advice([.codex, .own], .claude).contains("claude auth login"), "with another one, only when it is missed")
+        typealias Agent = EditJudge.Agent
+        /// Each line, with what its button says and whom it is for.
+        func advice(_ minds: [Mind], _ last: Agent?, _ standings: [Mind: EditJudge.Standing]? = nil) -> [String] {
+            EditDialog.advice(minds: minds, last: last, standings: standings ?? out).map { line in line.text + (line.errand.map { " [\($0.title(line.agent.mind))] \(line.agent.signature)" } ?? "") }
+        }
+        let opus = Agent(mind: .claude, model: "claude-opus-5-6", effort: .max)
+        expect(advice([.own], nil) == ["Claude Code is not signed in. [Sign in to Claude…] Claude", "Codex is too old for this. Install the newest one."], "with nobody else to ask: \(advice([.own], nil))")
+        expect(advice([.own], nil, [:]) == ["To have one of them decide, install Claude Code or Codex and sign in."], "with neither on this Mac")
+        expect(advice([.codex, .own], nil).isEmpty && advice([.codex, .own], .init(mind: .codex)).isEmpty && advice([.codex, .own], opus) == ["Claude Code is not signed in. [Sign in to Claude…] Claude Opus 5.6 at max effort"], "with another one, only when it is missed: \(advice([.codex, .own], opus))")
+        // Signed in, and too old for the model of the last time. Or signed in as it believes, and it was not when it was asked.
+        let before = [Mind.claude: EditJudge.Standing(tool: tool, version: "2.1.329")], ran = [Mind.claude: EditJudge.Standing(tool: tool, version: "2.1.358", lacked: .signIn)]
+        expect(advice(all, opus, before) == ["Claude Code is too old for Claude Opus 5.6. [Update Claude Code…] Claude Opus 5.6 at max effort"] && advice(all, .init(mind: .claude), before).isEmpty && advice(all, .init(mind: .claude, model: "claude-haiku-5-5"), before).isEmpty, "too old for a model: \(advice(all, opus, before))")
+        expect(advice(all, nil, ran) == ["Claude Code was not signed in the last time. [Sign in to Claude…] Claude"], "a sign-in that has run out: \(advice(all, nil, ran))")
+        expect(advice(all, opus, [.claude: .init(tool: tool, version: "2.1.358", lacked: .update)]) == ["Claude Code was too old the last time. [Update Claude Code…] Claude Opus 5.6 at max effort"], "or it did not know what it was asked with")
         let left = [("clip that is switched off", 1), ("title", 34)]
         var subject = EditDialog.Subject(name: "Lamps – Edit Tech", clips: 1, seconds: 61, isWhole: false, left: left, takes: 30)
         expect(EditDialog.describe(.tech, subject) == "The selection: 1 clip, 1:01. The cut becomes a new project, “Lamps – Edit Tech”. This one stays as it is.\nNot taken over: 1 clip that is switched off, 34 titles.\nTakes about 1 minute. You can go on working meanwhile.", EditDialog.describe(.tech, subject))
         subject.name = String(repeating: "Verpackungsgeschichte ", count: 30) + "– Edit Vlog"
         expect(EditDialog.shortened(subject.name).count <= 81 && EditDialog.shortened(subject.name).hasSuffix("– Edit Vlog") && EditDialog.shortened("Lamps") == "Lamps", "a very long name: \(EditDialog.shortened(subject.name))")
 
+        /// Chooses somebody in the window's menu.
+        func choose(_ title: String, _ screen: EditDialog.Screen, line: Int = #line) {
+            expect(screen.popup.itemArray.contains { $0.title == title && $0.isEnabled }, "“\(title)” cannot be chosen: \(screen.popup.itemArray.map(\.title))", line: line)
+            screen.popup.selectItem(withTitle: title)
+            screen.popup.sendAction(screen.popup.action, to: screen.popup.target)
+        }
+        /// Sets the effort in the menu beside it.
+        func set(_ effort: String, _ screen: EditDialog.Screen) {
+            screen.efforts.selectItem(withTitle: effort)
+            screen.efforts.sendAction(screen.efforts.action, to: screen.efforts.target)
+        }
+        /// The entries of that menu, with a line between the tools and those that cannot be chosen in brackets.
+        func entries(_ screen: EditDialog.Screen) -> [String] { screen.popup.itemArray.map { $0.isSeparatorItem ? "-" : $0.isEnabled ? $0.title : "(\($0.title))" } }
+
         // The choices, without showing them.
-        let screen = EditDialog.Screen(.tech, subject, EditOptions(mind: .own, note: "Keep the test"), minds: [.claude, .own], last: .codex, standings: [.claude: .init(tool: tool, isMetered: true), .codex: lacking(.codex, .sign(app: "ChatGPT"))], message: nil)
+        let screen = EditDialog.Screen(.tech, subject, EditOptions(mind: .own, note: "Keep the test"), minds: [.claude, .own], last: .init(mind: .codex), standings: [.claude: .init(tool: tool, isMetered: true), .codex: lacking(.codex, .sign(app: "ChatGPT"))], models: { _ in [] }, message: nil)
         expect(screen.popup.itemArray.map(\.title) == ["Claude", "This Mac only", "ChatGPT (Codex), not signed in"] && screen.popup.itemArray.map(\.isEnabled) == [true, true, false] && screen.popup.indexOfSelectedItem == 1, "who can be asked, and who cannot: \(screen.popup.itemArray.map(\.title))")
         // The rules on this Mac cannot follow a note and have no teaser to offer. The window must not promise either.
         expect(!screen.note.isEnabled && !screen.opening.isEnabled && screen.opening.state == .on && screen.note.stringValue == "Keep the test" && screen.note.placeholderString?.contains("Claude or ChatGPT") == true && EditDialog.explain(.own).contains("choose no teaser, read no note"), "what the rules on this Mac cannot do is off")
@@ -618,7 +866,7 @@ import AppKit
             (screen.speech.stringValue, screen.limit.stringValue) = (speech, limit)
             (options, problem) = screen.read(EditOptions())
             expect(problem?.contains(words) == true && options.note == "Keep the end" && options.mind == .claude, "\(speech) and \(limit): \(problem ?? "taken")")
-            let again = EditDialog.Screen(.tech, subject, options, minds: [.claude, .own], message: problem)
+            let again = EditDialog.Screen(.tech, subject, options, minds: [.claude, .own], models: { _ in [] }, message: problem)
             expect(again.alert.informativeText.hasPrefix(problem ?? "-") && again.alert.informativeText.contains("The selection: 1 clip") && again.note.stringValue == "Keep the end" && again.alert.window.initialFirstResponder === again.speech, "asked once more: \(again.alert.informativeText)")
         }
         // Whether the picks are shown first is remembered, for each kind of edit by itself.
@@ -648,7 +896,7 @@ import AppKit
             // What is only for a new cut says so.
             expect(last.opening.title.hasSuffix("(new cut)") && labels(last).contains("Note about this video, for a new cut:") && !screen.opening.title.contains("new cut") && labels(screen).contains("Note about this video:"), "what is for a new cut: \(labels(last))")
             // A file of the footage is not there: no new cut, whatever the picks are of, and nothing that is only for one.
-            let without = EditDialog.Screen(.tech, own.with { $0.missing = "the file of IMG_2" }, EditOptions(mind: .own, note: "Keep the test"), minds: [], last: .codex, standings: out, message: nil)
+            let without = EditDialog.Screen(.tech, own.with { $0.missing = "the file of IMG_2" }, EditOptions(mind: .own, note: "Keep the test"), minds: [], last: .init(mind: .codex), standings: out, message: nil)
             expect(without.alert.buttons.map(\.title) == ["Open Last Picks", titles[isFirst ? 1 : 0], "Cancel"] && without.alert.buttons.map(\.isEnabled) == [true, false, true], "without a file: \(without.alert.buttons.map(\.title))")
             expect(without.alert.informativeText.contains(words) && without.alert.informativeText.hasSuffix("Could not find the file of IMG_2, so there can be no new cut of this selection. The picks can still be opened."), "what is wrong: \(without.alert.informativeText)")
             expect([without.popup, without.opening, without.note].allSatisfy { !$0.isEnabled } && [without.balance, without.leave, without.review].allSatisfy(\.isEnabled) && !labels(without).contains { $0.contains("sign in") || $0.contains("install") }, "what there is to choose: \(labels(without))")
@@ -658,7 +906,7 @@ import AppKit
             func type(_ text: String, _ screen: EditDialog.Screen) { screen.note.stringValue = text; screen.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: screen.note)) }
             let new = titles[isFirst ? 1 : 0]
             for own in [EditOptions(mind: .claude), EditOptions(mind: .own)] {
-                let fresh = EditDialog.Screen(.tech, subject.with { $0.picks = [picks(found)] }, own, minds: [.claude, .own], message: nil)
+                let fresh = EditDialog.Screen(.tech, subject.with { $0.picks = [picks(found)] }, own, minds: [.claude, .own], models: { _ in [] }, message: nil)
                 expect(returns(fresh) == titles[0], "\(found), Return at the beginning: \(returns(fresh))")
                 fresh.popup.selectItem(at: own.mind == .own ? 0 : 1)
                 fresh.popup.sendAction(fresh.popup.action, to: fresh.popup.target)
@@ -666,6 +914,20 @@ import AppKit
                 fresh.popup.selectItem(at: own.mind == .own ? 1 : 0)
                 fresh.popup.sendAction(fresh.popup.action, to: fresh.popup.target)
                 expect(returns(fresh) == titles[0], "\(found), the same after all: \(returns(fresh))")
+            }
+            // Another effort or another model of the same one means a new cut just the same.
+            let longer = EditDialog.Screen(.tech, own, EditOptions(mind: .claude), minds: [.claude, .own], standings: [:], message: nil)
+            set("Max", longer)
+            expect(returns(longer) == new, "\(found), with more effort: \(returns(longer))")
+            set("High", longer)
+            choose("Claude Fable 5.2", longer)
+            expect(returns(longer) == new, "\(found), with another model: \(returns(longer))")
+            choose("Claude (default model)", longer)
+            expect(returns(longer) == titles[0], "\(found), as it was after all: \(returns(longer))")
+            // Whoever had somebody sign in for this wants a new cut by them, also when they were to decide anyway.
+            for (mind, button) in [(EditJudge.Mind.claude, new), (.codex, titles[0])] {
+                let after = EditDialog.Screen(.tech, own.with { $0.before = EditOptions(mind: mind, errand: .signIn) }, EditOptions(mind: .claude), minds: [.claude, .own], standings: [:], message: nil)
+                expect(returns(after) == button, "\(found), after a sign-in to \(mind): \(returns(after))")
             }
             type(" ", last)
             expect(returns(last) == titles[0] && last.read(EditOptions(), opens: true).1 == nil, "a space is no wish: \(returns(last))")
@@ -678,7 +940,7 @@ import AppKit
             expect(last.read(EditOptions()).1 == nil, "and a new cut takes it")
             // Somebody else is to decide, and a level was wrong: the window that comes up once more still knows that this means a new cut.
             for (mind, button) in [(EditJudge.Mind.own, new), (.claude, titles[0])] {
-                let twice = EditDialog.Screen(.tech, own, EditOptions(mind: mind), minds: [.claude, .own], offered: .claude, message: "The speech level cannot be more than 8 dB under the limiter.")
+                let twice = EditDialog.Screen(.tech, own, EditOptions(mind: mind), minds: [.claude, .own], offered: .init(mind: .claude), message: "The speech level cannot be more than 8 dB under the limiter.")
                 expect(returns(twice) == button, "\(found), once more with \(mind): \(returns(twice))")
             }
             // The rules on this Mac read no note, so there is none for them.
@@ -720,12 +982,136 @@ import AppKit
 
         // An evening on which Claude Code is signed out does not change who decides from then on.
         let evening = Memory(), signedOut = [Mind.claude: lacking(.claude, .sign(app: nil)), .codex: lacking(.codex, .sign(app: nil))], fine = [Mind.claude: EditJudge.Standing(tool: tool), .codex: EditJudge.Standing(tool: tool)]
-        func stands(_ offered: Mind, _ standings: [Mind: EditJudge.Standing]) -> Bool { EditOptions.isStandIn(offered, .tech, standings: standings, in: evening) }
+        func stands(_ offered: Mind, _ standings: [Mind: EditJudge.Standing], _ model: String? = nil) -> Bool { EditOptions.isStandIn(.init(mind: offered, model: model), .tech, standings: standings, in: evening) }
         expect(!stands(.claude, fine) && stands(.own, signedOut) && !stands(.own, [:]) && stands(.codex, [.claude: lacking(.claude, .update), .codex: EditJudge.Standing(tool: tool)]), "the first time: who only stands in for somebody")
         EditOptions(mind: .claude).remember(.tech, in: evening)
         expect(!stands(.claude, fine) && stands(.own, signedOut), "after a cut by Claude")
         EditOptions(mind: .own, opening: false).remember(.tech, mind: false, in: evening)
-        expect(EditOptions.last(.tech, in: evening) == .claude && !EditOptions.remembered(.tech, minds: all, in: evening).opening, "what else was chosen that evening stays, and Claude decides again")
+        expect(EditOptions.last(.tech, in: evening) == .init(mind: .claude) && !EditOptions.remembered(.tech, minds: all, in: evening).opening, "what else was chosen that evening stays, and Claude decides again")
+        // Another effort for somebody who only stands in is no choice, and another model or another tool is one. So is having one sign in, when
+        // that is the one who decides then. Opening picks that are there says nothing about who decides.
+        func isChosen(_ options: EditOptions, over offered: Agent, after before: EditOptions? = nil) -> Bool { options.isChosen(over: offered, before: before, .tech, standings: signedOut, in: evening) }
+        let standIn = Agent(mind: .codex), other = EditOptions(mind: .codex, effort: .low)
+        expect(!isChosen(other, over: standIn) && isChosen(EditOptions(mind: .codex, model: "lamp-2"), over: standIn) && isChosen(EditOptions(mind: .own), over: standIn) && isChosen(EditOptions(mind: .claude), over: .init(mind: .claude)), "what counts as a choice")
+        expect(isChosen(other, over: standIn, after: EditOptions(mind: .codex, errand: .signIn)) && !isChosen(other, over: standIn, after: EditOptions(mind: .claude, errand: .signIn)) && !isChosen(EditOptions(mind: .own, opens: desk), over: standIn), "and after a sign-in, or with picks")
+        // The same goes for the model and the effort. Whoever steps in thinks for as long as usual: the long think was wished from the other one.
+        EditOptions(mind: .claude, model: opus.model, effort: .max).remember(.tech, in: evening)
+        func offered(_ minds: [Mind], _ version: String?) -> Agent { EditOptions.remembered(.tech, minds: minds, standings: [.claude: .init(tool: tool, version: version)], in: evening).agent }
+        expect(offered(all, "2.1.358") == opus && offered(all, nil) == opus && offered([.codex, .own], nil) == .init(mind: .codex), "the model of the last time: \(offered(all, "2.1.358").signature), \(offered([.codex, .own], nil).signature)")
+        expect(offered(all, "2.1.329") == .init(mind: .claude, effort: .max) && stands(.claude, before) && !stands(.claude, before, opus.model), "on a Claude Code that is too old for it: \(offered(all, "2.1.329").signature)")
+        EditOptions(mind: .own).remember(.tech, in: evening)
+        expect(EditOptions.last(.tech, in: evening) == .init(mind: .own, effort: .max) && evening.string(forKey: "edit.tech.model") == opus.model, "the rules on this Mac have neither, and wipe neither out")
+        EditOptions(mind: .codex).remember(.tech, in: evening)
+        expect(EditOptions.last(.tech, in: evening) == .init(mind: .codex), "somebody else without a wish: \(String(describing: EditOptions.last(.tech, in: evening)))")
+        // What 3.5.0 kept with its picks knows of neither.
+        let old = #"{"mind":"claude","opening":true,"balance":true,"levels":{"speech":-6,"limit":-4},"leaveCuts":false,"captions":false,"review":true,"note":"Keep the test"}"#
+        expect((try? JSONDecoder().decode(EditOptions.self, from: Data(old.utf8))) == EditOptions(mind: .claude, levels: .init(speech: -6), note: "Keep the test"), "choices from before there were models")
+        let newer = EditOptions(mind: .claude, model: opus.model, effort: .max)
+        expect((try? JSONDecoder().decode(EditOptions.self, from: JSONEncoder().encode(newer))) == newer && newer.agent == opus && EditOptions(mind: .own, model: opus.model).agent == .init(mind: .own), "and those from now on")
+
+        // Which of the models. One the tool is too old for can be chosen too: that brings it up to date.
+        let two = [EditJudge.Model(id: "lamp-1", name: "LAMP-1"), .init(id: "lamp-2", name: "LAMP-2", efforts: [.low, .medium, .high])]
+        func models(_ mind: Mind) -> [EditJudge.Model] { mind == .codex ? two : EditJudge.models(mind) }
+        let whole = EditDialog.Screen(.tech, subject, newer, minds: all, last: opus, standings: [.claude: .init(tool: tool, version: "2.1.358"), .codex: .init(tool: tool, version: "0.171.0")], models: models, message: nil)
+        expect(entries(whole) == ["Claude (default model)", "Claude Fable 5.2", "Claude Opus 5.6", "Claude Sonnet 5.6", "Claude Haiku 5.5", "-", "ChatGPT (default model)", "LAMP-1", "LAMP-2", "-", "This Mac only"], "who there is: \(entries(whole))")
+        expect(whole.popup.titleOfSelectedItem == "Claude Opus 5.6" && whole.efforts.itemTitles == ["Low", "Medium", "High", "Extra High", "Max"] && whole.efforts.titleOfSelectedItem == "Max" && whole.read(EditOptions()).0 == newer, "what was chosen the last time: \(whole.read(EditOptions()).0)")
+        expect(whole.popup.accessibilityHelp()?.hasSuffix("Max effort takes about 8 minutes longer and uses more of your plan.") == true && whole.efforts.accessibilityLabel() == "Effort", "what it costs: \(whole.popup.accessibilityHelp() ?? "nothing")")
+        let tall = whole.alert.accessoryView?.fittingSize.height
+        choose("LAMP-2", whole)
+        expect(whole.efforts.itemArray.map(\.isEnabled) == [true, true, true, false, false] && whole.read(EditOptions()).0.agent == .init(mind: .codex, model: "lamp-2"), "one that cannot think for that long: \(whole.read(EditOptions()).0.agent)")
+        choose("Claude Opus 5.6", whole)
+        expect(whole.read(EditOptions()).0 == newer, "a look at somebody else changes nothing: \(whole.read(EditOptions()).0)")
+        choose("LAMP-1", whole)
+        set("Extra High", whole)
+        expect(whole.read(EditOptions()).0 == EditOptions(mind: .codex, model: "lamp-1", effort: .xhigh) && whole.popup.accessibilityHelp()?.contains("Extra High effort takes about 1 minute longer") == true, "another one: \(whole.read(EditOptions()).0)")
+        choose("This Mac only", whole)
+        expect(whole.efforts.isHidden && whole.read(EditOptions()).0.agent == .init(mind: .own) && whole.alert.accessoryView?.fittingSize.height == tall, "the rules on this Mac do not think, and nothing jumps: \(whole.read(EditOptions()).0.agent)")
+        choose("Claude (default model)", whole)
+        expect(!whole.efforts.isHidden && whole.read(EditOptions()).0.agent == .init(mind: .claude, effort: .xhigh), "and back: \(whole.read(EditOptions()).0.agent)")
+        // The other way round: less than a model can do. It shows the least it has, and what was wished for is there again.
+        let quick = EditDialog.Screen(.tech, subject, EditOptions(mind: .claude, effort: .low), minds: all, last: opus, standings: [:], models: { $0 == .codex ? [.init(id: "lamp-3", name: "LAMP-3", since: "0.180.0", efforts: [.high, .xhigh])] : EditJudge.models($0) }, message: nil)
+        choose("ChatGPT (default model)", quick)
+        let least = quick.read(EditOptions()).0.agent
+        choose("Claude (default model)", quick)
+        expect(least == .init(mind: .codex) && quick.read(EditOptions()).0.agent == .init(mind: .claude, effort: .low), "less than it can: \(least) \(quick.read(EditOptions()).0.agent)")
+        // One that a newer Codex has put in the list. Nothing here can bring Codex up to date, so it is only shown.
+        let late = EditDialog.Screen(.tech, subject, EditOptions(mind: .codex), minds: [.codex, .own], standings: [.codex: .init(tool: tool, version: "0.171.0")], models: { $0 == .codex ? [.init(id: "lamp-1", name: "LAMP-1"), .init(id: "lamp-3", name: "LAMP-3", since: "0.180.0")] : [] }, message: nil)
+        expect(entries(late) == ["ChatGPT (default model)", "LAMP-1", "(LAMP-3, needs a newer Codex)", "-", "This Mac only"], "one this Codex does not know: \(entries(late))")
+        let byHand = EditDialog.Screen(.tech, subject, EditOptions(mind: .codex, model: "lamp-0"), minds: [.codex, .own], models: models, message: nil)
+        expect(entries(byHand) == ["ChatGPT (default model)", "LAMP-1", "LAMP-2", "lamp-0", "-", "This Mac only"] && byHand.read(EditOptions()).0.agent == .init(mind: .codex, model: "lamp-0"), "one that is in no list: \(entries(byHand))")
+
+        // Somebody has to sign in, or a tool to be brought up to date. The window closes for that, which only one that is shown can do.
+        let mixed = EditDialog.Screen(.tech, subject, EditOptions(mind: .claude, effort: .low), minds: all, last: opus, standings: before, models: models, message: nil)
+        expect(entries(mixed).prefix(5) == ["Claude (default model)", "Claude Fable 5.2", "Claude Opus 5.6, update first…", "Claude Sonnet 5.6, update first…", "Claude Haiku 5.5"] && mixed.helps.map(\.title) == ["Update Claude Code…"], "too old for some: \(entries(mixed)) \(mixed.helps.map(\.title))")
+        choose("Claude Sonnet 5.6, update first…", mixed)
+        expect(mixed.read(EditOptions()).0 == EditOptions(mind: .claude, model: "claude-sonnet-5-6", effort: .low, errand: .update, former: .init(mind: .claude, effort: .low)), "chosen in the menu: \(mixed.read(EditOptions()).0)")
+        mixed.helps[0].performClick(nil)
+        expect(mixed.read(EditOptions()).0 == EditOptions(mind: .claude, model: opus.model, effort: .max, errand: .update, former: .init(mind: .claude, effort: .low)), "and with the button, as the last time: \(mixed.read(EditOptions()).0)")
+        let away = EditDialog.Screen(.tech, subject, EditOptions(mind: .codex), minds: [.codex, .own], last: opus, standings: [.claude: lacking(.claude, .sign(app: nil)), .codex: .init(tool: tool)], models: { _ in [] }, message: nil)
+        expect(entries(away) == ["ChatGPT (Codex)", "This Mac only", "Sign in to Claude…"] && away.helps.map(\.title) == ["Sign in to Claude…"] && away.read(EditOptions()).0 == EditOptions(mind: .codex), "signed out: \(entries(away))")
+        away.note.stringValue = "Keep the test"
+        choose("Sign in to Claude…", away)
+        expect(away.read(EditOptions()).0 == EditOptions(mind: .claude, model: opus.model, effort: .max, note: "Keep the test", errand: .signIn, former: .init(mind: .codex)), "with what was chosen the last time, and what was typed: \(away.read(EditOptions()).0)")
+        // An effort that was set by hand goes along with either, though the menu is that of a stand-in.
+        for way in ["the button", "the menu"] {
+            let quick = EditDialog.Screen(.tech, subject, EditOptions(mind: .codex), minds: [.codex, .own], last: opus, standings: [.claude: lacking(.claude, .sign(app: nil)), .codex: .init(tool: tool)], models: { _ in [] }, message: nil)
+            set("Low", quick)
+            if way == "the button" { quick.helps[0].performClick(nil) } else { choose("Sign in to Claude…", quick) }
+            expect(quick.read(EditOptions()).0 == EditOptions(mind: .claude, model: opus.model, effort: .low, errand: .signIn, former: .init(mind: .codex, effort: .low)), "by hand, and then \(way): \(quick.read(EditOptions()).0)")
+        }
+        let shorter = EditDialog.Screen(.tech, subject, EditOptions(mind: .claude, effort: .max), minds: all, last: opus, standings: before, models: models, message: nil)
+        set("High", shorter)
+        shorter.helps[0].performClick(nil)
+        expect(shorter.read(EditOptions()).0.agent == .init(mind: .claude, model: opus.model) && shorter.read(EditOptions()).0.errand == .update, "less effort, and then the update: \(shorter.read(EditOptions()).0)")
+        // Its sign-in has run out, and another of its models was chosen before the button was pressed. That one is meant. When nothing was
+        // touched, it is the one of the last time, also when it has to be brought up to date for it.
+        for (version, chosen, wanted) in [("2.1.358", "Claude Haiku 5.5", "claude-haiku-5-5"), ("2.1.358", nil, "claude-opus-5-6"), ("2.1.329", nil, "claude-opus-5-6"), ("2.1.329", "Claude Haiku 5.5", "claude-haiku-5-5")] as [(String, String?, String)] {
+            let standings = [Mind.claude: EditJudge.Standing(tool: tool, version: version, lacked: .signIn)], isKnown = EditJudge.has(opus.model!, .claude, standings)
+            let ran = EditDialog.Screen(.tech, subject, EditOptions(mind: .claude, model: isKnown ? opus.model : nil, effort: .max), minds: all, last: opus, standings: standings, models: models, message: nil)
+            if let chosen { choose(chosen, ran); set("Low", ran) }
+            ran.helps[0].performClick(nil)
+            expect(ran.read(EditOptions()).0.agent == .init(mind: .claude, model: wanted, effort: chosen == nil ? .max : .low) && ran.read(EditOptions()).0.errand == .signIn, "\(version), \(chosen ?? "nothing touched"): \(ran.read(EditOptions()).0)")
+        }
+        // The window that comes back when that was no use goes on offering it for the same one, whatever decided the last time.
+        let again = EditDialog.Screen(.tech, subject.with { $0.before = EditOptions(mind: .claude, model: "claude-sonnet-5-6", effort: .low, errand: .update) }, EditOptions(mind: .claude), minds: all, standings: before, models: models, message: nil)
+        expect(again.helps.map(\.title) == ["Update Claude Code…"] && labels(again).contains("Claude Code is too old for Claude Sonnet 5.6."), "once more for the same: \(labels(again))")
+        again.helps[0].performClick(nil)
+        expect(again.read(EditOptions()).0.agent == .init(mind: .claude, model: "claude-sonnet-5-6", effort: .low), "and with its effort: \(again.read(EditOptions()).0)")
+        // An Edit Vlog with nobody to ask yet: there is no cut to begin, and the way to it is there.
+        let nobody = EditDialog.Screen(.vlog, subject, EditOptions(), minds: [], standings: [.claude: lacking(.claude, .sign(app: nil)), .codex: lacking(.codex, .sign(app: "ChatGPT"))], message: nil)
+        expect(entries(nobody) == ["(Nobody yet)", "Sign in to Claude…", "(ChatGPT (Codex), not signed in)"] && nobody.popup.isEnabled && nobody.alert.buttons.map(\.isEnabled) == [false, true] && nobody.helps.map(\.title) == ["Sign in to Claude…"], "with nobody to ask: \(entries(nobody)) \(nobody.alert.buttons.map(\.isEnabled))")
+        expect(labels(nobody).contains("Edit Vlog goes by what was said, and Claude or ChatGPT has to judge that. Sound and picture stay on this Mac.") && nobody.read(EditOptions()).0.errand == nil, "and says why: \(labels(nobody))")
+        nobody.helps[0].performClick(nil)
+        expect(nobody.read(EditOptions()).0.agent == .init(mind: .claude) && nobody.read(EditOptions()).0.errand == .signIn, "the way to it: \(nobody.read(EditOptions()).0)")
+        // Back again: with whom it was for when that has worked, without the model when only that one is not to be had, or as it was before.
+        let gone = EditOptions(mind: .claude, model: opus.model, effort: .max, opening: false, note: "Keep the test", errand: .signIn)
+        func back(_ minds: [Mind], _ version: String) -> EditOptions { gone.back(.init(mind: .codex), minds: minds, standings: [.claude: .init(tool: tool, version: version)]) }
+        expect(back(all, "2.1.358") == EditOptions(mind: .claude, model: opus.model, effort: .max, opening: false, note: "Keep the test") && back(all, "2.1.329") == EditOptions(mind: .claude, effort: .max, opening: false, note: "Keep the test")
+            && back([.codex, .own], "2.1.329") == EditOptions(mind: .codex, opening: false, note: "Keep the test"), "back again: \(back(all, "2.1.358")) \(back(all, "2.1.329")) \(back([.codex, .own], "2.1.329"))")
+        // Or whoever was chosen before, when that one can be asked.
+        let mini = Agent(mind: .codex, model: "lamp-2", effort: .xhigh), haiku = Agent(mind: .claude, model: "claude-haiku-5-5", effort: .low)
+        for (former, minds, version, wanted) in [(mini, all, "2.1.329", mini), (haiku, all, "2.1.329", haiku), (haiku, [.codex, .own], "2.1.329", .init(mind: .codex)), (mini, all, "2.1.358", opus)] as [(Agent, [Mind], String, Agent)] {
+            var gone = gone
+            gone.former = former
+            let options = gone.back(.init(mind: .codex), minds: minds, standings: [.claude: .init(tool: tool, version: version)])
+            expect(options.agent == wanted && options.former == nil && options.errand == nil, "back to \(former.signature) with \(version): \(options)")
+        }
+        // Which of the picks were to be opened is still chosen after it, and a new cut opens none.
+        several.picks = [picks(.footage), picks(.footage, "two", changes: 0), picks(.footage, "three", changes: 1)]
+        let third2 = EditDialog.Screen(.tech, several, EditOptions(mind: .codex), minds: [.codex, .own], last: opus, standings: [.claude: lacking(.claude, .sign(app: nil)), .codex: .init(tool: tool)], models: { _ in [] }, message: nil)
+        third2.picks.selectItem(at: 2)
+        choose("Sign in to Claude…", third2)
+        let leaves = third2.read(EditOptions()).0, comes = EditDialog.Screen(.tech, several.with { $0.before = leaves }, leaves.back(.init(mind: .claude), minds: all, standings: [:]), minds: all, standings: [:], message: nil)
+        expect(leaves.opens == several.picks[2].id && comes.picks.indexOfSelectedItem == 2 && comes.read(leaves).0.opens == nil && comes.read(leaves, opens: true).0.opens == several.picks[2].id, "the third of the picks: \(leaves.opens?.lastPathComponent ?? "none") \(comes.picks.indexOfSelectedItem)")
+        // Its longest entry does not take the room of the words beside it.
+        several.picks = [picks(.made, "four", changes: 0), picks(.footage, "five", changes: 0)]
+        let wide = EditDialog.Screen(.tech, several, EditOptions(), minds: [.claude], message: nil)
+        wide.alert.layout()
+        func find(_ text: String, in view: NSView?) -> NSTextField? { (view as? NSTextField).flatMap { $0.stringValue == text ? $0 : nil } ?? view?.subviews.lazy.compactMap { find(text, in: $0) }.first }
+        let words = find("Picks to open:", in: wide.alert.accessoryView)
+        expect(wide.picks.itemTitles.last?.hasSuffix("a cut of this cut") == true && words.map { $0.frame.width >= $0.intrinsicContentSize.width - 1 } == true, "it is all there: \(words?.frame.width ?? 0) of \(words?.intrinsicContentSize.width ?? 0)")
+        let told = EditDialog.Screen(.tech, subject.with { $0.remark = "Claude Code is still not signed in." }, EditOptions(mind: .codex), minds: [.codex, .own], message: nil)
+        expect(told.alert.informativeText.hasPrefix("Claude Code is still not signed in.\n\nThe selection: 1 clip"), "and why it did not work: \(told.alert.informativeText)")
 
         screen.balance.performClick(nil)
         (options, problem) = screen.read(EditOptions())
@@ -745,6 +1131,101 @@ import AppKit
         subject.picks = several.picks
         expect(EditDialog.picture(.tech, to: desk.appendingPathComponent("several.png"), subject: subject, standings: out), "with several picks to open")
         expect(EditDialog.picture(.vlog, to: desk.appendingPathComponent("plain.png")), "and as the command line asks for it")
+    }
+
+    // MARK: The window, answered
+
+    /// What is done in the windows that come up, one after the other.
+    @MainActor static var turns = [(NSAlert) -> Void]()
+    /// How many came up, and how many of them stayed open whatever was done.
+    @MainActor static var windows = (shown: 0, stuck: 0)
+
+    /// Has every alert do what is next in `turns`. It is a real window in a real modal loop. But nobody sees it, and a program that may not be
+    /// activated cannot take the keyboard with it.
+    @MainActor static func answerWindows() {
+        let stays: @convention(block) (AnyObject, Int) -> Bool = { _, _ in true }
+        class_getInstanceMethod(NSApplication.self, #selector(NSApplication.setActivationPolicy(_:))).map { _ = method_setImplementation($0, imp_implementationWithBlock(stays)) }
+        guard let method = class_getInstanceMethod(NSAlert.self, #selector(NSAlert.runModal)) else { return }
+        typealias Run = @convention(c) (NSAlert, Selector) -> Int
+        let real = unsafeBitCast(method_getImplementation(method), to: Run.self)
+        let run: @convention(block) (NSAlert) -> Int = { alert in
+            MainActor.assumeIsolated {
+                windows.shown += 1
+                alert.layout()
+                (alert.window.alphaValue, alert.window.ignoresMouseEvents) = (0, true)
+                let turn = turns.isEmpty ? { _ in } : turns.removeFirst()
+                let act = Timer(timeInterval: 0.05, repeats: false) { _ in MainActor.assumeIsolated { turn(alert) } }
+                let end = Timer(timeInterval: 4, repeats: false) { _ in MainActor.assumeIsolated { windows.stuck += 1; NSApp.stopModal(withCode: .abort) } }
+                for timer in [act, end] { RunLoop.main.add(timer, forMode: .modalPanel) }
+                defer { end.invalidate() }
+                return real(alert, #selector(NSAlert.runModal))
+            }
+        }
+        method_setImplementation(method, imp_implementationWithBlock(run))
+    }
+
+    /// `EditDialog.ask` from beginning to end: the ways out of the window, how it comes back, and what is kept of it.
+    @MainActor static func asking() async {
+        answerWindows()
+        let opus = EditJudge.Agent(mind: .claude, model: "claude-opus-5-6", effort: .max), last = EditReviews.Last(found: .footage, folder: desk.appendingPathComponent("one"), date: Date(timeIntervalSince1970: 1_800_000_000), changes: 3, seconds: 125)
+        func find<T: NSView>(_ type: T.Type, in view: NSView?) -> [T] { ((view as? T).map { [$0] } ?? []) + (view?.subviews.flatMap { find(type, in: $0) } ?? []) }
+        func pick(_ title: String, _ alert: NSAlert, line: Int = #line) {
+            guard let menu = find(NSPopUpButton.self, in: alert.accessoryView).first(where: { $0.itemTitles.contains(title) }) else { return expect(false, "nothing to choose is called “\(title)”", line: line) }
+            menu.selectItem(withTitle: title)
+            menu.sendAction(menu.action, to: menu.target)
+        }
+        func press(_ title: String, _ alert: NSAlert, line: Int = #line) {
+            guard let button = (alert.buttons + find(NSButton.self, in: alert.accessoryView).filter { !($0 is NSPopUpButton) }).first(where: { $0.title == title && $0.isEnabled }) else { return expect(false, "there is no button “\(title)”", line: line) }
+            button.performClick(nil)
+        }
+        func type(_ text: String, _ name: String, _ alert: NSAlert) { find(NSTextField.self, in: alert.accessoryView).first { $0.accessibilityLabel() == name }?.stringValue = text }
+        /// Asks, with these two signed in or not.
+        func ask(claude isClaudeIn: Bool, codex isCodexIn: Bool, after before: EditOptions? = nil, picks: [EditReviews.Last] = [], line: Int = #line, _ turns: ((NSAlert) -> Void)...) async -> EditOptions? {
+            use(claude: claude(version: "2.1.358", signedIn: "{\"loggedIn\": \(isClaudeIn)}"), codex: codex(signedIn: isCodexIn ? "Logged in using ChatGPT" : "Not logged in"))
+            let minds = await EditJudge.ready(within: 40)
+            var subject = EditDialog.Subject(name: "Lamps – Edit Tech", clips: 1, seconds: 61, isWhole: false, left: [], takes: 30)
+            (subject.before, subject.picks) = (before, picks)
+            (Self.turns, windows) = (turns, (0, 0))
+            let options = EditDialog.ask(.tech, subject, minds: minds)
+            expect(windows.shown == turns.count && windows.stuck == 0, "\(windows.shown) windows of \(turns.count), and \(windows.stuck) that did not close", line: line)
+            return options
+        }
+        func kept() -> EditJudge.Agent? { EditOptions.last(.tech) }
+
+        // Claude is signed out for an evening. ChatGPT steps in, with another effort too, and Claude is still the one who decides after that.
+        forget()
+        EditOptions(mind: .claude, model: opus.model, effort: .max).remember(.tech)
+        var options = await ask(claude: false, codex: true, { pick("Low", $0); press("Edit", $0) })
+        expect(options == EditOptions(mind: .codex, effort: .low) && kept() == opus, "somebody steps in: \(String(describing: options)) \(kept()?.signature ?? "nobody")")
+        options = await ask(claude: false, codex: true, { pick("This Mac only", $0); press("Edit", $0) })
+        expect(options == EditOptions(mind: .own) && kept()?.mind == .own, "somebody else is chosen: \(String(describing: options)) \(kept()?.signature ?? "nobody")")
+
+        // The button closes the window by itself. After the sign-in it comes back as it was left, and whoever it was for decides from then on.
+        EditOptions(mind: .claude, model: opus.model, effort: .max).remember(.tech)
+        var left = await ask(claude: false, codex: true, { type("Keep the test", "Note about this video", $0); pick("High", $0); press("Sign in to Claude…", $0) })
+        expect(left == EditOptions(mind: .claude, model: opus.model, note: "Keep the test", errand: .signIn, former: .init(mind: .codex)) && kept() == opus, "away for a sign-in: \(String(describing: left))")
+        options = await ask(claude: true, codex: true, after: left, { press("Edit", $0) })
+        expect(options == EditOptions(mind: .claude, model: opus.model, note: "Keep the test") && kept() == .init(mind: .claude, model: opus.model), "and back: \(String(describing: options)) \(kept()?.signature ?? "nobody")")
+        // So does the entry in the menu. When it was no use, nobody was chosen by it.
+        forget()
+        left = await ask(claude: false, codex: false, { pick("Sign in to ChatGPT…", $0) })
+        expect(left == EditOptions(mind: .codex, errand: .signIn, former: .init(mind: .own)) && kept() == nil, "from the menu: \(String(describing: left))")
+        options = await ask(claude: false, codex: false, after: left, { press("Edit", $0) })
+        expect(options == EditOptions(mind: .own) && kept() == nil, "it was no use: \(String(describing: options)) \(kept()?.signature ?? "nobody")")
+        options = await ask(claude: false, codex: true, after: left, { press("Edit", $0) })
+        expect(options == EditOptions(mind: .codex) && kept() == .init(mind: .codex), "it worked: \(String(describing: options)) \(kept()?.signature ?? "nobody")")
+
+        // A slip in a level: the window comes up once more, says so, and nothing else is lost.
+        var told = ""
+        options = await ask(claude: true, codex: true, { type("loud", "Speech level in dB", $0); type("Keep the test", "Note about this video", $0); pick("Claude Opus 5.6", $0); press("Edit", $0) }, { told = $0.informativeText; type("-6", "Speech level in dB", $0); press("Edit", $0) })
+        expect(options == EditOptions(mind: .claude, model: opus.model, levels: .init(speech: -6), note: "Keep the test") && told.hasPrefix("Type each level as a number") && kept() == .init(mind: .claude, model: opus.model), "once more: \(String(describing: options)) \(told)")
+        // The last picks are opened. What else was set is kept, and not who would have decided.
+        let leave = "Leave the cut parts in the timeline, switched off (V for on)"
+        options = await ask(claude: true, codex: true, picks: [last], { press(leave, $0); pick("ChatGPT (Codex)", $0); press("Open Last Picks", $0) })
+        expect(options?.opens == last.id && options?.leaveCuts == true && kept() == .init(mind: .claude, model: opus.model) && EditOptions.remembered(.tech, minds: [.claude]).leaveCuts, "the last picks: \(String(describing: options)) \(kept()?.signature ?? "nobody")")
+        options = await ask(claude: true, codex: true, picks: [last], { press(leave, $0); press("Cancel", $0) })
+        expect(options == nil && EditOptions.remembered(.tech, minds: [.claude]).leaveCuts, "cancelled: \(String(describing: options))")
+        forget()
     }
 
     // MARK: The report

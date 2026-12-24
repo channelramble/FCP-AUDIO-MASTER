@@ -260,7 +260,7 @@ struct EditReport {
             lines += ["", places.isEmpty ? "BLEEPED only in what is switched off." : "BLEEPED. A tone can lie a little beside its word, so listen to each: \(places.map(shown).joined(separator: ", "))." + (off > 0 ? " There \(off == 1 ? "is one more" : "are \(off) more") in what is switched off." : "")]
         }
         // Only a language model notices these. That nobody looked must not read as if there was nothing.
-        let hasRead = [EditJudge.Mind.claude, .codex].contains { $0.title == mind }
+        let hasRead = mind != AIEdit.rules
         // The teaser is a copy. Bleeped only in its place, what is private would still be heard there. And a line can be named for a
         // word that has its tone already.
         let copied = Set(opening.map(\.id))

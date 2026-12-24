@@ -213,8 +213,11 @@ final class Host: NSObject, NSApplicationDelegate {
         let claude = """
         #!/bin/sh
         here="$(dirname "$0")"
-        [ "$1" = "--version" ] && { echo "2.9.0 (Claude Code)"; exit 0; }
+        [ "$1" = "--version" ] && { echo "$(cat "$here/version") (Claude Code)"; exit 0; }
         [ "$1 $2" = "auth status" ] && { cat "$here/signed.json"; sleep "$(cat "$here/slow")"; exit 0; }
+        # Whether signing in and updating work is a matter of whether there is something to become.
+        [ "$1 $2" = "auth login" ] && { echo in >> "$here/errands"; [ -f "$here/hang" ] && { echo $$ > "$here/pid"; exec sleep 600; }; sleep 0.3; [ -f "$here/approved" ] && { cat "$here/approved" > "$here/signed.json"; exit 0; }; echo "Login failed: nobody lit the lamp" >&2; exit 1; }
+        [ "$1" = "update" ] && { echo update >> "$here/errands"; sleep "$(cat "$here/takes")"; [ -f "$here/newer" ] && cat "$here/newer" > "$here/version"; [ -f "$here/breaks" ] && : > "$0"; echo "Ask whoever brought the lamp"; exit 0; }
         kind=cut last= rules=
         for word in "$@"; do
             case "$word" in *'"fixes"'*) kind=fixes ;; esac
@@ -264,7 +267,9 @@ final class Host: NSObject, NSApplicationDelegate {
         put("{\"structured_output\": {\"fixes\": []}}", "fixes.json")
         put("0", "slow"); put("0", "thinks")
         put("{\"loggedIn\": true, \"note\": \"\(mark)\"}", "signed.json"); put("Logged in", "signed.txt")
-        for name in ["hang", "stubborn", "cut.calls", "fixes.calls", "cut.asked", "fixes.asked", "codex.asked", "pid"] { put(nil, name) }
+        put("2.9.0", "version"); put("0.3", "takes")
+        UserDefaults.standard.set(nil, forKey: "edit.lack.claude")
+        for name in ["errands", "approved", "newer", "breaks", "hang", "stubborn", "cut.calls", "fixes.calls", "cut.asked", "fixes.asked", "codex.asked", "pid"] { put(nil, name) }
     }
 
     /// What of this run is in the folder for passing things, by name or by what is written in it.
@@ -465,6 +470,18 @@ final class Host: NSObject, NSApplicationDelegate {
             let trouble = EditJudge.Trouble(mind: .claude, kind: kind)
             expect(AIEdit.asksAgain(after: trouble, most - 1) == (most > 0) && !AIEdit.asksAgain(after: trouble, most + 1), "a second time after “\(trouble.localizedDescription)”")
         }
+        // A long think is worth a second one for longer.
+        for (effort, most, words) in [(EditJudge.Effort.high, 300.0, "This takes a minute or two"), (.xhigh, 600, "At extra high effort this can take 3 minutes or more"), (.max, 1200, "At max effort this can take 10 minutes or more")] {
+            let busy = EditJudge.Trouble(mind: .claude, kind: .busy)
+            expect(AIEdit.asksAgain(after: busy, most - 1, effort: effort) && !AIEdit.asksAgain(after: busy, most + 1, effort: effort) && AIEdit.wait(effort) == words, "at \(effort): \(AIEdit.wait(effort))")
+        }
+        // When it is said that it takes longer than usual, and what counts as a new step on the screen. A model has a number in its name.
+        for (effort, most) in [(EditJudge.Effort.low, 170.0), (.high, 170), (.xhigh, 290), (.max, 1130)] {
+            let agent = EditJudge.Agent(mind: .claude, model: "claude-opus-5-6", effort: effort)
+            expect(AIEdit.reading(agent, for: most - 1) == "Claude Opus 5.6 is reading what was said. \(AIEdit.wait(effort))…" && AIEdit.reading(agent, for: most + 1) == "Claude Opus 5.6 is taking longer than usual to read what was said…", "at \(effort): \(AIEdit.reading(agent, for: most - 1)) \(AIEdit.reading(agent, for: most + 1))")
+        }
+        let steps = ["listening to 12 clips, 3:20 of 44:10…", "Claude Opus 5.6 is reading what was said. This takes a minute or two…", "Claude Opus 5.6 is taking longer than usual to read what was said…", "Claude Opus 5.6 is checking 12 captions…", "measuring the voices…"].map { AIEdit.step("Edit Vlog: " + $0) }
+        expect(Set(steps).count == steps.count && AIEdit.step("Edit Vlog: listening to 12 clips, 9:41 of 44:10…") == steps[0], "each is a step of its own: \(steps)")
         expect(AIEdit.asksAgain(after: CaptionError("Something else."), 299) && !AIEdit.asksAgain(after: CaptionError("Something else."), 301), "a second time after something else")
         expect(AIEdit.brief(String(repeating: "word ", count: 60)).count <= 91 && AIEdit.brief("No network\n") == "No network.", "an error is a line at most")
 
@@ -878,6 +895,143 @@ final class Host: NSObject, NSApplicationDelegate {
         expect(copied == Data(repeating: 2, count: 3000), "a copy that takes a moment: \(copied?.count ?? 0) bytes")
     }
 
+    /// Somebody has to sign in, or a tool to be brought up to date. That begins in the window, which goes away for it and comes back.
+    @MainActor static func errands() async throws {
+        let timeline = try open()
+        defer { try? timeline.close() }
+        /// What is chosen, one window after the other, and who could be asked in each.
+        var answers = [EditOptions?](), minds = [[EditJudge.Mind]]()
+        var lacks = [EditJudge.Errand?]()
+        let helper = Helper { edit in
+            edit.ask = { _, subject, can in
+                subjects.append(subject)
+                minds.append(can)
+                lacks.append(EditJudge.standings[.claude]?.lacked)
+                return answers.isEmpty ? nil : answers.removeFirst()
+            }
+        }
+        let updating = "Edit Tech: updating Claude Code. This takes a minute or two, and then the window comes by itself…"
+        let opus = EditJudge.Agent(mind: .claude, model: "claude-opus-5-6", effort: .max)
+        func start(_ given: [EditOptions?], _ style: String = "tech", signedIn: Bool = false, version: String = "2.1.329", prepare: () -> Void = {}) {
+            begin()
+            put(version, "version")
+            if !signedIn { put("{\"loggedIn\": false}", "signed.json") }
+            (answers, minds, subjects, lacks) = (given, [], [], [])
+            prepare()
+            helper.edit(style)
+        }
+        func done() -> String { got("errands").replacingOccurrences(of: "\n", with: " ") }
+        func chosen(_ agent: EditJudge.Agent, _ errand: EditJudge.Errand? = nil) -> EditOptions { EditOptions(mind: agent.mind, model: agent.model, effort: agent.effort, balance: false, review: false, note: "Keep the test", errand: errand) }
+        let approved = { put("{\"loggedIn\": true}", "approved") }
+
+        // Signed out, and too old for the model of the last time: one choice in the window does both, the sign-in first. The window comes back
+        // with everything as it was, and the edit goes its way with that model.
+        start([chosen(opus, .signIn), chosen(opus)]) { approved(); put("2.1.358", "newer") }
+        await comes("both, and then the edit: \(Notice.said)") { has("is ready") }
+        expect(done() == "in update " && minds == [[.codex, .own], [.claude, .codex, .own]] && subjects.count == 2, "both, one after the other: \(done()) \(minds)")
+        expect(subjects.first?.before == nil && subjects.last?.before == chosen(opus, .signIn) && subjects.last?.remark == nil && subjects.last?.editor == getpid(), "the window knows how it was left: \(String(describing: subjects.last))")
+        expect(Notice.said.prefix(5) == ["Edit Tech: reading “Lamps”…", "Edit Tech: approve the sign-in to Claude in your browser. The window comes back by itself…", updating,
+                                         "Edit Tech: Claude Opus 5.6 is reading what was said. At max effort this can take 10 minutes or more…", "Edit Tech: handing “Lamps – Edit Tech” to Final Cut…"], "what was on the screen: \(Notice.said)")
+        let told = got("cut.told").components(separatedBy: "\n")
+        expect(told.contains("claude-opus-5-6") && told.firstIndex(of: "--effort").map { told[$0 + 1] } == "max" && report().contains("Claude Opus 5.6 at max effort"), "it was that model, and the report says so: \(report().prefix(400))")
+
+        // Nobody approves it. The window says so, and somebody else is chosen.
+        start([chosen(.init(mind: .claude), .signIn), chosen(.init(mind: .codex))])
+        await comes("nobody signs in: \(Notice.said)") { has("is ready") }
+        expect(done() == "in " && minds == [[.codex, .own], [.codex, .own]] && subjects.last?.remark == "Claude Code is still not signed in. It says: “Login failed: nobody lit the lamp.”" && !got("codex.asked").isEmpty, "not signed in: \(done()) \(String(describing: subjects.last?.remark))")
+
+        // The update does nothing, as where another program looks after it. Its last words may say who. The sign-in is asked for all the same:
+        // Claude Code can still be asked, with the model it takes by itself.
+        start([chosen(opus, .signIn), nil]) { approved() }
+        await comes("no update: \(Notice.said)") { has("Cancelled. Nothing was changed.") }
+        expect(done() == "in update " && minds.last == [.claude, .codex, .own] && subjects.last?.remark == "Claude Code is still too old for Claude Opus 5.6. It says: “Ask whoever brought the lamp.”", "no update: \(done()) \(String(describing: subjects.last?.remark))")
+        // Too old altogether, and then not signed in: it can only sign in when it is new enough.
+        start([chosen(.init(mind: .claude), .update), nil], version: "2.0.30") { approved(); put("2.1.358", "newer") }
+        await comes("too old altogether: \(Notice.said)") { has("Cancelled.") }
+        expect(done() == "update in " && minds.last == [.claude, .codex, .own] && subjects.last?.remark == nil, "too old altogether: \(done()) \(minds) \(String(describing: subjects.last?.remark))")
+        // The other way round: signed in, and only the update is wanted.
+        start([chosen(opus, .update), nil], signedIn: true) { put("2.1.358", "newer") }
+        await comes("only an update: \(Notice.said)") { has("Cancelled.") }
+        expect(done() == "update " && subjects.last?.remark == nil, "only an update: \(done())")
+
+        // It leaves a tool behind that does not run. The window says so, and does not only stop naming it.
+        start([chosen(opus, .update), nil], signedIn: true) { put("", "breaks") }
+        await comes("a broken update: \(Notice.said)") { has("Cancelled.") }
+        expect(minds.last == [.codex, .own] && subjects.last?.remark == "Claude Code could not be started. Install it again.", "a broken update: \(minds) \(String(describing: subjects.last?.remark))")
+        try writeTools()
+
+        // It takes itself to be signed in, and finds out at the question that it is not. The next window knows, and goes on knowing it for as
+        // long as nobody has signed in.
+        start([chosen(.init(mind: .claude))], signedIn: true) { complain("Failed to authenticate: OAuth session expired and could not be refreshed") }
+        await comes("a sign-in that has run out: \(Notice.said)") { has("Claude Code is not signed in. What was heard is kept: choose Edit Tech again to ask once more.") }
+        (answers, minds, subjects) = ([chosen(.init(mind: .claude), .signIn), chosen(.init(mind: .claude), .signIn), nil], [], [])
+        put(nil, "errands")
+        helper.edit()
+        await comes("two tries: \(Notice.said)") { subjects.count == 2 }
+        put("{\"loggedIn\": true}", "approved")
+        await comes("two tries: \(Notice.said)") { has("Cancelled.") }
+        expect(done() == "in in " && lacks == [nil, .signIn, .signIn, nil] && minds == Array(repeating: [.claude, .codex, .own], count: 3), "nobody has signed in, and then somebody has: \(done()) \(lacks) \(minds)")
+        expect(subjects.count == 3 && subjects[1].remark == "Claude Code is still not signed in. It says: “Login failed: nobody lit the lamp.”" && subjects[2].remark == nil, "and the window says so: \(subjects.map(\.remark))")
+
+        // An Edit Vlog with nobody to ask: the window is the way to somebody. The rules on this Mac are never among them.
+        start([chosen(.init(mind: .claude), .signIn), chosen(.init(mind: .claude))], "vlog") { approved(); put("Not logged in", "signed.txt") }
+        await comes("a day out: \(Notice.said)") { has("“Lamps – Edit Vlog” is ready") }
+        expect(minds == [[], [.claude]], "a day out: \(minds)")
+        // Without a window there is no such way, and the rules on this Mac do not step in.
+        let quiet = Helper { edit in edit.ask = { style, _, minds in .remembered(style, minds: minds, in: UserDefaults()) } }
+        for (version, words) in [("2.1.358", "Claude Code is not signed in."), ("2.0.30", "Claude Code is too old for this.")] {
+            begin()
+            put(version, "version"); put("{\"loggedIn\": false}", "signed.json"); put("Not logged in", "signed.txt")
+            quiet.edit("vlog")
+            await comes("a day out without a window: \(Notice.said)") { has("Edit Vlog goes by what was said, and needs Claude Code or Codex to judge that. " + words) }
+            expect(projects().isEmpty && !has("is ready"), "nothing is made of it: \(projects())")
+        }
+        // With a model that has a number in its name, reading the captions over is still a step of its own on the screen.
+        try installTitle()
+        start([chosen(.init(mind: .claude, model: opus.model)).with { $0.captions = true }], "vlog", signedIn: true, version: "2.1.358")
+        await comes("captions: \(Notice.said)") { has("is ready") }
+        expect(has("Edit Vlog: Claude Opus 5.6 is checking 1 caption…"), "every step: \(Notice.said)")
+
+        // Somebody goes on typing while it is updated. The window takes the keyboard, so it waits for a pause.
+        start([chosen(opus, .update), nil], signedIn: true) { put("2.1.358", "newer"); idle = 0.1 }
+        await comes("the update is done: \(Notice.said)") { got("version") == "2.1.358" }
+        await sleep(1.5)
+        expect(subjects.count == 1 && Notice.said.last == updating, "a window in the middle of a word: \(Notice.said)")
+        idle = 3
+        await comes("the window after the pause: \(Notice.said)", within: 5) { subjects.count == 2 }
+        await comes("the window after the pause: \(Notice.said)") { has("Cancelled.") }
+
+        // Nobody comes to the browser. Other commands say why they wait, and the edit can be stopped, which ends the sign-in too.
+        start([chosen(.init(mind: .claude), .signIn), nil]) { put("", "hang") }
+        await comes("it waits: \(Notice.said)") { !got("pid").isEmpty }
+        expect(!Notice.passing && Notice.said.last?.contains("approve the sign-in") == true, "what to do stays on the screen: \(Notice.said)")
+        helper.caption()
+        expect(Notice.said.last == "Edit Tech is waiting for a sign-in or an update. Choose it twice to stop it." && Notice.passing, "another command: \(Notice.said)")
+        await comes("what to do comes back after it: \(Notice.said)", within: 6) { Notice.said.last == "Edit Tech: approve the sign-in to Claude in your browser. The window comes back by itself…" }
+        expect(!Notice.passing, "and stays")
+        helper.edit()
+        expect(Notice.said.last == "Edit Tech: approve the sign-in to Claude in your browser. The window comes back by itself… Choose Edit Tech once more to stop it.", "asked how far it is: \(Notice.said)")
+        helper.edit()
+        await comes("stopped: \(Notice.said)", within: 5) { Notice.said.last == "Edit Tech stopped. Nothing was changed." }
+        expect(subjects.count == 1 && kill(pid_t(got("pid").trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0, 0) != 0, "nothing goes on, and no window comes: \(subjects.count)")
+        helper.caption()
+        await comes("and everything else can go on: \(Notice.said)") { Notice.said.last == "Added" }
+        // Stopped in the middle of an update: the edit is over at once, and the update goes on. Cut off it could leave no tool at all.
+        start([chosen(opus, .update), nil], signedIn: true) { put("3", "takes"); put("2.1.358", "newer") }
+        await comes("it updates: \(Notice.said)") { !done().isEmpty }
+        helper.edit(); helper.edit()
+        await comes("stopped: \(Notice.said)", within: 2) { Notice.said.last == "Edit Tech stopped. The update of Claude Code goes on by itself." }
+        expect(EditJudge.updating == .claude && got("version") == "2.1.329", "it was cut off: \(got("version"))")
+        // The next edit waits for that one. Until it is done there may be no tool there.
+        (answers, minds, subjects, Notice.said) = ([nil], [], [], [])
+        helper.edit()
+        await comes("it waits for the update: \(Notice.said)") { Notice.said.last == updating }
+        helper.caption()
+        expect(subjects.isEmpty && Notice.said.last == "Edit Tech is waiting for a sign-in or an update. Choose it twice to stop it.", "no window yet: \(Notice.said)")
+        await comes("and then the window: \(Notice.said)") { has("Cancelled.") }
+        expect(done() == "update " && got("version") == "2.1.358" && minds == [[.claude, .codex, .own]] && subjects.last?.remark == nil && EditJudge.updating == nil, "one update, to its end: \(done()) \(minds)")
+    }
+
     // MARK: Commands
 
     /// For how long nobody has touched the keyboard, which is asked from other threads too.
@@ -908,7 +1062,7 @@ final class Host: NSObject, NSApplicationDelegate {
         init(_ change: @escaping (inout AIEdit) -> Void = { _ in }) {
             service.newEdit = { style in
                 var edit = AIEdit(style: style)
-                edit.idle = { idle }
+                (edit.idle, edit.still) = ({ idle }, { idle })
                 edit.ask = { _, subject, _ in
                     subjects.append(subject)
                     wasAwake = wasAwake || keepsAwake()
@@ -1158,11 +1312,13 @@ final class Host: NSObject, NSApplicationDelegate {
         await comes("and then the end: \(Notice.said)") { has("What was heard is kept") }
         expect(Date().timeIntervalSince(added) > 2.2 && Notice.said.suffix(2).first == "Added", "the caption's message was there for \(Date().timeIntervalSince(added)) s: \(Notice.said)")
 
-        // A day out is not cut without somebody to judge what was said, and the message says what is missing.
+        // A day out is not cut without somebody to judge what was said, and the message says what is missing. (Where a sign-in or an update
+        // helps, the window comes up instead: `errands`.)
         begin()
-        put("{\"loggedIn\": false}", "signed.json"); put("Not logged in", "signed.txt")
+        for name in ["claude", "codex"] { put("nonsense", name) }
         helper.edit("vlog")
-        await comes("nobody to ask: \(Notice.said)") { has("Edit Vlog goes by what was said, and needs Claude Code or Codex to judge that. " + failed) }
+        await comes("nobody to ask: \(Notice.said)") { has("Edit Vlog goes by what was said, and needs Claude Code or Codex to judge that. Claude Code could not be started. Install it again.") }
+        try writeTools()
         expect(AIEdit.nobody([:]) == "Edit Vlog goes by what was said, and needs Claude Code or Codex to judge that. Neither is on this Mac: install one and sign in.", "neither is there: \(AIEdit.nobody([:]))")
 
         // Files that are not there before anything is heard, and a folder that macOS does not let the helper look into. The two look the
@@ -1977,7 +2133,7 @@ final class Host: NSObject, NSApplicationDelegate {
     @MainActor static func main() async throws {
         guard NSHomeDirectory().hasPrefix("/tmp") || NSHomeDirectory().hasPrefix("/private/tmp") else { print("Set HOME and CFFIXED_USER_HOME to a folder in /tmp first."); exit(2) }
         let parts: [(name: String, check: @MainActor () async throws -> Void)] = [
-            ("edits", edits), ("troubles", troubles), ("listening", listening), ("manners", manners), ("libraries", libraries), ("mistakes", mistakes), ("handing", handing), ("commands", commands), ("endings", endings), ("leaving", leaving), ("words", words), ("reviews", reviews),
+            ("edits", edits), ("troubles", troubles), ("listening", listening), ("manners", manners), ("libraries", libraries), ("mistakes", mistakes), ("handing", handing), ("commands", commands), ("errands", errands), ("endings", endings), ("leaving", leaving), ("words", words), ("reviews", reviews),
             ("anyway", reviewsAnyway), ("keeping", keeping), ("again", again),
         ]
         // The rules of the styles are read from beside the program, as from the app.
@@ -2017,7 +2173,13 @@ final class Host: NSObject, NSApplicationDelegate {
         // What the helper says goes into its settings as well, and macOS keeps those of a program like this one in the real home
         // folder, whatever HOME says. Here nothing is written there.
         if let write = class_getInstanceMethod(UserDefaults.self, NSSelectorFromString("setObject:forKey:")) {
-            let nothing: @convention(block) (AnyObject, AnyObject?, NSString) -> Void = { _, _, _ in }
+            let nothing: @convention(block) (AnyObject, AnyObject?, NSString) -> Void = { _, value, name in
+                // Only what a question found missing of a tool is there for the next window, for as long as this runs.
+                guard name.hasPrefix("edit.lack.") else { return }
+                var kept = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
+                kept[name as String] = value
+                UserDefaults.standard.setVolatileDomain(kept, forName: UserDefaults.argumentDomain)
+            }
             method_setImplementation(write, imp_implementationWithBlock(nothing))
         }
         UserDefaults.standard.register(defaults: ["claudeTool": desk.appendingPathComponent("claude").path, "codexTool": desk.appendingPathComponent("codex").path, "openReport": false])
@@ -2028,4 +2190,8 @@ final class Host: NSObject, NSApplicationDelegate {
         board.releaseGlobally()
         exit(failures == 0 ? 0 : 1)
     }
+}
+
+extension EditOptions {
+    func with(_ change: (inout Self) -> Void) -> Self { var other = self; change(&other); return other }
 }

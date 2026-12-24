@@ -3,6 +3,10 @@ import AppKit
 /// What the editor chose in the window an edit starts with.
 struct EditOptions: Equatable, Codable {
     var mind = EditJudge.Mind.own
+    /// Which of its models, and how long it may think. Nil is what the tool and this program take by themselves. Picks that 3.5.0 has
+    /// kept say nothing about either.
+    var model: String?
+    var effort: EditJudge.Effort?
     /// A copy of the best moment at the very start.
     var opening = true
     /// Set every voice to one level, as Balance Project Audio does.
@@ -18,21 +22,36 @@ struct EditOptions: Equatable, Codable {
     var note = ""
     /// Not a new cut but one that is there already, with what the editor had made of it: the `id` of those picks.
     var opens: URL?
+    /// Not an edit yet: a tool has to be signed in or brought up to date first. The window comes back after that.
+    var errand: EditJudge.Errand?
+    /// Who was chosen before that one, in case it does not help.
+    var former: EditJudge.Agent?
+
+    /// Whom the questions go to.
+    var agent: EditJudge.Agent {
+        get { .init(mind: mind, model: mind == .own ? nil : model, effort: effort ?? .standard) }
+        set { (mind, model, effort) = (newValue.mind, newValue.model, newValue.effort == .standard ? nil : newValue.effort) }
+    }
 
     /// Who decided in the last edit of this kind. Each kind has its own answer: an Edit Vlog has to ask somebody, and until this
     /// was kept apart, whoever keeps their tech videos on this Mac found Claude chosen the next time.
-    static func last(_ style: EditStyle, in defaults: UserDefaults = .standard) -> EditJudge.Mind? {
-        defaults.string(forKey: "edit.\(style.rawValue).mind").flatMap(EditJudge.Mind.init)
+    static func last(_ style: EditStyle, in defaults: UserDefaults = .standard) -> EditJudge.Agent? {
+        func kept(_ name: String) -> String? { defaults.string(forKey: "edit.\(style.rawValue).\(name)") }
+        guard let mind = kept("mind").flatMap(EditJudge.Mind.init) else { return nil }
+        return .init(mind: mind, model: mind == .own ? nil : kept("model"), effort: kept("effort").flatMap(EditJudge.Effort.init) ?? .standard)
     }
 
     /// The choices of the last edit of this kind. The levels and the note start afresh every time: the levels because the
     /// author wants to see -5.5 and -4 at the start of every job, the note because it is about one video. `picks` are those of this very
     /// video, if there are any: with them the job goes on, and its levels with it.
-    static func remembered(_ style: EditStyle, minds: [EditJudge.Mind], picks: EditReviews.Last? = nil, in defaults: UserDefaults = .standard) -> EditOptions {
+    static func remembered(_ style: EditStyle, minds: [EditJudge.Mind], picks: EditReviews.Last? = nil, standings: [EditJudge.Mind: EditJudge.Standing] = EditJudge.standings, in defaults: UserDefaults = .standard) -> EditOptions {
         var options = EditOptions()
         if let picks, picks.isOwn, let levels = picks.levels { options.levels = levels }
         func flag(_ name: String, _ standard: Bool) -> Bool { defaults.object(forKey: "edit.\(style.rawValue).\(name)") as? Bool ?? standard }
-        options.mind = last(style, in: defaults).flatMap { minds.contains($0) ? $0 : nil } ?? minds.first ?? .own
+        // Whoever steps in for somebody does it as they usually do: a long think was wished from the other one.
+        options.agent = last(style, in: defaults).flatMap { minds.contains($0.mind) ? $0 : nil } ?? .init(mind: minds.first ?? .own)
+        // The tool may be too old for the model. Then it takes its own, and the window says why.
+        if let model = options.model, !EditJudge.has(model, options.mind, standings) { options.model = nil }
         options.opening = flag("opening", true)
         options.balance = flag("balance", true)
         // Out with friends, what stays is a matter of taste far more than at the desk, so everything stays within reach.
@@ -42,17 +61,38 @@ struct EditOptions: Equatable, Codable {
         return options
     }
 
+    /// The choices as they were left when the window went away for an errand. When that did not help, it is whoever was chosen before, or the
+    /// same tool with its own model, and `offered` steps in otherwise.
+    func back(_ offered: EditJudge.Agent, minds: [EditJudge.Mind], standings: [EditJudge.Mind: EditJudge.Standing] = EditJudge.standings) -> EditOptions {
+        var options = self
+        (options.errand, options.former) = (nil, nil)
+        func can(_ agent: EditJudge.Agent) -> Bool { minds.contains(agent.mind) && agent.model.map { EditJudge.has($0, agent.mind, standings) } != false }
+        guard !can(agent) else { return options }
+        if let former, can(former) { options.agent = former } else if minds.contains(mind) { options.model = nil } else { options.agent = offered }
+        return options
+    }
+
     /// Whether whoever is offered only stands in for somebody who cannot be asked today: the one who decided the last time or, the first
     /// time, one who would have come before.
-    static func isStandIn(_ offered: EditJudge.Mind, _ style: EditStyle, standings: [EditJudge.Mind: EditJudge.Standing], in defaults: UserDefaults = .standard) -> Bool {
-        if let last = last(style, in: defaults) { return last != offered }
-        return [EditJudge.Mind.claude, .codex].prefix { $0 != offered }.contains { standings[$0]?.trouble != nil }
+    static func isStandIn(_ offered: EditJudge.Agent, _ style: EditStyle, standings: [EditJudge.Mind: EditJudge.Standing], in defaults: UserDefaults = .standard) -> Bool {
+        if let last = last(style, in: defaults) { return !last.isSame(as: offered) }
+        return [EditJudge.Mind.claude, .codex].prefix { $0 != offered.mind }.contains { standings[$0]?.trouble != nil }
+    }
+
+    /// Whether somebody has chosen who decides, so that it stays that way. Nobody is asked about picks that are there already. One who
+    /// only stands in goes on doing so with another effort. And whoever the window went away for, to sign in, was chosen with that.
+    func isChosen(over offered: EditJudge.Agent, before: EditOptions?, _ style: EditStyle, standings: [EditJudge.Mind: EditJudge.Standing] = EditJudge.standings, in defaults: UserDefaults = .standard) -> Bool {
+        opens == nil && (!agent.isSame(as: offered) || before?.agent.isSame(as: agent) == true || !Self.isStandIn(offered, style, standings: standings, in: defaults))
     }
 
     /// `mind` is false when nobody has chosen who decides. A single evening on which Claude Code was signed out made “This Mac only” the
     /// choice of every evening after it.
     func remember(_ style: EditStyle, mind isChosen: Bool = true, in defaults: UserDefaults = .standard) {
-        if isChosen { defaults.set(mind.rawValue, forKey: "edit.\(style.rawValue).mind") }
+        if isChosen {
+            defaults.set(mind.rawValue, forKey: "edit.\(style.rawValue).mind")
+            // The rules on this Mac have neither, and whoever goes back to the others after them finds what they had there.
+            if mind != .own { for (name, value) in [("model", model), ("effort", effort?.rawValue)] { defaults.set(value, forKey: "edit.\(style.rawValue).\(name)") } }
+        }
         for (name, value) in [("opening", opening), ("balance", balance), ("leaveCuts", leaveCuts), ("review", review)] + (style == .vlog ? [("captions", captions)] : []) { defaults.set(value, forKey: "edit.\(style.rawValue).\(name)") }
     }
 }
@@ -74,27 +114,35 @@ enum EditDialog {
         var picks = [EditReviews.Last]()
         /// "the file of IMG_1": without it there can be no new cut. The picks may do without it.
         var missing: String?
+        /// The window was there already, and went away for a sign-in or an update: how it was left, and why that did not help.
+        var before: EditOptions?
+        var remark: String?
+        /// Final Cut's process. It gets the keyboard back also when a browser had it last.
+        var editor: pid_t?
     }
 
     /// Asks. Nil when the editor cancels.
     static func ask(_ style: EditStyle, _ subject: Subject, minds: [EditJudge.Mind]) -> EditOptions? {
-        let previous = NSWorkspace.shared.frontmostApplication
+        let previous = subject.before == nil ? NSWorkspace.shared.frontmostApplication : subject.editor.flatMap(NSRunningApplication.init)
         NSApp.setActivationPolicy(.accessory)
         defer {
             NSApp.setActivationPolicy(.prohibited)
             _ = previous?.activate(options: [])
         }
         var options = EditOptions.remembered(style, minds: minds, picks: subject.picks.first), message: String?
-        let offered = options.mind
+        let offered = options.agent
+        if let before = subject.before { options = before.back(offered, minds: minds) }
         while true {
             let screen = Screen(style, subject, options, minds: minds, offered: offered, message: message)
             NSApp.activate(ignoringOtherApps: true)
+            // A browser is in front when it comes back, and macOS does not have to let a program that waited behind it take over.
+            if subject.before != nil { AIEdit.later { screen.alert.window.orderFrontRegardless() } }
             let answer = screen.alert.answer(), isAgain = answer == screen.again
+            guard answer != Screen.leaves else { return screen.read(options).0 }
             guard isAgain || answer == screen.edit else { return nil }
             (options, message) = screen.read(options, opens: isAgain)
             guard message == nil else { continue }
-            // Nobody is asked about picks that are there, so nothing was chosen with them.
-            if !isAgain { options.remember(style, mind: options.mind != offered || !EditOptions.isStandIn(offered, style, standings: EditJudge.standings)) }
+            options.remember(style, mind: options.isChosen(over: offered, before: subject.before, style))
             return options
         }
     }
@@ -109,14 +157,44 @@ enum EditDialog {
         return goes + (isMetered ? " An API key pays for it\(mind == .claude ? ", up to two dollars for a long shoot" : "")." : "")
     }
 
+    /// What a longer think costs.
+    static func explain(_ effort: EditJudge.Effort, isMetered: Bool = false) -> String? {
+        effort.extra == 0 ? nil : "\(effort.title) effort takes about \(MixReport.count(Int((effort.extra / 60).rounded()), "minute")) longer and \(isMetered ? "costs several times as much" : "uses more of your plan")."
+    }
+
+    /// How a choice is named in the window. Where there are several models, the one the tool takes by itself is called that.
+    static func named(_ mind: EditJudge.Mind, _ model: EditJudge.Model?, of models: [EditJudge.Model]) -> String {
+        guard let model else { return models.isEmpty ? mind.title : "\(mind.service) (default model)" }
+        return mind == .claude ? "\(mind.title) \(model.name)" : model.name
+    }
+
+    /// A line about a tool, and the button beside it.
+    struct Advice: Equatable {
+        var text: String
+        var errand: EditJudge.Errand?
+        /// Whom the editor wants to ask, once that is done.
+        var agent = EditJudge.Agent(mind: .own)
+    }
+
     /// What to do about a tool that is on this Mac and cannot be asked. Said when it decided the last time, or when there is
     /// no other to ask. Where there is none at all, one sentence says what they are called: it stands under the one about
-    /// Claude and ChatGPT, and nothing else in the window tells how to get them.
-    static func advice(minds: [EditJudge.Mind], last: EditJudge.Mind?, standings: [EditJudge.Mind: EditJudge.Standing]) -> String? {
+    /// Claude and ChatGPT, and nothing else in the window tells how to get them. A tool can also be too old for the model that decided
+    /// the last time, or take itself to be signed in when it is not.
+    static func advice(minds: [EditJudge.Mind], last: EditJudge.Agent?, standings: [EditJudge.Mind: EditJudge.Standing]) -> [Advice] {
         let isAlone = !minds.contains { $0 != .own }
-        let told = [EditJudge.Mind.claude, .codex].filter { !minds.contains($0) && (isAlone || $0 == last) }.compactMap { standings[$0]?.trouble?.errorDescription }
-        guard told.isEmpty else { return told.joined(separator: " ") }
-        return isAlone ? "To have one of them decide, install Claude Code or Codex and sign in." : nil
+        var told = [Advice]()
+        for mind in [EditJudge.Mind.claude, .codex] {
+            let agent = last?.mind == mind ? last! : .init(mind: mind)
+            if !minds.contains(mind) {
+                guard isAlone || mind == last?.mind, let trouble = standings[mind]?.trouble else { continue }
+                told.append(.init(text: trouble.localizedDescription, errand: EditJudge.errand(for: agent, standings), agent: agent))
+            } else if let errand = standings[mind]?.lacked {
+                told.append(.init(text: "\(mind.program) was \(errand == .signIn ? "not signed in" : "too old") the last time.", errand: errand, agent: agent))
+            } else if let model = agent.model, !EditJudge.has(model, mind, standings) {
+                told.append(.init(text: "\(mind.program) is too old for \(agent.title).", errand: EditJudge.errand(for: agent, standings), agent: agent))
+            }
+        }
+        return told.isEmpty && isAlone ? [.init(text: "To have one of them decide, install Claude Code or Codex and sign in.")] : told
     }
 
     /// Beside the name of a tool that cannot be asked.
@@ -176,21 +254,37 @@ enum EditDialog {
         let alert = NSAlert()
         /// Which of the picks are opened again, when there are several.
         let picks = NSPopUpButton()
-        private let subject: Subject, began: EditJudge.Mind
-        let popup = NSPopUpButton(), speech: NSTextField, limit: NSTextField, note = NSTextField(string: "")
+        /// Who was to decide when the window came up first, and who is chosen when it comes up now.
+        private let subject: Subject, began: EditJudge.Agent, shown: EditJudge.Agent
+        /// Who decides, with which model, and how long that one may think.
+        let popup = NSPopUpButton(), efforts = NSPopUpButton()
+        private var effort = [NSView]()
+        let speech: NSTextField, limit: NSTextField, note = NSTextField(string: "")
         let opening: NSButton, balance: NSButton, leave: NSButton, captions: NSButton, review: NSButton
         /// What the alert says when the editor wants a new cut, and when the last picks are to be opened again.
         let edit: NSApplication.ModalResponse, again: NSApplication.ModalResponse?
-        private let minds: [EditJudge.Mind]
+        /// And when it closes for a sign-in or an update.
+        static let leaves = NSApplication.ModalResponse(7001)
+        /// What there is a button for.
+        private(set) var helps = [NSButton]()
+        private var advice = [Advice]()
+        /// The one that was pressed, and the last one chosen that can be asked.
+        private var pressed: Advice?, former: EditJudge.Agent?
+        /// The effort that is wished for, and whether it was set by hand. A model that cannot think for so long shows another one, and the
+        /// next one that can has the wish again.
+        private var wish = EditJudge.Effort.standard, hasEffort = false
+        private let minds: [EditJudge.Mind], models: [EditJudge.Mind: [EditJudge.Model]]
         private let standings: [EditJudge.Mind: EditJudge.Standing]
         private let explanation = NSTextField(wrappingLabelWithString: "")
         /// What stands in the empty note field.
         private let example: String
-        private static let width: CGFloat = 430
+        private static let width: CGFloat = 450
 
         /// `offered` is who was to decide when the window came up first. It comes up again when a level is wrong.
-        init(_ style: EditStyle, _ subject: Subject, _ options: EditOptions, minds: [EditJudge.Mind], offered: EditJudge.Mind? = nil, last: EditJudge.Mind? = nil, standings: [EditJudge.Mind: EditJudge.Standing] = EditJudge.standings, message: String?) {
-            (self.minds, self.standings, self.subject, began) = (minds, standings, subject, offered ?? options.mind)
+        init(_ style: EditStyle, _ subject: Subject, _ options: EditOptions, minds: [EditJudge.Mind], offered: EditJudge.Agent? = nil, last: EditJudge.Agent? = nil, standings: [EditJudge.Mind: EditJudge.Standing] = EditJudge.standings,
+             models: (EditJudge.Mind) -> [EditJudge.Model] = EditJudge.models, message: String?) {
+            (self.minds, self.standings, self.subject, began, shown) = (minds, standings, subject, offered ?? options.agent, options.agent)
+            self.models = Dictionary(uniqueKeysWithValues: minds.map { ($0, models($0)) })
             let kept = subject.picks.first
             example = "Optional, for example: keep the whole \(style == .vlog ? "talk at the bus stop" : "battery test")"
             func box(_ title: String, _ on: Bool) -> NSButton {
@@ -222,24 +316,56 @@ enum EditDialog {
 
             alert.messageText = style.title
             // What is wrong comes first. What the window is about still stands there.
-            alert.informativeText = [message, kept.map(EditDialog.describe), EditDialog.describe(style, subject)].compactMap { $0 }.joined(separator: "\n\n")
+            alert.informativeText = [message ?? subject.remark, kept.map(EditDialog.describe), EditDialog.describe(style, subject)].compactMap { $0 }.joined(separator: "\n\n")
             if isFirst { alert.addButton(withTitle: "Open Last Picks") }
             alert.addButton(withTitle: EditDialog.new(beside: kept)).isEnabled = !minds.isEmpty && subject.missing == nil
             if kept != nil, !isFirst { alert.addButton(withTitle: "Open Those Picks") }
             alert.addButton(withTitle: "Cancel")
 
-            for mind in minds { popup.addItem(withTitle: mind.title) }
-            // One that is on this Mac and cannot be asked is shown with the reason, or it would seem not to have been found.
             popup.autoenablesItems = false
-            for mind in [EditJudge.Mind.claude, .codex] where !minds.contains(mind) {
-                guard let trouble = standings[mind]?.trouble else { continue }
-                popup.addItem(withTitle: "\(mind.title), \(EditDialog.short(trouble))")
-                popup.lastItem?.isEnabled = false
+            func offer(_ title: String, _ agent: EditJudge.Agent?) {
+                let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+                (item.representedObject, item.isEnabled) = (agent, agent != nil)
+                popup.menu?.addItem(item)
+                if let agent, minds.contains(agent.mind), agent.mind == options.mind, agent.model == options.model { popup.select(item) }
             }
-            popup.selectItem(at: minds.firstIndex(of: options.mind) ?? 0)
-            popup.target = self
-            popup.action = #selector(changed)
+            // The first one is chosen at the beginning, and choosing somebody who has to sign in closes the window.
+            if minds.isEmpty, subject.missing == nil { offer("Nobody yet", nil) }
+            /// The tools apart, where one of them has several entries.
+            func part() { if popup.numberOfItems > 0, self.models.values.contains(where: { !$0.isEmpty }) { popup.menu?.addItem(.separator()) } }
+            for mind in minds {
+                let models = self.models[mind] ?? []
+                part()
+                offer(EditDialog.named(mind, nil, of: models), .init(mind: mind))
+                // One the tool is too old for is shown all the same, with what to do. Only Claude Code can be updated from here.
+                for model in models {
+                    let name = EditDialog.named(mind, model, of: models), isKnown = model.isKnown(to: standings[mind]?.version)
+                    offer(isKnown ? name : mind == .claude ? "\(name), update first…" : "\(name), needs a newer \(mind.program)", isKnown || mind == .claude ? .init(mind: mind, model: model.id) : nil)
+                }
+                // One that was set by hand.
+                if mind == options.mind, let own = options.model, !models.contains(where: { $0.id == own }) { offer(EditJudge.title(of: own, mind), .init(mind: mind, model: own)) }
+            }
+            // One that is on this Mac and cannot be asked is shown with the reason, or it would seem not to have been found. If it can help
+            // itself, that is offered. What it is wanted for is what the window went away for, as long as that has not come about, or what was
+            // chosen the last time.
+            let wanted = subject.before.map(\.agent).flatMap { EditJudge.errand(for: $0, standings) ?? standings[$0.mind]?.lacked == nil ? nil : $0 }
+            let before = last ?? wanted ?? EditOptions.last(style)
+            for mind in [EditJudge.Mind.claude, .codex] where !minds.contains(mind) && subject.missing == nil {
+                guard let trouble = standings[mind]?.trouble else { continue }
+                let agent = before?.mind == mind ? before! : .init(mind: mind)
+                part()
+                // It has to be the tool's own trouble that can be helped, and not only that the model is too new for it.
+                if let errand = EditJudge.errand(for: .init(mind: mind), standings) { offer(errand.title(mind), agent) } else { offer("\(mind.title), \(EditDialog.short(trouble))", nil) }
+            }
+            efforts.autoenablesItems = false
+            efforts.addItems(withTitles: EditJudge.Effort.allCases.map(\.title))
+            wish = options.agent.effort
+            for menu in [popup, efforts] {
+                menu.target = self
+                menu.action = #selector(changed)
+            }
             popup.setAccessibilityLabel("What stays is decided by")
+            efforts.setAccessibilityLabel("Effort")
             func small(_ label: NSTextField) {
                 label.font = .systemFont(ofSize: 11)
                 label.textColor = .secondaryLabelColor
@@ -267,16 +393,29 @@ enum EditDialog {
                 return row
             }
             func label(_ text: String) -> NSTextField { NSTextField(labelWithString: text) }
-            var rows: [NSView] = [row([label("What stays is decided by"), popup]), explanation]
-            if subject.missing == nil, let advice = EditDialog.advice(minds: minds, last: last ?? EditOptions.last(style), standings: standings) {
-                let line = NSTextField(wrappingLabelWithString: advice)
+            // One line that reads as a sentence. The menu is as wide as its longest line, and its button is not.
+            effort = [label("at"), efforts, label("effort")]
+            popup.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            popup.widthAnchor.constraint(lessThanOrEqualToConstant: 205).isActive = true
+            // Without the footage nothing is decided.
+            let isOpen = subject.missing == nil
+            var rows: [NSView] = isOpen ? [row([label("Decided by"), popup] + effort), explanation] : []
+            advice = isOpen ? EditDialog.advice(minds: minds, last: before, standings: standings) : []
+            for (index, advice) in advice.enumerated() {
+                let line = NSTextField(wrappingLabelWithString: advice.text)
                 small(line)
-                rows.append(line)
+                guard let errand = advice.errand else { rows.append(line); continue }
+                let button = NSButton(title: errand.title(advice.agent.mind), target: self, action: #selector(help))
+                (button.controlSize, button.font, button.tag) = (.small, .systemFont(ofSize: NSFont.systemFontSize(for: .small)), index)
+                helps.append(button)
+                rows.append(row([line, button]))
             }
             if subject.picks.count > 1 {
                 for last in subject.picks { picks.addItem(withTitle: EditDialog.named(last, isCut: last.found == .footage && kept?.found == .made)) }
                 picks.selectItem(at: options.opens.flatMap { id in subject.picks.firstIndex { $0.id == id } } ?? 0)
                 picks.setAccessibilityLabel("Picks to open")
+                // The longest entry would take the room of the words before it.
+                picks.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
                 rows.insert(row([label("Picks to open:"), picks]), at: 0)
             }
             let head = rows.count
@@ -289,13 +428,13 @@ enum EditDialog {
             stack.spacing = 8
             let decides = subject.picks.count > 1 ? 1 : 0
             if decides > 0 { stack.setCustomSpacing(14, after: rows[0]) }
-            stack.setCustomSpacing(3, after: rows[decides])
-            stack.setCustomSpacing(14, after: rows[head - 1])
+            if isOpen { stack.setCustomSpacing(3, after: rows[decides]) }
+            if head > 0 { stack.setCustomSpacing(14, after: rows[head - 1]) }
             stack.setCustomSpacing(14, after: rows[rows.count - 3])
             stack.setCustomSpacing(4, after: rows[rows.count - 2])
             stack.widthAnchor.constraint(equalToConstant: Self.width).isActive = true
             // The longest explanation sets the height, so that nothing jumps when another one is chosen.
-            let heights = minds.map { mind in explanation.stringValue = explained(mind); return explanation.fittingSize.height }
+            let heights = minds.flatMap { mind in EditJudge.Effort.allCases.map { effort in explanation.stringValue = explained(.init(mind: mind, effort: effort)); return explanation.fittingSize.height } }
             explanation.heightAnchor.constraint(greaterThanOrEqualToConstant: heights.max() ?? 0).isActive = true
             changed()
             stack.setFrameSize(stack.fittingSize)
@@ -304,10 +443,13 @@ enum EditDialog {
             alert.window.initialFirstResponder = note.isEnabled && (message == nil || message == EditDialog.unread(beside: kept)) ? note : speech
         }
 
-        /// Whoever has typed a wish, or chosen somebody else to decide, wants a new cut: Return is for that one then.
+        /// Whoever has typed a wish, or chosen somebody else to decide, wants a new cut: Return is for that one then. Having somebody sign in
+        /// is such a choice.
         private func aim() {
             guard let again, alert.buttons.count == 3 else { return }
-            let isNew = !minds.isEmpty && ((note.isEnabled && !typed.isEmpty) || mind != began), first = again == .alertFirstButtonReturn && !isNew ? 0 : again == .alertFirstButtonReturn ? 1 : 0
+            var offered = began
+            offered.effort = nearest(began.effort, began)
+            let isNew = !minds.isEmpty && ((note.isEnabled && !typed.isEmpty) || agent != offered || subject.before?.mind == mind), first = again == .alertFirstButtonReturn && !isNew ? 0 : again == .alertFirstButtonReturn ? 1 : 0
             for (index, button) in alert.buttons.prefix(2).enumerated() { button.keyEquivalent = index == first ? "\r" : "" }
         }
 
@@ -315,10 +457,34 @@ enum EditDialog {
 
         private var typed: String { note.stringValue.trimmingCharacters(in: .whitespacesAndNewlines) }
 
-        private func explained(_ mind: EditJudge.Mind) -> String { EditDialog.explain(mind, isMetered: standings[mind]?.isMetered == true) }
+        private func explained(_ agent: EditJudge.Agent) -> String {
+            // An Edit Vlog with nobody to ask yet.
+            guard !minds.isEmpty || subject.missing != nil else { return "Edit Vlog goes by what was said, and Claude or ChatGPT has to judge that. Sound and picture stay on this Mac." }
+            let isMetered = standings[agent.mind]?.isMetered == true, longer = agent.mind == .own ? nil : EditDialog.explain(agent.effort, isMetered: isMetered)
+            return [EditDialog.explain(agent.mind, isMetered: isMetered), longer].compactMap { $0 }.joined(separator: " ")
+        }
 
-        @objc private func changed() {
-            explanation.stringValue = explained(mind)
+        /// How long a model can think. Codex says so of each of its own, and what it takes by itself is the first of them.
+        private func can(_ agent: EditJudge.Agent) -> [EditJudge.Effort] {
+            let models = models[agent.mind] ?? []
+            return (models.first { $0.id == agent.model } ?? models.first)?.efforts ?? EditJudge.Effort.allCases
+        }
+
+        /// The most of a wished effort that a model can do.
+        private func nearest(_ wish: EditJudge.Effort, _ agent: EditJudge.Agent) -> EditJudge.Effort {
+            let can = can(agent), upTo = EditJudge.Effort.allCases.prefix { $0 != wish } + [wish]
+            return can.last(where: upTo.contains) ?? can.first ?? .standard
+        }
+
+        @objc private func changed(_ sender: Any? = nil) {
+            if sender as? NSPopUpButton === efforts { (wish, hasEffort) = (EditJudge.Effort.allCases.first { $0.title == efforts.titleOfSelectedItem } ?? .standard, true) }
+            guard errand == nil else { makeRoom(); return }
+            former = agent
+            for (item, effort) in zip(efforts.itemArray, EditJudge.Effort.allCases) { item.isEnabled = can(agent).contains(effort) }
+            efforts.selectItem(withTitle: agent.effort.title)
+            for view in effort { view.isHidden = mind == .own }
+            efforts.isEnabled = subject.missing == nil
+            explanation.stringValue = explained(agent)
             popup.setAccessibilityHelp(explanation.stringValue)
             for field in [speech, limit] { field.isEnabled = balance.state == .on }
             // The rules on this Mac do not know what is said, so they can neither pick a moment nor follow a wish. What was set
@@ -329,19 +495,41 @@ enum EditDialog {
             aim()
         }
 
-        private var mind: EditJudge.Mind { minds.indices.contains(popup.indexOfSelectedItem) ? minds[popup.indexOfSelectedItem] : .own }
+        @objc private func help(_ sender: NSButton) {
+            var wanted = advice[sender.tag]
+            // Another of the tool's models that was chosen meanwhile is what it is wanted for now. A line about a model names that one, and it stays.
+            if mind == wanted.agent.mind, agent.model != shown.model, standings[mind]?.lacked != nil { wanted.agent.model = agent.model }
+            pressed = wanted
+            makeRoom()
+        }
+
+        /// A sign-in takes its time and happens in the browser, so the window makes room and comes back later. In a check nobody has shown it.
+        private func makeRoom() { if NSApp.modalWindow != nil { NSApp.stopModal(withCode: Self.leaves) } }
+
+        private var mind: EditJudge.Mind { agent.mind }
+        /// What has to be done first for the one that is chosen.
+        private var errand: EditJudge.Errand? { pressed?.errand ?? EditJudge.errand(for: agent, standings) }
+        /// As it is chosen. The rules on this Mac do not think, so there is no effort of theirs to tell apart.
+        private var agent: EditJudge.Agent {
+            guard var agent = pressed?.agent ?? popup.selectedItem?.representedObject as? EditJudge.Agent, agent.mind != .own else { return .init(mind: .own, effort: began.mind == .own ? began.effort : .standard) }
+            // Somebody who has to sign in first comes with the effort of the last time, which the menu of a stand-in does not show. What is set
+            // there by hand counts for more.
+            if hasEffort || agent.effort == .standard { agent.effort = nearest(wish, agent) }
+            return agent
+        }
 
         /// The choices as they stand, and what is wrong with them in words. `opens` when the picks that are there are to be opened again.
         func read(_ before: EditOptions, opens: Bool = false) -> (EditOptions, String?) {
             var options = before
-            options.mind = mind
+            (options.agent, options.errand, options.former) = (agent, errand, errand == nil ? nil : former)
             options.opening = opening.state == .on
             options.balance = balance.state == .on
             options.leaveCuts = leave.state == .on
             options.captions = captions.state == .on
             options.review = review.state == .on
             options.note = typed
-            options.opens = opens ? subject.picks.indices.contains(picks.indexOfSelectedItem) ? subject.picks[picks.indexOfSelectedItem].id : subject.picks.first?.id : nil
+            // When the window goes away for an errand, it comes back with the same ones chosen.
+            options.opens = opens || errand != nil ? subject.picks.indices.contains(picks.indexOfSelectedItem) ? subject.picks[picks.indexOfSelectedItem].id : subject.picks.first?.id : nil
             let (levels, problem) = LevelsDialog.read(speech: speech.stringValue, limit: limit.stringValue, before: before.levels)
             options.levels = levels
             // Nobody would read it.
@@ -351,10 +539,10 @@ enum EditDialog {
     }
 
     /// Saves a picture of the window without showing it. For checking how it looks on a Mac with no display to look at.
-    static func picture(_ style: EditStyle, to url: URL, subject: Subject? = nil, options: EditOptions? = nil, minds: [EditJudge.Mind] = [.claude, .codex, .own], last: EditJudge.Mind? = nil,
-                        standings: [EditJudge.Mind: EditJudge.Standing] = [:], message: String? = nil) -> Bool {
+    static func picture(_ style: EditStyle, to url: URL, subject: Subject? = nil, options: EditOptions? = nil, minds: [EditJudge.Mind] = [.claude, .codex, .own], last: EditJudge.Agent? = nil,
+                        standings: [EditJudge.Mind: EditJudge.Standing] = [:], models: (EditJudge.Mind) -> [EditJudge.Model] = EditJudge.models, message: String? = nil) -> Bool {
         let subject = subject ?? Subject(name: "Phones – \(style.title)", clips: 64, seconds: 4325, isWhole: true, left: [("title", 3), ("connected clip", 2)], takes: 720)
-        let alert = Screen(style, subject, options ?? .remembered(style, minds: minds), minds: minds, last: last, standings: standings, message: message).alert
+        let alert = Screen(style, subject, options ?? .remembered(style, minds: minds), minds: minds, last: last, standings: standings, models: models, message: message).alert
         // Light, so that the text shows on the picture's white ground.
         alert.window.appearance = NSAppearance(named: .aqua)
         alert.layout()

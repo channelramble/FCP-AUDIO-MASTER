@@ -440,8 +440,20 @@ final class CaptionService: NSObject, NSApplicationDelegate {
             return true
         }
         guard let editTurn else { return false }
-        notice.show("\(editStyle.title) is \(editTurn == .reading ? "reading the timeline" : "handing its project to Final Cut"). Try again in a moment.", lasting: 3)
+        notice.show(editTurn.said(editStyle), lasting: 3)
+        remind(after: 3)
         return true
+    }
+
+    /// What there is to do in the browser stays on the screen, also when another message has taken its place for some seconds.
+    private func remind(after seconds: Double) {
+        guard editTurn == .errand else { return }
+        let mine = editNumber
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64((seconds + 0.5) * 1e9))
+            guard let self, editNumber == mine, editTurn == .errand, !editEnds, !notice.isShowing else { return }
+            notice.show(editSaid.text)
+        }
     }
 
     /// Edit Tech and Edit Vlog.
@@ -462,11 +474,12 @@ final class CaptionService: NSObject, NSApplicationDelegate {
             editSaid.at = Date()
             // Once the new project is on its way into Final Cut there is nothing left to stop.
             if editEnds || editTurn == .importing { notice.show(editEnds ? "\(name) is stopping. One moment." : said, lasting: 4); return }
-            guard style == editStyle else { notice.show("\(said) Choose \(style.title) when that is done.", lasting: 6); return }
+            guard style == editStyle else { notice.show("\(said) Choose \(style.title) when that is done.", lasting: 6); remind(after: 6); return }
             // An edit runs for a quarter of an hour. Whoever chooses it again most likely wants to know how far it is.
             guard Date() < editStops else {
                 editStops = Date().addingTimeInterval(8)
                 notice.show("\(said) Choose \(name) once more to stop it.", lasting: 6)
+                remind(after: 6)
                 return
             }
             stopEdit()
@@ -515,7 +528,8 @@ final class CaptionService: NSObject, NSApplicationDelegate {
             }
             var message: String, lasting = 10.0
             do { message = try await run.run() } catch {
-                message = error is CancellationError ? "\(style.title) stopped. Nothing was changed." : error.localizedDescription
+                let goesOn = EditJudge.updating.map { "The update of \($0.program) goes on by itself." }
+                message = error is CancellationError ? "\(style.title) stopped. \(goesOn ?? "Nothing was changed.")" : error.localizedDescription
                 if error is AIEdit.Cancelled { lasting = 4 }
                 // Half an hour of choosing is not lost with it.
                 if making != nil { message += " Your picks are kept: choose \(style.title) on the same clips to open them again." }
@@ -630,8 +644,7 @@ final class CaptionService: NSObject, NSApplicationDelegate {
         guard edit != nil, !editEnds else { return }
         UserDefaults.standard.set(message, forKey: "lastStatus")
         editSaid.text = message
-        // What comes before the first number says which step it is. The rest changes all along.
-        let stage = String(message.prefix { !$0.isNumber && $0 != "," && $0 != "…" })
+        let stage = AIEdit.step(message)
         // A caption or a balance that is at work says more important things, and so does its result. A step that began meanwhile
         // is shown after that.
         if !isTaken, editTurn != nil || stage != editSaid.stage || Date().timeIntervalSince(editSaid.at) > 60 {
