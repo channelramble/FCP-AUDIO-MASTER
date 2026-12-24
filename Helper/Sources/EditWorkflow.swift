@@ -352,8 +352,9 @@ struct AIEdit {
         let job = Task.detached { do { said.yield(try await work()) } catch { said.finish(throwing: error) } }
         // The clock stands still while the Mac sleeps. It goes in small steps on the main thread, and so it stands still while a
         // window of the helper is open, too: should the system want that thread for anything, it waits as long as the window is up.
+        // Nor does it count while sound is read. Then it may be another command's turn, and `SoundReader` has a clock for that.
         let limit = Task { @MainActor in
-            for _ in 0..<20 { try await Task.sleep(for: .seconds(seconds / 20), clock: .suspending) }
+            for _ in 0..<20 { repeat { try await Task.sleep(for: .seconds(seconds / 20), clock: .suspending) } while SoundReader.underWay > 0 }
             said.finish(throwing: Standstill())
         }
         defer { job.cancel(); limit.cancel() }
@@ -754,8 +755,12 @@ struct AIEdit {
         defer { for reader in readers { reader.cancel() } }
         var measured = [String: ClipLevels](), finished = 0, unread = 0, coming = readings.makeAsyncIterator()
         while finished < pieces.count {
-            // The clock stands still while the Mac sleeps.
-            let limit = Task { [standstill] in try await Task.sleep(for: .seconds(standstill), clock: .suspending); said.finish() }
+            // The clock stands still while the Mac sleeps. Sound that is read, or waits behind what another command reads, has a clock
+            // of its own (`SoundReader`).
+            let limit = Task { [standstill] in
+                repeat { try await Task.sleep(for: .seconds(standstill), clock: .suspending) } while SoundReader.underWay > 0
+                said.finish()
+            }
             defer { limit.cancel() }
             guard let (id, reading) = await coming.next() else { break }
             switch reading {

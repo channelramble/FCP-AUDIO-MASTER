@@ -260,6 +260,11 @@ import os
         try await film("two pieces", isPlain: false, [(0, 1, 0), (1.5, 2.5, 1.7)])
         // Not longer than 2 s: the system writes a sound at another speed in pieces of that length.
         try await film("sped up", isPlain: false, [(0, 1.8, 0)], faster: true)
+        // One that counts time in other steps than samples, as a camera's .mts does.
+        var film = try Data(contentsOf: files[7].url)
+        if let head = film.range(of: Data("mdhd".utf8)), let steps = film.range(of: Data([0, 0, 0xBB, 0x80]), in: head.upperBound..<head.upperBound + 32) { film.replaceSubrange(steps, with: [0, 1, 0x77, 0]) }
+        files.append(("counted in 96,000 steps", folder.appendingPathComponent("plain steps.mov"), false))
+        try film.write(to: files.last!.url)
 
         let usual = SoundReader.next, taken = OSAllocatedUnfairLock(initialState: Set<Bool>())
         SoundReader.next = { output in taken.withLock { _ = $0.insert(output.outputSettings == nil) }; return usual(output) }
@@ -267,8 +272,10 @@ import os
         for (name, url, isPlain) in files {
             let asset = SoundReader.open(url), track = try await asset.loadTracks(withMediaType: .audio)[0], channels = await SoundReader.channels(of: [track]) ?? 1
             // Everything, the beginning, a stretch between two samples, one before the late sound, one past the end, and one behind it.
-            for (from, length) in [(nil, 0), (0, 0.9), (0.30297, 1.9), (0.1, 0.4), (1.9, 3), (5, 1)] as [(Double?, Double)] {
-                let range = from.map { CMTimeRange(start: CMTime(seconds: $0, preferredTimescale: 48_000), duration: CMTime(seconds: length, preferredTimescale: 48_000)) }
+            // At 44.1 kHz the last but one begins 1/160 of a sample before one and ends as much behind another.
+            func time(_ seconds: Double) -> CMTime { CMTime(value: Int64((seconds * 48_000).rounded()), timescale: 48_000) }
+            for (from, length) in [(nil, 0), (0, 0.9), (0.30297, 1.9), (0.1, 0.4), (1.9, 3), (36_997 / 48_000, 10_006 / 48_000), (5, 1)] as [(Double?, Double)] {
+                let range = from.map { CMTimeRange(start: time($0), duration: time(length)) }
                 func all<Sample>(_ sound: SoundTrack<Sample>?) -> [Sample] { var samples = [Sample](); while let piece = sound?.next() { samples += piece }; return samples }
                 taken.withLock { $0 = [] }
                 let whole = all(try? SoundTrack<Int16>(track, of: asset, in: range)), wanted = try decoded(track, asset, range, channels: nil, as: Int16.self)
@@ -283,6 +290,16 @@ import os
                 expect(apart < 1e-6, "\(name) as one channel, from \(from.map { "\($0) s" } ?? "the beginning"): \(joined.count) samples, not \(mix.count), up to \(apart) apart")
             }
         }
+        // A piece that is marked as longer than it is, as in films written in fragments, is taken whole. The decoder does that.
+        var held = 0
+        SoundReader.next = { output in
+            guard held == 0, let buffer = usual(output) else { return nil }
+            held = CMSampleBufferGetNumSamples(buffer)
+            CMSetAttachment(buffer, key: kCMSampleBufferAttachmentKey_TrimDurationAtEnd, value: CMTimeCopyAsDictionary(CMTime(value: 60, timescale: 1), allocator: nil), attachmentMode: kCMAttachmentMode_ShouldPropagate)
+            return buffer
+        }
+        let odd = SoundReader.open(files[0].url), track = try await odd.loadTracks(withMediaType: .audio)[0], samples = try SoundTrack<Int16>(track, of: odd, in: nil).next() ?? []
+        expect(held > 0 && samples.count == held, "of \(held) samples that are marked as fewer \(samples.count) came")
     }
 
     // MARK: Sound files without a table
@@ -849,8 +866,8 @@ import os
         func letGo(_ names: String...) { gate.withLock { over.formUnion(names); gate.broadcast() } }
     }
 
-    /// Every track that is open takes one of the 64 threads the system gives a program, so there are places for 32. A read that finds
-    /// none waits for its turn.
+    /// Every read takes one of the 64 threads the system gives a program, and so does every track it opens. There are places for 48,
+    /// and a read that does not find enough of them waits for its turn.
     @MainActor static func turns() async throws {
         let patience = SoundReader.patience
         let limit = Task.detached {
@@ -874,8 +891,8 @@ import os
         }
 
         // First come, first served. The lone track would fit in beside the first film, but the second was there before it.
-        var held = Held(), runs = try await come(held, [("a", 20), ("b", 12), ("c", 1), ("d", 1), ("many", 40), ("e", 1)])
-        expect(held.order.sorted() == ["a", "b"], "32 tracks are open and no more: \(held.order)")
+        var held = Held(), runs = try await come(held, [("a", 27), ("b", 19), ("c", 1), ("d", 1), ("many", 50), ("e", 1)])
+        expect(held.order.sorted() == ["a", "b"], "two reads and 46 tracks are open and no more: \(held.order)")
         held.letGo("b")
         try await waits { held.order.count > 3 }
         expect(Set(held.order) == ["a", "b", "c", "d"], "those that fit in begin as soon as there are places, and nobody passes another: \(held.order)")
@@ -891,7 +908,7 @@ import os
 
         // A stop does not wait for a place, and lets those go on who came after.
         held = Held()
-        runs = try await come(held, [("a", 20), ("b", 20), ("c", 1)])
+        runs = try await come(held, [("a", 27), ("b", 27), ("c", 1)])
         expect(held.order == ["a"], "the second film waits, and what came after it too: \(held.order)")
         runs["b"]!.cancel()
         let stopped = await runs["b"]!.value
@@ -904,7 +921,7 @@ import os
         // Waiting is no standstill, however long it takes.
         SoundReader.patience = 0.3
         held = Held()
-        runs = try await come(held, [("a", 32), ("b", 1)])
+        runs = try await come(held, [("a", 47), ("b", 1)])
         try await Task.sleep(for: .seconds(1))
         expect(!SoundReader.isStuck && held.order == ["a"], "a read that waits for its place for longer than a piece may take is given up on")
         held.letGo("a", "b")
@@ -912,10 +929,32 @@ import os
         try await waits { SoundReader.underWay == 0 }
         // Behind one that stands still nobody waits for good.
         held = Held()
-        runs = try await come(held, [("a", 32), ("b", 1)], standsStill: true)
+        runs = try await come(held, [("a", 47), ("b", 1)], standsStill: true)
         for (name, run) in runs { let answer = await run.value; expect(answer == nil, "\(name) is answered with \(answer ?? "nothing") when nothing comes any more") }
         expect(SoundReader.isStuck && held.order == ["a"], "the one that waits is told too, and does not begin: \(held.order)")
         held.letGo("a", "b")
+        try await Task.sleep(for: .milliseconds(100))
+        SoundReader.isStuck = false
+
+        // A hundred reads of one track at once. Each works without a break for longer than a piece may take, and there are fewer
+        // processor cores than reads that may begin: some wait for a thread, and that is no standstill either.
+        SoundReader.patience = 0.6
+        let busy = OSAllocatedUnfairLock(initialState: (now: 0, most: 0)), done = await withTaskGroup(of: Bool?.self) { group in
+            for number in 0..<100 {
+                group.addTask {
+                    await SoundReader.apart { goesOn in
+                        busy.withLock { $0.now += 1; $0.most = max($0.most, $0.now) }
+                        defer { busy.withLock { $0.now -= 1 } }
+                        let end = Date() + (number < 24 ? 0.9 : 0.01)
+                        while Date() < end { guard goesOn() else { return false } }
+                        return true
+                    }
+                }
+            }
+            return await group.reduce(0) { $0 + ($1 == true ? 1 : 0) }
+        }
+        expect(done == 100 && !SoundReader.isStuck, "\(done) of 100 reads are answered while every core is at work")
+        expect(busy.withLock { $0.most } <= 24, "\(busy.withLock { $0.most }) reads of one track at once")
         (SoundReader.isStuck, SoundReader.patience) = (false, patience)
     }
 
@@ -961,13 +1000,29 @@ import os
             let found = try await AudioBalance().measure(timeline, editor: 0).levels
             expect(found.count == 24 && found.values.allSatisfy { near($0.loud, (single?.loud ?? 0) + 3.01) }, "24 clips of a film with sixteen tracks: \(found.count) measured, at \(text(found.values.map(\.loud).min())), not \(text((single?.loud ?? 0) + 3.01))")
         } catch { expect(false, "24 clips of a film with sixteen tracks: \(error.localizedDescription)"); return }
-        // The echo meter beside it, and a film with more tracks than there are places.
-        let forty = try await camera("forty tracks.mov", talk(seconds: 4), tracks: 40)
+        // The echo meter beside it, and a film with as many tracks as may be.
+        let most = try await camera("most tracks.mov", talk(seconds: 4), tracks: 48)
         let read = await withTaskGroup(of: Bool.self) { group in
-            for number in 0..<12 { group.addTask { number % 3 == 0 ? await LevelMeter.levels(of: forty, from: 0.5, duration: 3) != nil : await EchoMeter.levels(of: film, from: 1, duration: 8)?.count == 800 } }
+            for number in 0..<12 { group.addTask { number % 3 == 0 ? await LevelMeter.levels(of: most, from: 0.5, duration: 3) != nil : await EchoMeter.levels(of: film, from: 1, duration: 8)?.count == 800 } }
             return await group.reduce(0) { $0 + ($1 ? 1 : 0) }
         }
-        expect(read == 12 && !SoundReader.isStuck, "films with sixteen and with forty tracks side by side: \(read) of 12 read")
+        expect(read == 12 && !SoundReader.isStuck, "films with sixteen and with 48 tracks side by side: \(read) of 12 read")
+        // One track each of a film with sixteen, a hundred at once: the threads of the reads count too.
+        let asset = SoundReader.open(film), tracks = try await asset.loadTracks(withMediaType: .audio)
+        _ = try await tracks[0].load(.formatDescriptions, .segments)
+        let singles = await withTaskGroup(of: Int?.self) { group in
+            for number in 0..<100 {
+                nonisolated(unsafe) let track = tracks[number % 16]
+                group.addTask { await SoundReader.apart { goesOn in
+                    guard let sound = try? SoundTrack<Int16>(track, of: asset, in: nil) else { return 0 }
+                    var count = 0
+                    while goesOn(), let piece = sound.next() { count += piece.count }
+                    return count
+                } }
+            }
+            return await group.reduce(0) { $0 + ($1 == 10 * rate ? 1 : 0) }
+        }
+        expect(singles == 100 && !SoundReader.isStuck, "a track each of a film with sixteen: \(singles) of 100 read")
         // Nothing could be written any more either, and the next step would wait for good.
         guard !SoundReader.isStuck else { return }
         // From some 60 tracks on the system stands still over a single read. Such a film is one that cannot be read, and the rest goes on.

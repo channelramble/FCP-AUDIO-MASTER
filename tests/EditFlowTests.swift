@@ -416,6 +416,18 @@ final class Host: NSObject, NSApplicationDelegate {
     static func standStill() async { await withCheckedContinuation { read in stuck.withLock { $0.append(read) } } }
     private static let stuck = OSAllocatedUnfairLock(initialState: [CheckedContinuation<Void, Never>]())
 
+    /// Another command begins to read, and takes every place there is for so many seconds.
+    static func otherCommand(for seconds: Double) async {
+        let before = SoundReader.underWay
+        Task.detached {
+            await SoundReader.apart(tracks: SoundReader.places) { goesOn in
+                let end = Date() + seconds
+                while goesOn(), Date() < end { usleep(10_000) }
+            }
+        }
+        while SoundReader.underWay == before { await sleep(0.002) }
+    }
+
     /// What goes wrong, and being stopped.
     @MainActor static func troubles() async throws {
         reset()
@@ -463,6 +475,19 @@ final class Host: NSObject, NSApplicationDelegate {
         let cut = try await still.make(job(.tech) { $0.balance = true })
         await comes("nobody hears of it", within: 2) { isTold }
         expect(cut.project.sounds.count == 3 && cut.project.pieces.count == 7 && cut.report.notes.contains("The sound of 4 pieces could not be measured, so the volume there is as it was. Balance Project Audio can try again."), "a reader that stands still: \(cut.project.sounds.count) of \(cut.project.pieces.count), \(cut.report.notes)")
+
+        // Its reads wait behind those of another command, for longer than a piece may take. That is no standstill.
+        reset()
+        var second = AIEdit(style: .tech), isWrong = false
+        let turn = OSAllocatedUnfairLock(initialState: 0)
+        second.standstill = 0.3
+        second.stands = { isWrong = true }
+        second.measure = { url, start, duration, tracks in
+            if turn.withLock({ $0 += 1; return $0 }) == 1 { await otherCommand(for: 1.2) }
+            return await LevelMeter.read(url, from: start, duration: duration, tracks: tracks)
+        }
+        let patient = try await second.make(job(.tech) { $0.balance = true })
+        expect(patient.project.sounds.count == 7 && !isWrong, "behind another command's reads: \(patient.project.sounds.count) of 7 pieces measured, and the helper \(isWrong ? "hears" : "does not hear") of a standstill")
 
         // A drive that has gone, with a clip on it that was not heard yet.
         reset()
@@ -577,6 +602,15 @@ final class Host: NSObject, NSApplicationDelegate {
         let (still, stillJob) = fresh("still", { $0.standstill = 0.2 }) { _ in await standStill(); throw CancellationError() }
         let stands = await fault { _ = try await still.make(stillJob) }
         expect(stands == "Listening came to a standstill at “IMG_2 & \(mark)”. Choose Edit Tech again: what was heard so far is kept.", "nothing is heard any more: \(stands)")
+        // Another command reads for longer than a file may take, and this one's sound waits for that.
+        var isWrong = false
+        let (behind, behindJob) = fresh("behind", { $0.standstill = 0.1; $0.stands = { isWrong = true } }) { index in
+            if index == 0 { await otherCommand(for: 1.5); _ = await SoundReader.apart { _ in true } }
+            return hearing(footage[index])
+        }
+        let late = await fault { _ = try await behind.make(behindJob) }
+        expect(late == "" && !isWrong, "behind another command's reads: \(late)")
+        reset()
         // The system's reader says so by itself when it hands out nothing more. Then nobody waits for a second file.
         let asked = OSAllocatedUnfairLock(initialState: 0)
         let (mute, muteJob) = fresh("mute") { _ in asked.withLock { $0 += 1 }; SoundReader.isStuck = true; throw SoundReader.Standstill() }

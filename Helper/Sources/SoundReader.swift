@@ -8,8 +8,8 @@ import UniformTypeIdentifiers
 /// Reading waits on the system's decoder. Swift runs tasks on one thread per processor core, and when every one of those waits here
 /// the decoder never answers: the whole run stops. So a read gets another thread (`apart`). The system gives a program 64 of them,
 /// each track that is open takes one more while the system reads ahead in it, and with all 64 waiting nothing moves again. A film
-/// with seven tracks was enough for that, read for eight clips at once. So there are places for a number of open tracks, and a read
-/// that finds none waits for its turn (`places`).
+/// with seven tracks was enough for that, read for eight clips at once. So only so many may be in use, and a read that would take
+/// more waits for its turn (`places`).
 ///
 /// The system can also stop handing out sound for good. On macOS 27.2 about one read in some hundred thousand never came back, and
 /// after it none that had to be decoded in the same program. Up to 3.4.2 a balance then ran on until the helper was killed.
@@ -19,8 +19,8 @@ import UniformTypeIdentifiers
 /// The same fault can end the program instead. Both happen in the queue the system decodes with (`AudioQueue`), so sound that is not
 /// compressed is kept away from it (`PlainSound`). What is compressed has to pass through.
 enum SoundReader {
-    /// How many tracks may be open at once in the whole program.
-    static let places = 32
+    /// How many of the system's threads all reads together may take: each one for itself, and one for every track it opens.
+    static let places = 48
     /// How many seconds a read may go without being given anything. The checks set less.
     static var patience = 60.0
     /// Gets the next piece from the system. The checks put something in its place that does not come back.
@@ -45,13 +45,16 @@ enum SoundReader {
     static func check() throws { if isStuck { throw Standstill() } }
 
     private struct Read {
-        /// How many tracks it opens, and what starts it. That is gone once it has its places.
-        let tracks: Int
+        /// How many threads it takes, and what starts it. That is gone once it has its places.
+        let places: Int
         var start: (() -> Void)?
         /// How the one who waits for it is told that nothing comes.
         let giveUp: () -> Void
-        /// For how many turns of the clock it was given nothing, and whether anybody still waits for it.
-        var quiet = 0, isWanted = true
+        /// For how many turns of the clock it was given nothing. Nil until it runs: with every processor core at work the system lets it
+        /// wait for a thread, and that is no standstill.
+        var quiet: Int?
+        /// Whether anybody still waits for it.
+        var isWanted = true
     }
     private struct State {
         var reads = [Int: Read](), begun = 0, isStuck = false, clock: DispatchSourceTimer?
@@ -68,6 +71,7 @@ enum SoundReader {
         guard !Task.isCancelled else { return nil }
         let number = begin(tracks, giveUp: { said.finish() }) { number in
             DispatchQueue.global(qos: .userInitiated).async {
+                state.withLockUnchecked { $0.reads[number]?.quiet = 0 }
                 // The system's reader has to be gone before this counts as over: it was seen to stand still while it was cleared away.
                 let value = autoreleasepool { work { goesOn(number) } }
                 change { $0.reads[number] = nil }
@@ -87,7 +91,7 @@ enum SoundReader {
             guard !state.isStuck else { return nil }
             state.begun += 1
             let number = state.begun
-            state.reads[number] = Read(tracks: tracks, start: { start(number) }, giveUp: giveUp)
+            state.reads[number] = Read(places: tracks + 1, start: { start(number) }, giveUp: giveUp)
             if state.clock == nil {
                 // Turns are counted, and not the time of day: a Mac that was asleep, or too busy for this program, is not stuck.
                 let clock = DispatchSource.makeTimerSource(queue: clocks)
@@ -101,16 +105,16 @@ enum SoundReader {
     }
 
     /// Changes what is known of the reads, and starts those that have found their places by it. First come, first served, or a film
-    /// with many tracks would wait for the end of all the others. One with more tracks than there are places is read by itself.
+    /// with many tracks would wait for the end of all the others. One that takes more places than there are is read by itself.
     private static func change<Result>(_ work: (inout State) -> Result) -> Result {
         let (result, starts) = state.withLockUnchecked { state in
             let result = work(&state)
             if state.reads.isEmpty { state.clock?.cancel(); state.clock = nil }
-            var open = state.reads.values.reduce(0) { $0 + ($1.start == nil ? $1.tracks : 0) }, starts = [() -> Void]()
+            var taken = state.reads.values.reduce(0) { $0 + ($1.start == nil ? $1.places : 0) }, starts = [() -> Void]()
             for (number, read) in state.reads.sorted(by: { $0.key < $1.key }) {
                 guard let start = read.start else { continue }
-                guard open == 0 || open + read.tracks <= places else { break }
-                open += read.tracks
+                guard taken == 0 || taken + read.places <= places else { break }
+                taken += read.places
                 state.reads[number]!.start = nil
                 starts.append(start)
             }
@@ -130,9 +134,9 @@ enum SoundReader {
     /// One turn of the clock.
     private static func turn() {
         let waiting = state.withLockUnchecked { state -> [() -> Void] in
-            for (number, read) in state.reads where read.start == nil { state.reads[number]!.quiet += 1 }
+            for number in state.reads.keys { state.reads[number]!.quiet? += 1 }
             // The first turn may come right after the last piece.
-            guard state.reads.values.contains(where: { $0.quiet > 12 }) else { return [] }
+            guard state.reads.values.contains(where: { $0.quiet ?? 0 > 12 }) else { return [] }
             let waiting = state.reads.values.map(\.giveUp)
             state.clock?.cancel()
             (state.isStuck, state.reads, state.clock) = (true, [:], nil)
@@ -282,10 +286,12 @@ private final class PlainSound<Sample> {
     private let stored: Int, size: Int
 
     /// Nil for what has to be decoded: compressed sound, and also a track whose format changes, that is put together from several
-    /// pieces or plays at another speed, and one of more than two channels that are to be joined.
+    /// pieces or plays at another speed, and one of more than two channels that are to be joined. A camera's .mts too, which counts
+    /// time in its own steps and not in samples: it does not say here that its sound begins late, only the first piece does.
     init?(_ track: AVAssetTrack, channels: Int?) {
         guard let formats = track.formatDescriptions as? [CMFormatDescription], formats.count == 1, var from = formats[0].audioStreamBasicDescription,
               from.mFormatID == kAudioFormatLinearPCM, from.mFormatFlags & kAudioFormatFlagIsNonInterleaved == 0, from.mFramesPerPacket == 1, from.mBytesPerFrame > 0, from.mSampleRate > 0,
+              Double(track.naturalTimeScale) == from.mSampleRate,
               let piece = track.segments.last, !piece.isEmpty, track.segments.dropLast().allSatisfy(\.isEmpty), piece.timeMapping.source.duration == piece.timeMapping.target.duration
         else { return nil }
         (rate, stored, size, start) = (from.mSampleRate, Int(from.mChannelsPerFrame), Int(from.mBytesPerFrame), piece.timeMapping.target.start)
@@ -311,8 +317,13 @@ private final class PlainSound<Sample> {
 
     /// What a buffer holds, without so many seconds at its beginning and its end. Nil when nothing is left.
     func samples(_ content: [UInt8], without trims: (Double, Double)) -> [Sample]? {
-        // Where a stretch begins between two samples a part of one is marked. The decoder keeps that one, and so does this.
-        let first = Int(trims.0 * rate + 0.01), count = content.count / size - first - Int(trims.1 * rate + 0.01)
+        // Where a stretch begins between two samples a part of one is marked. The decoder keeps that one, and so does this. The part can
+        // be small: asked for in steps of 1/48,000 s, sound at 44.1 kHz is cut at every 160th of a sample.
+        let all = content.count / size
+        var first = Int(trims.0 * rate + 0.0001), last = Int(trims.1 * rate + 0.0001)
+        // A piece of a film written in fragments can say that it is longer than it is. The decoder leaves it whole then.
+        if first + last > all { (first, last) = (0, 0) }
+        let count = all - first - last
         guard count > 0 else { return nil }
         let samples = [Sample](unsafeUninitializedCapacity: count * stored) { space, filled in
             var length = UInt32(count * stored * MemoryLayout<Sample>.size)
