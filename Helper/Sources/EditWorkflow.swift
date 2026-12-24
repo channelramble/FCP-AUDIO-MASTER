@@ -29,8 +29,9 @@ struct AIEdit {
     /// Whether something else still needs Whisper when the listening is over.
     var keepsWhisper: @MainActor () -> Bool = { false }
     var ask: @MainActor (EditStyle, EditDialog.Subject, [EditJudge.Mind]) -> EditOptions? = { EditDialog.ask($0, $1, minds: $2) }
-    /// Opens the window in which a cut that was put down is looked over. Nil where there is none: then the project is made at once.
-    var opensReview: (@MainActor (URL) -> Void)?
+    /// Opens the window in which a cut that was put down is looked over, in front of everything when somebody has just asked for it. Nil
+    /// where there is none, and false when it does not open: then the project is made at once.
+    var opensReview: (@MainActor (URL, _ isWanted: Bool) -> Bool)?
     /// A cut that was looked over. The project is made of it, and nothing is read, asked or listened to.
     var making: URL?
     var reviews = EditReviews()
@@ -83,6 +84,8 @@ struct AIEdit {
         var mistake: String?
         /// The editor has been through all of it before it was made.
         var isLookedOver = false
+        /// Where the cut is kept that it was made of.
+        var cut: URL?
     }
 
     /// What an edit knows once it is decided what stays. All that is left to do from here takes a minute or two.
@@ -109,12 +112,15 @@ struct AIEdit {
         let awake = ProcessInfo.processInfo.beginActivity(options: .userInitiated, reason: style.title)
         defer { ProcessInfo.processInfo.endActivity(awake) }
         if let making { return try await deliver(from: making) }
-        let job: Job, copied: Data, key: String?, last: EditReviews.Last?, result: Result
+        let job: Job, copied: Data, key: String?, last: EditReviews.Last?
+        var result: Result, folder: URL?
         do { (job, copied, key, last) = try await prepare() } catch let error as CaptionError { throw CaptionError(Self.adapted(error.message)) }
         do {
             if job.options.again, let last {
-                try reviews.renew(last.folder, for: job, timeline: copied)
-                return try await look(over: last.folder, seconds: last.seconds)
+                let reviews = reviews
+                try await Task.detached { try reviews.renew(last.folder, for: job, timeline: last.found == .footage ? copied : nil) }.value
+                guard let said = try await look(over: last.folder, seconds: last.seconds, isWanted: true) else { throw CaptionError("The window with the picks could not be opened. They are kept. Choose \(style.title) again.") }
+                return said
             }
             var thought = try await think(job)
             // Kept also when nobody wants to look now: after a look at the project in Final Cut there may be a take to change. A cut is
@@ -126,12 +132,17 @@ struct AIEdit {
                         let review = EditReview(kept.shoot, phrases: kept.phrases, decided: kept.decision, style: style)
                         return (try reviews.keep(job, kept, review, style: style, timeline: copied, key: key), review.seconds)
                     }.value
-                    if job.options.review, opensReview != nil { return try await look(over: place, seconds: seconds) }
+                    folder = place
+                    if job.options.review, opensReview != nil {
+                        if let said = try await look(over: place, seconds: seconds) { return said }
+                        thought.notes.append("The window to look over the picks could not be opened. Choose \(style.title) on the same clips to try again.")
+                    }
                 } catch where !(error is CancellationError) {
                     if job.options.review { thought.notes.append("The picks could not be saved, so there was no window to look them over: \(error.localizedDescription)") }
                 }
             }
             result = try await build(job, thought)
+            result.cut = folder
         } catch is CancellationError { throw CaptionError("\(style.title) stopped. Nothing was changed, and what was heard so far is kept.") }
         guard let rehearsal else { return try await deliver(result, of: job) }
         try FileManager.default.createDirectory(at: rehearsal, withIntermediateDirectories: true)
@@ -150,17 +161,19 @@ struct AIEdit {
     }
 
     /// Opens the window in which the picks are looked over, and says so. Its first moment is not in the middle of a word somebody types,
-    /// nor over what another command is at: for half a minute it waits for a pause.
+    /// nor over what another command is at: for half a minute it waits for a pause. `isWanted` when somebody has just asked for it.
+    /// Nil when there can be no window.
     @MainActor
-    private func look(over place: URL, seconds: Double) async throws -> String {
-        var patience = 60
+    private func look(over place: URL, seconds: Double, isWanted: Bool = false) async throws -> String? {
+        var patience = isWanted ? 0 : 60
         while isBusy() || (patience > 0 && idle() < 2) {
             if !isBusy() { patience -= 1 }
             try await Task.sleep(nanoseconds: 500_000_000)
         }
         try Task.checkCancellation()
-        opensReview?(place)
-        return "\(style.title): \(EditReport.clock(seconds)) picked. Look it over, or press Make Project."
+        guard opensReview?(place, isWanted) == true else { return nil }
+        // Over an editor that fills the whole screen macOS shows no other program's window.
+        return "\(style.title): \(EditReport.clock(seconds)) picked. Look it over, or press Make Project." + (isWanted ? "" : " No window in sight? Choose \(style.title) again.")
     }
 
     /// Makes the project of a cut that was looked over, and hands it to Final Cut.
@@ -170,7 +183,7 @@ struct AIEdit {
         let reviews = reviews
         let cut = try await Task.detached { try reviews.open(place) }.value
         var result = try await build(cut.job, cut.thought, looked: cut.review)
-        result.isLookedOver = true
+        (result.isLookedOver, result.cut) = (true, place)
         return try await deliver(result, of: cut.job)
     }
 
@@ -194,7 +207,8 @@ struct AIEdit {
         try Task.checkCancellation()
         // What is decided on this Mac alone was learned from videos made at the desk. For a day out it would be a guess.
         if style == .vlog { minds.removeAll { $0 == .own } }
-        guard !minds.isEmpty else { throw CaptionError(Self.nobody(EditJudge.standings)) }
+        // The last picks can be opened again without asking anybody.
+        guard !minds.isEmpty || last != nil else { throw CaptionError(Self.nobody(EditJudge.standings)) }
         let subject = EditDialog.Subject(name: job.name, clips: job.shoot.recordings.count, seconds: job.shoot.seconds, isWhole: isWhole, left: job.shoot.left, takes: takes, last: last)
         guard let options = ask(style, subject, minds) else { throw Cancelled() }
         job.options = options
@@ -264,7 +278,7 @@ struct AIEdit {
                       form: EditLibrary.description(in: application), hasTitle: EditLibrary.hasTitle(for: edition))
         // Without a window for it nobody could open the last cut again.
         let key = EditReviews.key(style, shoot, files: files, language: language)
-        return (job, Self.estimate(shoot, files: files, language: language), key, opensReview == nil ? nil : reviews.last(key))
+        return (job, Self.estimate(shoot, files: files, language: language), key, opensReview == nil ? nil : reviews.last(key, style, project: project, library: home.library))
     }
 
     /// "the file of IMG_1", "the files of IMG_1, IMG_2, IMG_3 and 4 more clips".
@@ -332,10 +346,13 @@ struct AIEdit {
         case nil: break
         }
         if editor.isRunning() { status("\(style.title): handing “\(result.project.name)” to Final Cut…") }
+        // Whoever has this project open and chooses the command again finds the picks it was made of.
+        if let cut = result.cut { reviews.made(result.project.name, in: cut) }
         let end = await EditLibrary.hand(file, result.project.name, to: home, through: editor)
         if let kept = Self.kept(end, shown) { return undelivered(kept.why, kept.what) }
         let whole = zip(job.shoot.recordings, result.report.shoot.recordings).filter { !$0.isMute && $1.isMute }.count
         return "“\(result.project.name)” is ready: \(length). It is in the event “\(home.event)”." + (whole > 0 ? " \(MixReport.count(whole, "clip")) could not be heard and \(whole == 1 ? "is" : "are") whole." : "")
+            + (result.isLookedOver ? " To change a pick, open it and choose \(style.title)." : "")
     }
 
     /// What kept the project from coming in, and what helps. Nil when it is there. `folder` is where its file lies.
@@ -355,11 +372,11 @@ struct AIEdit {
     /// A project file that names no library. How it is to be taken in stays the same.
     static func homeless(_ document: String) -> String { document.replacingOccurrences(of: #"\n[ \t]*<option key="library location"[^>]*/>"#, with: "", options: .regularExpression) }
 
-    private enum Missing { case library, footage }
+    enum Missing { case library, footage }
 
     /// What the new project needs and is no longer there. In place of a library that has gone Final Cut would make a new one,
     /// and a file that has gone could bring up an alert.
-    private static func missing(_ job: Job) async -> Missing? {
+    static func missing(_ job: Job) async -> Missing? {
         let files = FileManager.default
         guard files.fileExists(atPath: job.home.library.path) else { return .library }
         return Set(job.files).contains { !files.fileExists(atPath: $0.path) } ? .footage : nil
@@ -393,7 +410,7 @@ struct AIEdit {
 
     /// Leaves something to the main thread. While one of the helper's windows is open, neither tasks nor the main queue get a turn
     /// there, but the run loop does (see `Notice`): an edit does not stand still because somebody is choosing a font.
-    private static func later(_ work: @escaping @MainActor () -> Void) {
+    nonisolated static func later(_ work: @escaping @MainActor () -> Void) {
         CFRunLoopPerformBlock(CFRunLoopGetMain(), CFRunLoopMode.commonModes.rawValue) { MainActor.assumeIsolated(work) }
         CFRunLoopWakeUp(CFRunLoopGetMain())
     }
@@ -483,7 +500,8 @@ struct AIEdit {
     }
 
     /// Hears every file once. What was heard is kept, so another edit of the same footage starts where this one stops.
-    private func listen(_ job: Job) async throws -> [String: EditHearing] {
+    /// The files with an empty sound track are named in `empty`.
+    private func listen(_ job: Job, empty: inout Set<String>) async throws -> [String: EditHearing] {
         let needed = Self.parts(job.shoot), whisper = Self.hasWhisper(for: language)
         typealias Item = (identifier: String, name: String, file: URL, key: String?, length: Double)
         var heard = [String: EditHearing](), waiting = [Item]()
@@ -548,6 +566,7 @@ struct AIEdit {
                 // The system hands out no more sound, and does not begin again in this program. Every file from here on would count as
                 // one that cannot be read, and would be in the video whole.
                 if SoundReader.isStuck { throw CaptionError("Listening came to a standstill at “\(item.name)”. Choose \(style.title) again: what was heard so far is kept.") }
+                if error is EditListener.NoSound { empty.insert(item.identifier) }
                 // One file that cannot be read does not stop the rest. It stays whole. So does one that is never done, but after a
                 // second one of that kind nothing in this program will be heard any more.
                 why = error.localizedDescription
@@ -574,13 +593,14 @@ struct AIEdit {
     func think(_ job: Job) async throws -> Thought {
         // Read first: without it nothing can be decided, and that is better known before the listening than after.
         let mind = job.options.mind, guide = mind == .own ? "" : try EditJudge.guide(style, note: job.options.note)
-        let heard = try await listen(job)
+        var empty = Set<String>()
+        let heard = try await listen(job, empty: &empty)
         try Task.checkCancellation()
         var shoot = job.shoot
         var phrases = [EditPhrase](), notes = [String](), unheard = [Int]()
         for index in shoot.recordings.indices where !shoot.recordings[index].isMute {
             guard let hearing = heard[shoot.recordings[index].asset.identifier] else {
-                notes.append("“\(shoot.recordings[index].name)” could not be listened to and is in the video whole.")
+                notes.append("“\(shoot.recordings[index].name)” \(empty.contains(shoot.recordings[index].asset.identifier) ? "has a sound track with nothing on it" : "could not be listened to") and is in the video whole.")
                 shoot.recordings[index].isMute = true
                 unheard.append(index)
                 continue
@@ -593,6 +613,7 @@ struct AIEdit {
         var decision = try await decide(mind, guide: guide, transcript: transcript, text: text)
         try Task.checkCancellation()
         decision.tidy(phrases)
+        if style == .tech, mind != .own { decision.beginWithLines(phrases) }
         // Not with its lines named by the rules on this Mac: those were found the way this corrects.
         if style == .tech { decision.retakes = EditTakes.retakes(phrases, decision, once: mind == .own ? [] : decision.once.map(\.ids)) }
         // A teaser is a glimpse. One that runs on is a beginning told twice. It is only suggested then, as is one nobody asked for.
@@ -667,7 +688,7 @@ struct AIEdit {
         // One with a mistake stays here. The cut is not lost over it: the report still says what goes and what stays.
         var mistake: String?
         do { try EditLibrary.check(document, against: job.form) } catch { mistake = error.localizedDescription }
-        let report = EditReport(project: job.project, name: job.name, event: job.home.event, style: style, mind: thought.mind, shoot: shoot, phrases: phrases, decision: decision, pieces: project.pieces, leaveCuts: job.options.leaveCuts, notes: notes)
+        let report = EditReport(project: job.project, name: job.name, event: job.home.event, style: style, mind: thought.mind, shoot: shoot, phrases: phrases, decision: decision, pieces: project.pieces, leaveCuts: job.options.leaveCuts, notes: notes, looked: looked)
         return Result(project: project, report: report, document: document, mistake: mistake)
     }
 

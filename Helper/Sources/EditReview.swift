@@ -20,16 +20,17 @@ struct EditReview {
         var kind: Kind
         /// Its takes, by the numbers of their phrases. A shot and a clip without sound have none.
         var line: EditLine
-        /// The takes that somebody could use, among them the one it was picked with. The others are false starts.
+        /// The takes that somebody could use, among them the one that stands for it. The others are false starts.
         var usable = [Int]()
+        /// The take that stands for the line: the one that was picked, or the last good one of a line that went. Where that one was shot,
+        /// the line is in the video.
+        var home = 0
         var recording: Int
-        /// Where in the recording it is: the take that was picked, or the last one of a line that went.
+        /// Where in the recording the take is that stands for it.
         var stretch: EditStretch
         /// Nobody says a word in the whole clip.
         var isWordless = false
 
-        /// The take that stands for the line. Where that one was shot, the line is in the video.
-        var home: Int { line.picked ?? max(0, line.takes.count - 1) }
         var wasPicked: Bool { kind == .mute || line.picked != nil }
     }
 
@@ -46,7 +47,7 @@ struct EditReview {
             case twice
         }
         var kind: Kind
-        /// In order. Lines that belong together are one place.
+        /// In order. Lines that belong together are one place, and no line is in two.
         var rows: [Int]
     }
 
@@ -80,6 +81,9 @@ struct EditReview {
     private let known: [Int: EditPhrase]
     /// The row of every phrase.
     let place: [Int: Int]
+    /// For every row whether somebody may want it back when it is gone: a line that was finished, one that was named, or a clip in which
+    /// nobody speaks. The rest are false starts and "um", and there are hundreds of them.
+    let matters: [Bool]
 
     /// `kept` are the rows and the changes of a cut that was put away (`EditReviews`). The rows are kept with it, because another version
     /// of the helper may put the same phrases together in another way.
@@ -89,6 +93,8 @@ struct EditReview {
         rows = kept?.rows ?? Self.rows(shoot, phrases, decided, style)
         place = Dictionary(rows.enumerated().flatMap { number, row in row.line.ids.map { ($0, number) } }, uniquingKeysWith: { first, _ in first })
         places = Self.places(rows, place, phrases, decided, style)
+        let named = Set(decided.once.flatMap(\.ids).compactMap { [place] in place[$0] })
+        matters = rows.enumerated().map { [known] number, row in named.contains(number) && !row.wasPicked || (row.kind == .shot && row.isWordless) || Self.isFinished(row, known) }
         picks = Choices(takes: rows.map(\.home), on: rows.map(\.wasPicked), opening: decided.opening)
         choices = kept?.choices.flatMap { [rows] in $0.takes.count == rows.count && $0.on.count == rows.count ? $0 : nil } ?? picks
     }
@@ -102,23 +108,26 @@ struct EditReview {
     private static func rows(_ shoot: EditShoot, _ phrases: [EditPhrase], _ decided: EditDecision, _ style: EditStyle) -> [Row] {
         let known = Dictionary(phrases.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         var lines = EditTakes.lines(phrases, keep: decided.keep, once: decided.once.map(\.ids), style), noises = [[Int]](), isOpen = false
-        if style == .vlog { lines = talks(lines, phrases, decided) } else { breathe(&lines, phrases, decided) }
-        let taken = Set(lines.flatMap(\.ids)), usable = EditTakes.usable(lines, phrases)
-        func row(_ kind: Row.Kind, _ line: EditLine, _ usable: [Int]) -> Row? {
-            var row = Row(kind: kind, line: line, usable: usable, recording: 0, stretch: EditStretch(start: 0, end: 0))
+        if style == .vlog { lines = talks(lines, phrases, decided) } else {
+            lines = sentences(lines, phrases, decided)
+            breathe(&lines, phrases, decided)
+        }
+        let taken = Set(lines.flatMap(\.ids)), usable = EditTakes.usable(lines, phrases), homes = EditTakes.homes(lines, phrases)
+        func row(_ kind: Row.Kind, _ line: EditLine, _ usable: [Int], _ home: Int) -> Row? {
+            var row = Row(kind: kind, line: line, usable: usable, home: home, recording: 0, stretch: EditStretch(start: 0, end: 0))
             let said = line.takes[row.home].compactMap { known[$0] }
             guard let first = said.first, let last = said.last else { return nil }
             (row.recording, row.stretch) = (first.recording, EditStretch(start: first.stretch.start, end: last.stretch.end))
             return row
         }
-        var out = zip(lines, usable).compactMap { row(.line, $0, $1) }
+        var out = lines.indices.compactMap { row(.line, lines[$0], usable[$0], homes[$0]) }
         // Sounds that stay, together as long as no word comes between them.
         for phrase in phrases {
             guard phrase.isSilent, decided.keep.contains(phrase.id), !taken.contains(phrase.id) else { isOpen = isOpen && phrase.isSilent; continue }
             if isOpen, let last = noises.last?.last.flatMap({ known[$0] }), last.recording == phrase.recording { noises[noises.count - 1].append(phrase.id) } else { noises.append([phrase.id]) }
             isOpen = true
         }
-        out += noises.compactMap { row(.noise, EditLine(takes: [$0], picked: 0), [0]) }
+        out += noises.compactMap { row(.noise, EditLine(takes: [$0], picked: 0), [0], 0) }
         // Where nobody speaks for a while. What is so short that it stays as a pause is no shot.
         let spoken = Dictionary(grouping: phrases.filter { !$0.isSilent || decided.keep.contains($0.id) }, by: \.recording)
         for (index, recording) in shoot.recordings.enumerated() {
@@ -132,6 +141,23 @@ struct EditReview {
             }
         }
         return out.sorted { ($0.recording, $0.stretch.start) < ($1.recording, $1.stretch.start) }
+    }
+
+    /// Puts a sentence together that was said with a pause in the middle: phrases end at every third of a second without a sound, and
+    /// "i5", "9th" and "gen, nice." are no lines. What breaks off stays by itself, because it may be the one word too many, and so does
+    /// everything that was said more than once.
+    private static func sentences(_ lines: [EditLine], _ phrases: [EditPhrase], _ decided: EditDecision) -> [EditLine] {
+        let spoken = phrases.filter { !$0.isSilent }, place = Dictionary(spoken.enumerated().map { ($0.element.id, $0.offset) }, uniquingKeysWith: { first, _ in first })
+        let named = Dictionary(decided.once.enumerated().flatMap { number, cut in cut.ids.map { ($0, number) } }, uniquingKeysWith: { first, _ in first }), pause = EditRhythm.of(.tech).pause
+        var out = [EditLine]()
+        for line in lines {
+            guard line.takes.count == 1, let before = out.last, before.takes.count == 1, (before.picked == nil) == (line.picked == nil), let last = before.ids.last, let next = line.ids.first,
+                  let one = place[last], let other = place[next], other == one + 1, spoken[one].recording == spoken[other].recording, spoken[other].stretch.start - spoken[one].stretch.end <= pause,
+                  !EditWords.endsSentence(spoken[one].text), !EditTakes.breaksOff(spoken[one].text), named[last] == named[next],
+                  let first = before.ids.first.flatMap({ place[$0] }), let end = line.ids.last.flatMap({ place[$0] }), spoken[end].stretch.end - spoken[first].stretch.start <= EditTakes.longest else { out.append(line); continue }
+            out[out.count - 1].takes[0] += line.takes[0]
+        }
+        return out
     }
 
     /// Gives the sounds that were picked to the line they are heard with, a laugh or a breath right after it or before it. They go when the
@@ -177,25 +203,29 @@ struct EditReview {
     }
 
     private static func places(_ rows: [Row], _ place: [Int: Int], _ phrases: [EditPhrase], _ decided: EditDecision, _ style: EditStyle) -> [Place] {
-        func among(_ ids: [Int], picked: Bool) -> [Int] { Set(ids.compactMap { place[$0] }).filter { rows[$0].wasPicked == picked }.sorted() }
-        var out = decided.once.map { Place(kind: .once($0.why), rows: among($0.ids, picked: false)) } + decided.careful.map { Place(kind: .personal($0.why), rows: among($0.ids, picked: true)) }
+        // Nobody wants to be asked about a line two times. It is at one place, for the reason that weighs most.
+        var out = [Place](), taken = Set<Int>()
+        func among(_ ids: [Int], picked: Bool) -> [Int] { Set(ids.compactMap { place[$0] }).filter { rows[$0].wasPicked == picked && !taken.contains($0) }.sorted() }
+        func add(_ kind: Place.Kind, _ rows: [Int]) { out.append(Place(kind: kind, rows: rows)); taken.formUnion(rows) }
+        for cut in decided.careful { add(.personal(cut.why), among(cut.ids, picked: true)) }
+        for (one, other) in EditTakes.doubles(phrases, keep: decided.keep, style) {
+            guard let first = place[one], let second = place[other], first != second, !taken.contains(first), !taken.contains(second) else { continue }
+            add(.twice, [min(first, second), max(first, second)])
+        }
+        for cut in decided.once { add(.once(cut.why), among(cut.ids, picked: false)) }
         // Close calls that follow each other in the video are one.
         var last: Int?
         for number in among(decided.unsure.filter(decided.keep.contains), picked: true) {
             if let last, !rows[(last + 1)..<number].contains(where: \.wasPicked), rows[last].recording == rows[number].recording { out[out.count - 1].rows.append(number) } else { out.append(Place(kind: .close, rows: [number])) }
             last = number
         }
-        for (one, other) in EditTakes.doubles(phrases, keep: decided.keep, style) {
-            guard let first = place[one], let second = place[other], first != second else { continue }
-            out.append(Place(kind: .twice, rows: [min(first, second), max(first, second)]))
-        }
         return out.filter { !$0.rows.isEmpty }.sorted { $0.rows[0] < $1.rows[0] }
     }
 
     /// Whether a line that went is a finished one that says something, and not a false start or a scrap.
-    func isFinished(_ row: Int) -> Bool {
-        guard rows[row].kind == .line else { return false }
-        let text = words(row, take: rows[row].home)
+    private static func isFinished(_ row: Row, _ known: [Int: EditPhrase]) -> Bool {
+        guard row.kind == .line, row.line.takes.indices.contains(row.home) else { return false }
+        let text = row.line.takes[row.home].compactMap { known[$0]?.text }.filter { !$0.isEmpty }.joined(separator: " ")
         return text.split(separator: " ").count >= 4 && !EditTakes.breaksOff(text)
     }
 
@@ -210,13 +240,13 @@ struct EditReview {
 
     func isOn(_ row: Int) -> Bool { choices.on[row] }
 
-    /// Puts rows into the video or takes them out. A line comes back with the take it had, and with all of it.
-    mutating func set(_ numbers: [Int], isOn: Bool) {
+    /// Puts rows into the video or takes them out. A line comes back as it was: with the take it had, and without what was left out of it.
+    mutating func set(_ numbers: [Int], isOn: Bool) { set(Dictionary(numbers.map { ($0, isOn) }, uniquingKeysWith: { first, _ in first })) }
+
+    /// The same for rows of which some are to be in the video and others are not. It is one change.
+    mutating func set(_ rows: [Int: Bool]) {
         var new = choices
-        for row in numbers where new.on[row] != isOn {
-            new.on[row] = isOn
-            new.without.subtract(rows[row].line.ids)
-        }
+        for (row, isOn) in rows { new.on[row] = isOn }
         take(new)
     }
 
@@ -230,7 +260,6 @@ struct EditReview {
             new.opening = isGlimpse(opening) ? opening : []
         }
         (new.takes[row], new.on[row]) = (number, true)
-        new.without.subtract(rows[row].line.ids)
         take(new)
     }
 
@@ -266,10 +295,9 @@ struct EditReview {
         new.opening = ids
         for row in Set(ids.compactMap { place[$0] }) {
             guard let number = rows[row].line.takes.firstIndex(where: { !Set($0).isDisjoint(with: ids) }) else { continue }
-            if !new.on[row] || new.takes[row] != number { new.without.subtract(rows[row].line.ids) }
             (new.takes[row], new.on[row]) = (number, true)
-            new.without.subtract(ids)
         }
+        new.without.subtract(ids)
         take(new)
         return true
     }
@@ -362,13 +390,32 @@ struct EditReview {
         return EditPlanner.joined(EditPlanner.opening(shoot, phrases: phrases, decision: decision, rhythm: rhythm), EditPlanner.pieces(shoot, phrases: phrases, decision: decision, rhythm: rhythm, leaveCuts: leaveCuts))
     }
 
-    /// The video as it is played: its pieces, and where each row that is in it begins, in seconds.
+    /// The video as it is played: its pieces, and where each row that is in it begins and ends, in seconds.
     struct Run {
         var pieces = [EditPiece]()
-        var begins = [Double?]()
+        var begins = [Double?](), ends = [Double?]()
         var seconds = 0.0
         /// The rows in the order they are heard.
         var order = [(begin: Double, row: Int)]()
+
+        /// The stretches of the footage that are still to come from a moment on, the one that is being played from there.
+        private func rest(from moment: Double, _ fps: Double) -> [(recording: Int, first: Int, end: Int)] {
+            var frames = max(0, Int(moment * fps)), out = [(recording: Int, first: Int, end: Int)]()
+            for piece in pieces where piece.isOn && piece.frames > 0 {
+                if frames >= piece.frames { frames -= piece.frames; continue }
+                out.append((piece.recording, piece.first + frames, piece.end))
+                frames = 0
+            }
+            return out
+        }
+
+        /// Whether this video ends as another one does from a moment of that one on. Then a change was about something that is over, and what
+        /// is being played can go on.
+        func ends(like other: Run, from moment: Double, fps: Double) -> Bool {
+            let rest = other.rest(from: moment, fps), own = pieces.filter { $0.isOn && $0.frames > 0 }.suffix(rest.count)
+            guard let first = rest.first, own.count == rest.count else { return rest.isEmpty }
+            return own.first.map { $0.recording == first.recording && $0.end == first.end && $0.first <= first.first } == true && zip(own, rest).dropFirst().allSatisfy { ($0.recording, $0.first, $0.end) == $1 }
+        }
 
         /// The row that is heard at a moment. Before the first line it is none.
         func row(at moment: Double) -> Int? {
@@ -387,20 +434,23 @@ struct EditReview {
     }
 
     private func run(_ pieces: [EditPiece]) -> Run {
-        var out = Run(pieces: pieces, begins: [Double?](repeating: nil, count: rows.count)), at = 0
+        var out = Run(pieces: pieces, begins: [Double?](repeating: nil, count: rows.count), ends: [Double?](repeating: nil, count: rows.count)), at = 0
         let wordless = Dictionary(grouping: rows.indices.filter { [.shot, .mute].contains(rows[$0].kind) && isOn($0) }, by: { rows[$0].recording })
         for piece in pieces where piece.isOn {
             defer { at += piece.frames }
             guard !piece.isOpening else { continue }
             for (phrase, begin) in zip(piece.phrases, piece.begins) {
-                guard let row = place[phrase], out.begins[row] == nil else { continue }
-                out.begins[row] = Double(at + max(0, begin - piece.first)) / shoot.fps
+                guard let row = place[phrase] else { continue }
+                let end = known[phrase].map { min(Double(piece.end), shoot.place(of: $0.stretch.end, in: piece.recording)) } ?? Double(piece.end)
+                if out.begins[row] == nil { out.begins[row] = Double(at + max(0, begin - piece.first)) / shoot.fps }
+                out.ends[row] = max(out.ends[row] ?? 0, (Double(at) + end - Double(piece.first)) / shoot.fps)
             }
             // A shot can lie in a piece with lines, between two of them.
             guard piece.stands == nil else { continue }
             for row in wordless[piece.recording] ?? [] where out.begins[row] == nil {
-                let first = rows[row].kind == .mute ? Double(piece.first) : shoot.place(of: rows[row].stretch.start, in: piece.recording)
-                if first < Double(piece.end), shoot.place(of: rows[row].stretch.end, in: piece.recording) > Double(piece.first) { out.begins[row] = (Double(at) + max(0, first - Double(piece.first))) / shoot.fps }
+                let first = rows[row].kind == .mute ? Double(piece.first) : shoot.place(of: rows[row].stretch.start, in: piece.recording), last = rows[row].kind == .mute ? Double(piece.end) : shoot.place(of: rows[row].stretch.end, in: piece.recording)
+                guard first < Double(piece.end), last > Double(piece.first) else { continue }
+                (out.begins[row], out.ends[row]) = ((Double(at) + max(0, first - Double(piece.first))) / shoot.fps, (Double(at) + min(last, Double(piece.end)) - Double(piece.first)) / shoot.fps)
             }
         }
         out.seconds = Double(at) / shoot.fps

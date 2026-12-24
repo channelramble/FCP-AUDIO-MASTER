@@ -129,13 +129,23 @@ enum EditTakes {
     /// Whether a text stops in the middle of a word or a thought.
     static func breaksOff(_ text: String) -> Bool { ["-", "–", "—", "...", "…"].contains(where: text.hasSuffix) }
 
+    /// The take that stands for each line: the one that was picked. Of a line that went it is the last one that came to something. A few
+    /// words that broke off after it would hide it otherwise.
+    static func homes(_ lines: [EditLine], _ phrases: [EditPhrase]) -> [Int] {
+        let known = Dictionary(phrases.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        return lines.map { line in
+            if let picked = line.picked { return picked }
+            let texts = line.takes.map { $0.compactMap { known[$0]?.text }.filter { !$0.isEmpty }.joined(separator: " ") }
+            return texts.lastIndex { !breaksOff($0) && $0.split(separator: " ").count >= 3 } ?? max(0, line.takes.count - 1)
+        }
+    }
+
     /// For each line the takes that somebody could use in place of the one that stands for it: most of its words are in them, or a good
     /// deal of them and the sentence comes to its end. Everything else is a try that was given up, also where the recognizer wrote no
     /// dash. Of 52 takes the author had put in the place of the one that was picked, 48 pass.
     static func usable(_ lines: [EditLine], _ phrases: [EditPhrase]) -> [[Int]] {
         let spoken = Dictionary(said(phrases, keep: []).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        return lines.map { line in
-            let home = line.picked ?? line.takes.count - 1
+        return zip(lines, homes(lines, phrases)).map { line, home in
             guard line.takes.count > 1 else { return [0] }
             let text = line.takes[home].compactMap { spoken[$0] }, words = text.flatMap(\.words), weights = text.flatMap(\.weights), whole = weights.reduce(0, +)
             return line.takes.indices.filter { take in

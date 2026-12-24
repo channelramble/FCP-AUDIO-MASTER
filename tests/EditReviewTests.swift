@@ -15,6 +15,11 @@ import AppKit
         usable()
         doubles()
         rows()
+        homes()
+        sentences()
+        onePlaceEach()
+        goingOn()
+        firstLines()
         talks()
         order()
         inARow()
@@ -129,7 +134,7 @@ import AppKit
         expect(review.rows.map(\.line.picked) == [1, 0, 0, 0, nil, nil, nil, nil] && review.choices.on == [true, true, true, true, false, false, true, false], "what is in the video: \(review.choices.on)")
         expect(review.places == [.init(kind: .close, rows: [2]), .init(kind: .personal("a phone number"), rows: [3]), .init(kind: .once("an opinion"), rows: [4])], "places worth a look: \(review.places)")
         expect(review.words(0) == "This is the lamp." && review.words(0, take: 0) == "This is the lamp-" && review.words(1) == "" && review.words(4) == "I would never buy it.", "their words")
-        expect(review.rows[0].usable == [1] && review.isFinished(4) && !review.isFinished(1) && !review.isFinished(5), "one broke off: \(review.rows[0].usable)")
+        expect(review.rows[0].usable == [1] && review.matters[4] && !review.matters[1] && !review.matters[5], "one broke off: \(review.rows[0].usable)")
         expect(review.rows.map(\.isWordless) == [false, false, false, false, false, false, true, true] && review.rows[5].stretch.end == 60 && review.rows[7].recording == 2 && review.rows[7].stretch.length == 12, "shots without a word: \(review.rows[5].stretch) \(review.rows[7].stretch)")
         // Untouched, it is what was decided.
         let plain = EditPlanner.pieces(review.shoot, phrases: review.phrases, decision: review.decided, rhythm: .of(.tech), leaveCuts: true)
@@ -155,6 +160,92 @@ import AppKit
         expect(review.pieces() == plain, "untouched, it is what was decided")
     }
 
+    /// Of a line that went the last good take stands for it, also when a few words were said again after it.
+    static func homes() {
+        let phrases = said(["The battery lasts for two days.", "The battery lasts for two whole days.", "The battery lasts-"]) + said(["Now the camera, which is really good."], in: 1, from: 4)
+        let review = EditReview(shoot([12, 12]), phrases: phrases, decided: decided([4]), style: .tech)
+        expect(review.rows.map(\.line.takes) == [[[1], [2], [3]], [[4]]] && review.rows[0].home == 1 && review.words(0) == "The battery lasts for two whole days.", "the one that came to something: \(review.rows[0])")
+        expect(review.rows[0].usable == [0, 1] && review.matters[0] && !review.isOn(0), "and it is a line that somebody may miss: \(review.rows[0].usable)")
+        var back = review
+        back.set([0], isOn: true)
+        expect(played(back) == [2, 4], "it comes back with that one: \(played(back))")
+        back.choose(0, for: 0)
+        expect(played(back) == [1, 4], "or with another one: \(played(back))")
+        // With nothing but scraps it is the last one.
+        let scraps = EditReview(shoot([20]), phrases: said(["So the-", "So the-"]), decided: decided([]), style: .tech)
+        expect(scraps.rows.first.map { $0.home == $0.line.takes.count - 1 } == true && !scraps.matters[0], "scraps: \(scraps.rows.map(\.line.takes))")
+    }
+
+    /// A sentence with a pause in it is one line. What broke off, what was said again and what went for another reason is not.
+    static func sentences() {
+        func rows(_ lines: [String], _ keep: [Int], pause: Double = 0.5, _ change: (inout EditDecision) -> Void = { _ in }) -> [[[Int]]] {
+            EditReview(shoot([100]), phrases: said(lines, pause: pause), decided: decided(keep, change), style: .tech).rows.filter { $0.kind == .line }.map(\.line.takes)
+        }
+        let parted = ["This one has the", "i5", "and the other one an i7.", "Both are quiet."]
+        expect(rows(parted, [1, 2, 3, 4]) == [[[1, 2, 3]], [[4]]], "one sentence: \(rows(parted, [1, 2, 3, 4]))")
+        expect(rows(parted, [1, 2, 3, 4], pause: 2) == [[[1]], [[2]], [[3]], [[4]]], "with long pauses it is several: \(rows(parted, [1, 2, 3, 4], pause: 2))")
+        expect(rows(parted, [1, 3, 4]) == [[[1]], [[2], [3]], [[4]]], "of which one went: \(rows(parted, [1, 3, 4]))")
+        expect(rows(["This one has the-", "and the other one an i7."], [1, 2]) == [[[1]], [[2]]], "one that broke off: \(rows(["This one has the-", "and the other one an i7."], [1, 2]))")
+        let named = rows(["I will tell you", "a story about my uncle", "and his boat in Denmark."], [], { $0.once = [.init(ids: [1, 2], why: "a story")] })
+        expect(named == [[[1, 2]], [[3]]], "what was named stays apart: \(named)")
+        let long = rows((0..<12).map { "word\($0) and three\($0) more\($0) of\($0) them\($0) here\($0)" }, Array(1...12))
+        expect(long.count >= 2 && long.joined().joined().sorted() == Array(1...12) && long.allSatisfy { $0[0].count <= 8 }, "no longer than a quarter of a minute: \(long)")
+    }
+
+    /// Nobody is asked about a line two times.
+    static func onePlaceEach() {
+        let phrases = said(["Call me on five five five one two three.", "The box says studio sound.", "It is a very good box for the money.", "It is a very good box for the money, really.", "Nobody needs to know this at all."])
+        let review = EditReview(shoot([30]), phrases: phrases, decided: decided([1, 2, 3, 4]) { ($0.unsure, $0.careful, $0.once) = ([1, 2, 3], [.init(ids: [1], why: "a phone number")], [.init(ids: [5, 2], why: "nobody asked")]) }, style: .tech)
+        expect(review.places == [.init(kind: .personal("a phone number"), rows: [0]), .init(kind: .close, rows: [1]), .init(kind: .twice, rows: [2, 3]), .init(kind: .once("nobody asked"), rows: [4])], "each line at one place: \(review.places)")
+        let rows = review.places.flatMap(\.rows)
+        expect(Set(rows).count == rows.count, "no line at two")
+    }
+
+    /// Whether what is being played can go on after a change.
+    static func goingOn() {
+        let phrases = said(["This is the lamp.", "It costs forty dollars.", "I like it a lot.", "And that is it for today."], pause: 2)
+        var review = EditReview(shoot([30]), phrases: phrases, decided: decided([1, 2, 3, 4]), style: .tech)
+        let before = review.run(), fps = 30.0
+        func ends(_ row: Int) -> Double { before.ends[row] ?? 0 }
+        review.set([1], isOn: false)
+        let after = review.run()
+        expect(after.ends(like: before, from: ends(1) + 0.2, fps: fps), "the line is over, and what comes is the same")
+        expect(!after.ends(like: before, from: ends(1) - 0.3, fps: fps) && !after.ends(like: before, from: 0, fps: fps), "it is still being heard, or still to come")
+        expect(before.ends(like: before, from: 0, fps: fps) && before.ends(like: before, from: 1000, fps: fps), "nothing has changed, or it is over")
+        review.undo()
+        review.set([3], isOn: false)
+        expect(!review.run().ends(like: before, from: ends(1), fps: fps), "a later one went")
+        // In the middle of a piece: two lines without a cut between them, of which the first one went.
+        let near = said(["This is the lamp.", "It costs forty dollars.", "I like it a lot."], pause: 0.5)
+        var joined = EditReview(shoot([30]), phrases: near, decided: decided([1, 2, 3]), style: .tech)
+        let whole = joined.run()
+        joined.set([0], isOn: false)
+        expect(whole.pieces.count == 1 && joined.run().ends(like: whole, from: (whole.ends[1] ?? 0) - 0.4, fps: fps), "the rest of a piece: \(whole.pieces.count)")
+        joined.pause(.short)
+        expect(!joined.run().ends(like: whole, from: (whole.ends[1] ?? 0) - 0.4, fps: fps), "with other pauses it is another one")
+    }
+
+    /// Every stretch begins with a line that says something, and a few words are no cut that anybody misses.
+    static func firstLines() {
+        func phrase(_ id: Int, _ text: String, _ start: Double, _ end: Double, in recording: Int = 0) -> EditPhrase {
+            EditPhrase(id: id, recording: recording, stretch: EditStretch(start: start, end: end), words: text.split(separator: " ").map { SpokenWord(text: String($0), start: start, end: end) }, before: 1, after: 1, level: 0, peak: 0)
+        }
+        let phrases = [phrase(1, "Ooh!", 1, 1.5), phrase(2, "", 1.7, 1.9), phrase(3, "This is the lamp I bought.", 5, 7), phrase(4, "Nice.", 8, 8.6), phrase(5, "God.", 30, 30.7), phrase(6, "Is it any good at all?", 31, 33), phrase(7, "Yes.", 50, 50.5),
+                       phrase(8, "Alright then.", 0.5, 1.4, in: 1), phrase(9, "So.", 1, 1.6, in: 2), phrase(10, "Wow.", 1, 1.6, in: 3)]
+        var decision = decided(Array(1...10)) { ($0.opening, $0.openings, $0.hold, $0.unsure) = ([9], [5, 3], [10: 4], [1, 3]) }
+        decision.beginWithLines(phrases)
+        expect(decision.keep == [3, 4, 6, 7, 8, 9, 10], "a scrap at the beginning of a clip goes, with its breath, and one after a long gap: \(decision.keep.sorted())")
+        expect(decision.openings == [3] && decision.unsure == [3], "and nothing names it any more: \(decision.openings) \(decision.unsure)")
+        // A breath that lies beside a line that stays goes with that one.
+        let close = [phrase(1, "Ooh!", 1, 1.5), phrase(2, "", 1.7, 1.9), phrase(3, "This is the lamp I bought.", 2.1, 4)]
+        var beside = decided([1, 2, 3])
+        beside.beginWithLines(close)
+        expect(beside.keep == [2, 3], "a breath between the two stays: \(beside.keep.sorted())")
+        var once = decided([3]) { $0.once = [.init(ids: [4], why: "a word"), .init(ids: [6], why: "a question"), .init(ids: [], why: "a clip")] }
+        once.tidy(phrases)
+        expect(once.once.map(\.ids) == [[6], []], "a word alone is nothing to look over: \(once.once)")
+    }
+
     /// A single phrase of a row.
     static func parts() {
         let phrases = said(["You said left.", "I said right.", "", "Now we are at a car wash.", "What do we do now, everybody?"], pause: 0.5)
@@ -172,7 +263,7 @@ import AppKit
         expect(played(review) == [5] && review.isOn(0), "one phrase of a row that was out: \(played(review))")
         review.set([0], isOn: false)
         review.set([0], isOn: true)
-        expect(played(review) == [1, 2, 3, 4, 5], "a row comes back with all of it: \(played(review))")
+        expect(played(review) == [5], "V and V again, and a row is as it was: \(played(review))")
     }
 
     /// Two lines, both said twice, one after the other: A B A B. The video has the second of each.

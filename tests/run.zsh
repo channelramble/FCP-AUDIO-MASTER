@@ -19,6 +19,7 @@
 #   judge       the same: the question, the answer and the rules on this Mac, the window and the report
 #   lines       the same: captions on quiet lines, and the rules that decide on this Mac
 #   review      the same: takes of one line, and what the editor changes before the project is made
+#   look        the same: the window for that, its keys, and the film it plays (nothing is shown)
 #   edit        the same: whole edits, their way into Final Cut Pro, and other commands meanwhile, against stand-ins for Final
 #               Cut Pro, Claude and Codex
 #   notice      the message on the screen. It shows one for a few seconds, so it only runs when asked for
@@ -76,7 +77,7 @@ check() {
   fi
 }
 
-known=(caption captioning listening service balance plan reading run updater window phrases cut judge lines review edit notice app)
+known=(caption captioning listening service balance plan reading run updater window phrases cut judge lines review look edit notice app)
 wanted=("$@"); (( $# )) || wanted=(${known:#notice})
 for name in $wanted; do
   (( ${known[(Ie)$name]} )) || { print -u2 "There is no check called $name. There are: $known"; exit 2; }
@@ -98,6 +99,7 @@ for name in $wanted; do
     judge)     check judge "" -swift-version 5 $whole tests/EditJudgeTests.swift & ;;
     lines)     check lines Helper/Resources/edit-model.json -swift-version 5 $whole tests/EditCaptionTests.swift & ;;
     review)    check review "" -swift-version 5 $whole tests/EditReviewTests.swift & ;;
+    look)      check look "" -swift-version 5 $whole tests/ReviewWindowTests.swift & ;;
     edit)      check edit "" -swift-version 5 ${whole:#*/(Notice|Workflow|FinalCut|MixDriver|Clipboard).swift} "$O/App.swift" tests/{ClipFixture,StandIn,EditFlowTests}.swift & ;;
     notice)    check notice "" $S/Notice.swift tests/NoticeTests.swift & ;;
     app)       if swiftc -typecheck -parse-as-library -swift-version 5 $S/*.swift > "$O/app.build" 2>&1; then print "app: compiles"

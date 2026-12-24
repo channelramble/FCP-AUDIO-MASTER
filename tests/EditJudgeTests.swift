@@ -621,6 +621,28 @@ import AppKit
             let again = EditDialog.Screen(.tech, subject, options, minds: [.claude, .own], message: problem)
             expect(again.alert.informativeText.hasPrefix(problem ?? "-") && again.alert.informativeText.contains("The selection: 1 clip") && again.note.stringValue == "Keep the end" && again.alert.window.initialFirstResponder === again.speech, "asked once more: \(again.alert.informativeText)")
         }
+        // Whether the picks are shown first is remembered, for each kind of edit by itself.
+        expect(EditOptions().review && screen.review.state == .on && remembered(.tech, all).review, "the picks are shown unless somebody says otherwise")
+        screen.review.performClick(nil)
+        expect(!screen.read(EditOptions()).0.review, "without the window")
+        EditOptions(mind: .claude, review: false).remember(.tech, in: defaults)
+        expect(!remembered(.tech, all).review && remembered(.vlog, all).review, "and that stays")
+        // The last picks: of the same clips and of the project made from them they come first, of other clips second.
+        for (found, titles, words) in [(EditReviews.Last.Found.footage, ["Open Last Picks", "Edit from Scratch", "Cancel"], "You looked over the picks for these clips on "), (.made, ["Open Last Picks", "Edit from Scratch", "Cancel"], "This project was made from picks that are still here: 3 changes, 2:05 long."),
+                                       (.project, ["Edit", "Open Those Picks", "Cancel"], "for other clips of this project: 3 changes, 2:05 long.")] {
+            var own = subject
+            own.last = .init(found: found, folder: desk, date: Date(timeIntervalSince1970: 1_800_000_000), changes: 3, seconds: 125)
+            let last = EditDialog.Screen(.tech, own, EditOptions(), minds: [.claude, .own], message: nil), isFirst = titles[0] == "Open Last Picks"
+            expect(last.alert.buttons.map(\.title) == titles && last.alert.informativeText.contains(words) && last.alert.informativeText.contains("The selection: 1 clip"), "\(found): \(last.alert.buttons.map(\.title)) \(last.alert.informativeText)")
+            expect(last.again == (isFirst ? .alertFirstButtonReturn : .alertSecondButtonReturn) && last.edit == (isFirst ? .alertSecondButtonReturn : .alertFirstButtonReturn), "what each button means")
+            // Nobody can be asked: the picks can still be opened.
+            let alone = EditDialog.Screen(.vlog, own, EditOptions(), minds: [], message: nil)
+            expect(alone.alert.buttons.map(\.isEnabled) == titles.map { !$0.hasPrefix("Edit") }, "with nobody to ask: \(alone.alert.buttons.map(\.isEnabled))")
+        }
+        let plain = EditDialog.Screen(.tech, subject, EditOptions(), minds: [.claude], message: nil)
+        expect(plain.alert.buttons.map(\.title) == ["Edit", "Cancel"] && plain.again == nil && plain.edit == .alertFirstButtonReturn, "without any")
+        expect(EditDialog.describe(EditReviews.Last(folder: desk, date: Date(timeIntervalSince1970: 1_800_000_000), changes: 0, seconds: 125)).contains("are still here: 2:05 long. Opening them again needs no listening and asks nobody."), "nothing changed")
+
         screen.balance.performClick(nil)
         (options, problem) = screen.read(EditOptions())
         expect(!options.balance && problem == nil && !screen.speech.isEnabled && !screen.limit.isEnabled, "without balancing the levels do not matter")
@@ -689,7 +711,7 @@ import AppKit
         In the lists below the time in front is the place in the new project, and the time in parentheses the place in the clip.
 
         LINES THAT WENT THOUGH THEY WERE SAID ONLY ONCE. These are the ones to look over.
-        Each has a marker in the timeline. To have one back, pull out the end of the clip before the marker, or the beginning of the clip after it. Begin with the last one: then the other places stay right. A clip that went as a whole has to be copied from “Lamps”.
+        To have one back, choose Edit Tech with this project open, and open the last picks. There every line and every take is one click away, and it makes a new project of them. By hand it goes too: each has a marker in the timeline. Pull out the end of the clip before the marker, or the beginning of the clip after it. Begin with the last one: then the other places stay right. A clip that went as a whole has to be copied from “Lamps”.
           0:08  “I would not buy it again.”
                 an opinion (IMG_1 0:20)
 
@@ -711,6 +733,18 @@ import AppKit
             0:15  “Test, test.” (0:01)
 
         """, "the report:\n\(report { $0.notes = ["Voices balanced."]; $0.shoot.left = [("title", 2)] }.text)")
+
+        // Looked over by the editor: everything that is not as it was picked, in the order of the video, and how it had been before.
+        var looked = EditReview(shoot(.init(1, 30), [30, 12, 20, 5]), phrases: said, decided: decision, style: .tech)
+        expect(report { $0.looked = looked }.text.contains("Decided by Claude, looked over by you: nothing changed.\n") && !report { $0.looked = looked }.text.contains("WHAT YOU CHANGED"), "looked over and left as it was")
+        looked.set([looked.place[6]!], isOn: true)
+        looked.set([looked.place[9]!, looked.rows.count - 2], isOn: false)
+        looked.open(with: [])
+        looked.pause(.short)
+        let own = looked.pieces()
+        let after = report { ($0.looked, $0.decision, $0.pieces) = (looked, looked.decision, own) }.text
+        expect(after.contains("looked over by you: 4 changes.\n") && after.contains("\nWHAT YOU CHANGED\n") && after.contains("Back in: “I would not buy it again.” (IMG_1 0:20)\n        It had gone with the reason: an opinion\n")
+            && after.contains("Out: “Call me on five five five.") && after.contains("  Shorter pauses.\n  There is no teaser.\n") && !after.contains("THE TEASER is"), "what was changed:\n\(after)")
 
         expect(report().place(of: said[6]) == "0:08", "a line of the teaser is where it comes in the video: \(report().place(of: said[6]))")
 

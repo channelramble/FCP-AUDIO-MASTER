@@ -881,7 +881,7 @@ final class Host: NSObject, NSApplicationDelegate {
     @MainActor static func begin() {
         reset()
         (Notice.said, idle, isOpen, takes, application) = ([], 3, true, 0.2, nil)
-        chosen = EditOptions(mind: .claude, balance: false)
+        chosen = EditOptions(mind: .claude, balance: false, review: false)
         for name in projects() { try? FileManager.default.removeItem(at: event.appendingPathComponent(name)) }
         try? FileManager.default.removeItem(at: EditReport.folder)
     }
@@ -1172,7 +1172,7 @@ final class Host: NSObject, NSApplicationDelegate {
         // The system's sound reader stands still. The edit comes to its end without it, and the next command is for a new helper.
         // A caption that began before that end would not come back, and the cut would wait for it.
         begin()
-        chosen = EditOptions(mind: .claude, balance: true)
+        chosen = EditOptions(mind: .claude, balance: true, review: false)
         idle = 0
         let deaf = Helper { $0.standstill = 0.3; $0.measure = { _, _, _, _ in await standStill(); return .nothing } }
         deaf.edit()
@@ -1192,6 +1192,249 @@ final class Host: NSObject, NSApplicationDelegate {
         // A command that was let through opens its window as soon as this turn is over. No check shows one.
         if Notice.said.count != 4 { print("Stopped, or a window would open."); exit(1) }
         await comes("the helper stays", within: 5, line: line) { Host.quits == 1 }
+    }
+
+    // MARK: Looking over the picks
+
+    /// The window in which the picks are looked over, as the helper sees it.
+    @MainActor final class Window: ReviewHandle {
+        let place: URL, ends: @MainActor (ReviewRun.End) -> Void
+        var shown = 0, isStopped = false
+        init(_ place: URL, _ ends: @escaping @MainActor (ReviewRun.End) -> Void) { (self.place, self.ends) = (place, ends) }
+        func show() { shown += 1 }
+        func stop() { isStopped = true }
+        /// What the editor makes of the picks.
+        func change(_ work: (inout EditReview) -> Void) throws {
+            var review = try EditReviews().open(place).review
+            work(&review)
+            try EditReviews().save(review, looked: [0], in: place)
+        }
+    }
+    @MainActor static var windows = [Window]()
+
+    /// From the picks to the project: the window, what goes on meanwhile, and every way it can end.
+    @MainActor static func reviews() async throws {
+        let timeline = try open(), helper = Helper(), clips = StandIn.clips
+        defer { try? timeline.close() }
+        helper.service.newReview = { place, ends in windows.append(Window(place, ends)); return windows.last }
+        let price = "“I would not buy it again, honestly.”"
+        func count() -> Int { got("cut.calls").count }
+        /// Chooses the command, and waits for the window with the picks.
+        func edit(_ style: String = "tech", again: Bool = false, line: Int = #line) async -> Window {
+            let before = windows.count
+            chosen?.again = again
+            chosen?.review = true
+            helper.edit(style)
+            await comes("the window with the picks: \(Notice.said)", line: line) { windows.count > before && has("picked. Look it over, or press Make Project.") }
+            return windows.last ?? Window(room) { _ in }
+        }
+
+        // The edit is over when the window is there. No project is made, and other commands work as always.
+        begin()
+        CaptionService.linger = 0.3
+        let first = await edit()
+        expect(first.shown == 0 && projects().isEmpty && kept().isEmpty && count() == 1, "it comes up and takes nothing away: \(first.shown) \(projects())")
+        expect(Notice.said.last?.hasSuffix("No window in sight? Choose Edit Tech again.") == true, "and says how to find it: \(Notice.said)")
+        helper.caption()
+        await comes("a caption meanwhile: \(Notice.said)") { has("Added") }
+        Host.quits = 0
+        await sleep(1)
+        expect(Host.quits == 0 && !first.isStopped, "the helper stays for as long as it is open")
+        CaptionService.linger = 900
+        helper.edit()
+        expect(first.shown == 1 && windows.count == 1 && Notice.said.last == "These are the picks of your last Edit Tech. Make the project or close the window, then choose Edit Tech again.", "choosing the command shows it: \(Notice.said)")
+        helper.edit("vlog")
+        expect(first.shown == 2 && windows.count == 1 && Notice.said.last?.hasSuffix("then choose Edit Vlog again.") == true, "and so does the other one: \(Notice.said)")
+
+        // The project is made of what the editor has made of the picks. Nobody is asked and nothing is heard once more.
+        try first.change { review in review.set(review.rows.indices.filter { review.words($0).hasPrefix("I would not") || review.words($0).hasPrefix("It has three") }.reduce(into: [:]) { $0[$1] = !review.isOn($1) }) }
+        // A balance is at work. The project waits for it.
+        CaptionWorkflow.work = { await sleep(0.8); return "Added late" }
+        helper.caption()
+        Notice.said = []
+        first.ends(.make)
+        await comes("the project from the picks: \(Notice.said)") { has("is ready") }
+        CaptionWorkflow.work = { "Added" }
+        expect(Notice.said.firstIndex(of: "Added late") ?? 99 < Notice.said.firstIndex { $0.contains("handing") } ?? 0, "after the other command: \(Notice.said)")
+        expect(first.isStopped && projects() == ["Lamps – Edit Tech"] && count() == 1 && last() == "“Lamps – Edit Tech” is ready: x from 1:00. It is in the event “Day 1:2”. To change a pick, open it and choose Edit Tech.", "from the picks: \(Notice.said) \(count())")
+        let told = report()
+        expect(told.contains("Decided by Claude, looked over by you: 2 changes.") && told.contains("Back in: \(price)") && told.contains("Out: “It has three levels and a clip.”") && told.contains("It had gone with the reason: an opinion that is not needed"), "the report says what was changed:\n\(told)")
+        expect(!told.contains("  \(price) an opinion"), "and does not list it as gone")
+
+        // The same footage again: the picks are there with the changes, and open at once, in front of everything.
+        begin()
+        let second = await edit(again: true)
+        expect(subjects.last?.last.map { $0.found == .footage && $0.changes == 2 && $0.folder.lastPathComponent == first.place.lastPathComponent } == true, "the last picks: \(String(describing: subjects.last?.last))")
+        expect(second.place.path == first.place.path && second.shown == 1 && count() == 0 && Notice.said.last?.contains("No window in sight?") == false, "opened again: \(Notice.said)")
+        let opened = try EditReviews().open(second.place)
+        expect(opened.review.changes == 2 && opened.changes?.looked == [0] && opened.job.name == "Lamps – Edit Tech", "as they were left: \(opened.review.changes)")
+        second.ends(.later)
+        await comes("closed: \(Notice.said)") { Notice.said.last == "Your picks are kept. Choose Edit Tech on the same clips to go on." }
+        expect(second.isStopped && projects().isEmpty, "nothing is made")
+
+        // In the project that was made of them they are found too, although its clips are others. That one stays as it is.
+        begin()
+        try store(event.appendingPathComponent("Lamps – Edit Tech"))
+        StandIn.project = "Lamps – Edit Tech"
+        StandIn.clips[1].frames = 600
+        let third = await edit(again: true)
+        expect(subjects.last?.last?.found == .made && third.place.path == first.place.path, "from the finished project: \(String(describing: subjects.last?.last))")
+        third.ends(.make)
+        await comes("made once more: \(Notice.said)") { has("“Lamps – Edit Tech 2” is ready") }
+        expect(projects() == ["Lamps – Edit Tech", "Lamps – Edit Tech 2"] && report().contains("Made from “Lamps”") && report().contains(price), "from the picks of the raw clips: \(projects())\n\(report().prefix(400))")
+        // Other clips of the raw project.
+        begin()
+        StandIn.project = "Lamps"
+        chosen = nil
+        helper.edit()
+        await comes("cancelled: \(Notice.said)") { has("Cancelled") }
+        expect(subjects.last?.last?.found == .project, "of other clips: \(String(describing: subjects.last?.last))")
+        StandIn.project = "Somebody else's"
+        helper.edit()
+        await comes("cancelled: \(Notice.said)") { Notice.said.filter { $0.contains("Cancelled") }.count == 2 }
+        expect(subjects.last.map { $0.last == nil } == true, "none for a project nobody has edited: \(String(describing: subjects.last?.last))")
+        (StandIn.project, StandIn.clips) = ("Lamps", clips)
+
+        // A window that crashes comes back once. The second time, or when it does not even begin, the helper says so.
+        begin()
+        let fourth = await edit(again: true)
+        fourth.ends(.lost(atOnce: false))
+        await comes("it is opened once more") { windows.count == 5 && windows.last?.place.path == fourth.place.path }
+        expect(fourth.isStopped && !has("closed by itself"), "without a word: \(Notice.said)")
+        windows.last?.ends(.lost(atOnce: false))
+        await comes("and then no more: \(Notice.said)") { Notice.said.last == "The window with the picks closed by itself. Your picks are kept. Choose Edit Tech on the same clips to go on." }
+        // What an old window has to say does not count any more.
+        fourth.ends(.make)
+        await sleep(0.3)
+        expect(windows.count == 5 && !has("making the project"), "an old one: \(Notice.said)")
+        for (end, said) in [(ReviewRun.End.lost(atOnce: true), "The window with the picks closed by itself."), (.unreadable, "The picks could not be opened. Choose Edit Tech again.")] {
+            begin()
+            let window = await edit(again: true)
+            window.ends(end)
+            await comes("\(end): \(Notice.said)") { Notice.said.last?.hasPrefix(said) == true }
+        }
+
+        // Changes that cannot be read are no reason to lose the picks. And picks that cannot be read are not offered.
+        begin()
+        try Data("{".utf8).write(to: first.place.appendingPathComponent("changes.json"))
+        let hurt = try EditReviews().open(first.place)
+        expect(hurt.isDamaged && hurt.review.changes == 0 && hurt.changes == nil, "changes that cannot be read")
+        EditReviews().setAside(first.place)
+        let mended = try EditReviews().open(first.place)
+        expect(!mended.isDamaged && FileManager.default.fileExists(atPath: first.place.appendingPathComponent("changes-unread.json").path), "they are put aside")
+        try FileManager.default.removeItem(at: first.place.appendingPathComponent("heard.json"))
+        chosen = nil
+        helper.edit()
+        await comes("cancelled: \(Notice.said)") { has("Cancelled") }
+        expect(subjects.last.map { $0.last == nil } == true, "picks that cannot be opened: \(String(describing: subjects.last?.last))")
+
+        // Whoever does not want the window gets the project at once, and finds the picks later all the same.
+        begin()
+        let before = windows.count
+        helper.edit()
+        await comes("without the window: \(Notice.said)") { has("is ready") }
+        expect(windows.count == before && !has("To change a pick"), "no window: \(Notice.said)")
+        begin()
+        let fifth = await edit(again: true)
+        expect(subjects.last?.last.map { $0.found == .footage && $0.changes == 0 } == true, "and the picks are there: \(String(describing: subjects.last?.last))")
+
+        // Something in the helper does not come back while the window is open. A new helper has to come, and it would stay as long as the
+        // window does.
+        SoundReader.isStuck = true
+        Notice.said = []
+        fifth.ends(.make)
+        expect(Notice.said.last?.hasPrefix("FCP Audio Master has to restart first. Your picks are kept") == true && projects().isEmpty, "the project has to wait: \(Notice.said)")
+        SoundReader.isStuck = false
+        begin()
+        let sixth = await edit(again: true)
+        SoundReader.isStuck = true
+        (Host.quits, Notice.said) = (0, [])
+        helper.caption()
+        expect(sixth.isStopped && Notice.said.last == "FCP Audio Master has to restart. Choose the command again in a few seconds. Your picks are kept: choose Edit Tech on the same clips to open them again.", "another command: \(Notice.said)")
+        await comes("the helper stays", within: 9) { Host.quits == 1 }
+        SoundReader.isStuck = false
+    }
+
+    /// The same where there is something in the way of the window.
+    @MainActor static func reviewsAnyway() async throws {
+        let timeline = try open(), helper = Helper()
+        defer { try? timeline.close() }
+        helper.service.newReview = { place, ends in windows.append(Window(place, ends)); return windows.last }
+
+        // It cannot be opened: the project is made at once, and its report says why nobody was asked. From the picks nothing is made then.
+        begin()
+        chosen?.review = true
+        helper.service.newReview = { _, _ in nil }
+        helper.edit()
+        await comes("no window: \(Notice.said)") { has("is ready") }
+        expect(report().contains("The window to look over the picks could not be opened. Choose Edit Tech on the same clips to try again."), "the report says so: \(report().prefix(600))")
+        begin()
+        chosen?.again = true
+        helper.edit()
+        await comes("no window for the last picks: \(Notice.said)") { has("The window with the picks could not be opened. They are kept. Choose Edit Tech again.") }
+        expect(projects().isEmpty, "and nothing is made")
+        helper.service.newReview = { place, ends in windows.append(Window(place, ends)); return windows.last }
+
+        // Nothing can be written where the picks are kept: a cut is not lost over that.
+        let folder = EditReviews().folder
+        try? FileManager.default.removeItem(at: folder)
+        try Data().write(to: folder)
+        begin()
+        chosen?.review = true
+        helper.edit()
+        await comes("no room for the picks: \(Notice.said)") { has("is ready") }
+        expect(windows.isEmpty && report().contains("The picks could not be saved, so there was no window to look them over: "), "the report says so: \(report().prefix(600))")
+        try FileManager.default.removeItem(at: folder)
+
+        // A day out: with nobody to ask there is no new cut, but the last picks can still be opened.
+        begin()
+        chosen?.review = true
+        helper.edit("vlog")
+        await comes("the picks of a day out: \(Notice.said)") { windows.count == 1 }
+        windows[0].ends(.later)
+        begin()
+        put("{\"loggedIn\": false}", "signed.json"); put("Not logged in", "signed.txt")
+        chosen?.again = true
+        helper.edit("vlog")
+        await comes("with nobody to ask: \(Notice.said)") { windows.count == 2 && windows[1].shown == 1 }
+        windows[1].ends(.make)
+        await comes("and the project of it: \(Notice.said)") { has("“Lamps – Edit Vlog” is ready") }
+
+        // Stopped before the window is there, because somebody types on: nothing opens any more, and the picks are kept.
+        begin()
+        idle = 0.5
+        chosen?.review = true
+        helper.edit()
+        await comes("the picks are there: \(Notice.said)") { EditReviews().last(EditReviews.key(.tech, (try? EditShoot(clipboard: StandIn.copied())) ?? shoot().shoot, files: files(), language: EditListener.language), .tech, project: "Lamps", library: library) != nil }
+        helper.edit(); helper.edit()
+        await comes("stopped: \(Notice.said)", within: 4) { Notice.said.last?.hasPrefix("Edit Tech stopped.") == true }
+        idle = 3
+        await sleep(0.8)
+        expect(windows.count == 2, "a window after the end")
+
+        // A run from the command line that must show nothing makes the project at once.
+        begin()
+        let given = CommandLine.arguments, status = room.appendingPathComponent("status.txt")
+        CommandLine.arguments = [given[0], "--status", status.path, "--no-window", "--edit-tech"]
+        let quiet = Helper()
+        quiet.service.newReview = { place, ends in windows.append(Window(place, ends)); return windows.last }
+        quiet.service.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
+        CommandLine.arguments = given
+        await comes("from the command line: \(Notice.said)") { has("is ready") }
+        expect(windows.count == 2, "a window nobody wanted")
+
+        // A picture of the window for the picks in a folder.
+        let picks = EditReviews().last(nil, .vlog, project: "Lamps", library: library)
+        expect(picks?.found == .project, "the picks of the day out: \(String(describing: picks))")
+        for (place, answer) in [(picks?.folder ?? room, "Saved a picture of the window."), (room, "Could not draw the window.")] {
+            let picture = room.appendingPathComponent("picks.png")
+            try? FileManager.default.removeItem(at: picture)
+            CommandLine.arguments = [given[0], "--status", status.path, "--ask-review", place.path, picture.path]
+            CaptionService().applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
+            CommandLine.arguments = given
+            let said = (try? String(contentsOf: status, encoding: .utf8)) ?? "nothing"
+            expect(said == answer && (NSImage(contentsOf: picture) != nil) == answer.hasPrefix("Saved"), "a picture of the picks in \(place.lastPathComponent): \(said)")
+        }
     }
 
     // MARK: Around the edits
@@ -1242,7 +1485,8 @@ final class Host: NSObject, NSApplicationDelegate {
     @MainActor static func main() async throws {
         guard NSHomeDirectory().hasPrefix("/tmp") || NSHomeDirectory().hasPrefix("/private/tmp") else { print("Set HOME and CFFIXED_USER_HOME to a folder in /tmp first."); exit(2) }
         let parts: [(name: String, check: @MainActor () async throws -> Void)] = [
-            ("edits", edits), ("troubles", troubles), ("listening", listening), ("manners", manners), ("libraries", libraries), ("mistakes", mistakes), ("handing", handing), ("commands", commands), ("endings", endings), ("leaving", leaving), ("words", words),
+            ("edits", edits), ("troubles", troubles), ("listening", listening), ("manners", manners), ("libraries", libraries), ("mistakes", mistakes), ("handing", handing), ("commands", commands), ("endings", endings), ("leaving", leaving), ("words", words), ("reviews", reviews),
+            ("anyway", reviewsAnyway),
         ]
         // The rules of the styles are read from beside the program, as from the app.
         for name in ["edit-tech.md", "edit-vlog.md", "edit-model.json"] {

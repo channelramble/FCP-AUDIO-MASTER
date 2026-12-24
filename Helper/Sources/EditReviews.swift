@@ -44,10 +44,30 @@ struct EditReviews {
         /// How many things are not as they were picked, and how long the video is, in seconds.
         var count = 0
         var seconds = 0.0
+        /// The places that need no other look, by their number. Not known of a cut that was kept before there was such a thing.
+        var looked: Set<Int>?
+    }
+
+    /// Which project a cut is of, and those that were made of it. A small file of its own, because all of them are read whenever an edit
+    /// begins.
+    struct About: Codable {
+        var style: EditStyle
+        var project: String
+        var library: URL
+        var made = [String]()
     }
 
     /// What the start window says about a cut that is there already.
     struct Last: Equatable {
+        enum Found {
+            /// It is of the same stretches of the same files.
+            case footage
+            /// The open project was made of it.
+            case made
+            /// It is of the open project, but of other clips.
+            case project
+        }
+        var found = Found.footage
         var folder: URL
         var date: Date
         var changes: Int
@@ -56,7 +76,7 @@ struct EditReviews {
 
     var folder = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("FCP Audio Master/reviews", isDirectory: true)
 
-    private enum Part { static let kept = "cut.json", changes = "changes.json", timeline = "timeline.archive", heard = "heard.json" }
+    private enum Part { static let kept = "cut.json", changes = "changes.json", unread = "changes-unread.json", about = "about.json", timeline = "timeline.archive", heard = "heard.json" }
 
     // MARK: Names
 
@@ -90,6 +110,7 @@ struct EditReviews {
         try FileManager.default.createDirectory(at: place, withIntermediateDirectories: true)
         try timeline.write(to: place.appendingPathComponent(Part.timeline), options: .atomic)
         try JSONEncoder().encode(thought.heard).write(to: place.appendingPathComponent(Part.heard), options: .atomic)
+        try JSONEncoder().encode(About(style: style, project: job.project, library: job.home.library)).write(to: place.appendingPathComponent(Part.about), options: .atomic)
         try write(job, thought, review.rows, seconds: review.seconds, style: style, date: date, in: place)
         return place
     }
@@ -101,20 +122,40 @@ struct EditReviews {
         try JSONEncoder().encode(kept).write(to: place.appendingPathComponent(Part.kept), options: .atomic)
     }
 
-    /// Takes over what may have changed since the cut was kept: the name of the new project, its place, the files, the choices of the
-    /// start window, and how the clips are set in the timeline.
-    func renew(_ place: URL, for job: AIEdit.Job, timeline: Data) throws {
+    /// Takes over what may have changed since the cut was kept: the name of the new project, its place and the choices of the start window.
+    /// With the same footage also the files, and how the clips are set in the timeline. Another timeline has other clips, and the numbers
+    /// in the cut do not count those: then `timeline` is nil.
+    func renew(_ place: URL, for job: AIEdit.Job, timeline: Data?) throws {
         let cut = try open(place)
-        var thought = cut.thought
-        thought.shoot = job.shoot
-        for index in thought.unheard { thought.shoot.recordings[index].isMute = true }
-        try timeline.write(to: place.appendingPathComponent(Part.timeline), options: .atomic)
-        try write(job, thought, cut.review.rows, seconds: cut.seconds, style: cut.style, date: cut.date, in: place)
+        var thought = cut.thought, own = cut.job
+        if let timeline {
+            (own, thought.shoot) = (job, job.shoot)
+            for index in thought.unheard { thought.shoot.recordings[index].isMute = true }
+            try timeline.write(to: place.appendingPathComponent(Part.timeline), options: .atomic)
+        } else {
+            (own.name, own.home, own.options, own.form, own.hasTitle, own.shoot) = (job.name, job.home, job.options, job.form, job.hasTitle, cut.job.shoot)
+        }
+        try write(own, thought, cut.review.rows, seconds: cut.seconds, style: cut.style, date: cut.date, in: place)
     }
 
-    func save(_ review: EditReview, in place: URL, date: Date = Date()) throws {
-        let changes = Changes(date: date, choices: review.choices, count: review.changes, seconds: review.seconds)
+    /// Notes that a project was made of a cut, so that the cut is found again when that project is open.
+    func made(_ name: String, in place: URL) {
+        let file = place.appendingPathComponent(Part.about)
+        guard var about = try? JSONDecoder().decode(About.self, from: Data(contentsOf: file)), !about.made.contains(name) else { return }
+        about.made.append(name)
+        try? JSONEncoder().encode(about).write(to: file, options: .atomic)
+    }
+
+    func save(_ review: EditReview, looked: Set<Int> = [], in place: URL, date: Date = Date()) throws {
+        let changes = Changes(date: date, choices: review.choices, count: review.changes, seconds: review.seconds, looked: looked)
         try JSONEncoder().encode(changes).write(to: place.appendingPathComponent(Part.changes), options: .atomic)
+    }
+
+    /// Puts changes that cannot be read aside. The next ones are written into the same place.
+    func setAside(_ place: URL) {
+        let file = place.appendingPathComponent(Part.changes), aside = place.appendingPathComponent(Part.unread)
+        try? FileManager.default.removeItem(at: aside)
+        try? FileManager.default.moveItem(at: file, to: aside)
     }
 
     // MARK: Opening
@@ -129,6 +170,8 @@ struct EditReviews {
         /// How long the video was as it was picked, in seconds, and what was changed since. Nil when nothing was.
         var seconds: Double
         var changes: Changes?
+        /// There are changes, and they cannot be read.
+        var isDamaged = false
     }
 
     func open(_ place: URL) throws -> Cut {
@@ -141,24 +184,34 @@ struct EditReviews {
             let job = AIEdit.Job(project: kept.project, shoot: shoot, files: kept.files, home: kept.home, name: kept.name, options: kept.options, form: kept.form, hasTitle: kept.hasTitle)
             for index in kept.unheard where shoot.recordings.indices.contains(index) { shoot.recordings[index].isMute = true }
             let thought = AIEdit.Thought(shoot: shoot, heard: try read(Part.heard, as: [String: EditHearing].self), phrases: kept.phrases, decision: kept.decided, mind: kept.mind, notes: kept.notes, unheard: kept.unheard)
-            let changes = try? read(Part.changes, as: Changes.self), review = EditReview(shoot, phrases: kept.phrases, decided: kept.decided, style: kept.style, kept: (kept.rows, changes?.choices))
-            return Cut(style: kept.style, date: kept.date, job: job, thought: thought, review: review, seconds: kept.seconds, changes: changes)
-        } catch { throw CaptionError("These picks cannot be opened any more. Choose Edit from scratch.") }
+            var changes = try? read(Part.changes, as: Changes.self)
+            // Changes of other rows than these are none.
+            if let choices = changes?.choices, choices.takes.count != kept.rows.count || choices.on.count != kept.rows.count { changes = nil }
+            let review = EditReview(shoot, phrases: kept.phrases, decided: kept.decided, style: kept.style, kept: (kept.rows, changes?.choices))
+            return Cut(style: kept.style, date: kept.date, job: job, thought: thought, review: review, seconds: kept.seconds, changes: changes, isDamaged: changes == nil && FileManager.default.fileExists(atPath: place.appendingPathComponent(Part.changes).path))
+        } catch { throw CaptionError("These picks cannot be opened any more. Choose Edit from Scratch.") }
     }
 
-    /// The newest cut of this footage that can still be opened. One with changes comes first: an edit from scratch does not hide the
-    /// work on the one before it.
-    func last(_ key: String?) -> Last? {
-        guard let key else { return nil }
-        let found = ((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []).filter { $0.hasPrefix(key + "-") }.sorted().reversed().map { folder.appendingPathComponent($0, isDirectory: true) }
-        var plain: Last?
-        for place in found {
-            guard let cut = try? open(place) else { continue }
-            let last = Last(folder: place, date: cut.changes?.date ?? cut.date, changes: cut.changes?.count ?? 0, seconds: cut.changes?.seconds ?? cut.seconds)
-            if last.changes > 0 { return last }
-            if plain == nil { plain = last }
+    /// The cut that can be opened again: one of this footage, or else the one the open project was made of, or else one of other clips of
+    /// that project. Of several it is the newest with changes: an edit from scratch does not hide the work on the one before it.
+    func last(_ key: String?, _ style: EditStyle, project: String, library: URL) -> Last? {
+        let all = ((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []).filter { $0.hasPrefix("\(style.rawValue)-") }.map { folder.appendingPathComponent($0, isDirectory: true) }
+        // By the date at the end of their names. What stands before it is another one for other footage.
+        let sorted = all.sorted { $0.lastPathComponent.suffix(19) > $1.lastPathComponent.suffix(19) }
+        func best(_ found: Last.Found, _ places: [URL]) -> Last? {
+            var plain: Last?
+            for place in places {
+                guard let cut = try? open(place) else { continue }
+                let last = Last(found: found, folder: place, date: cut.changes?.date ?? cut.date, changes: cut.changes?.count ?? 0, seconds: cut.changes?.seconds ?? cut.seconds)
+                if last.changes > 0 { return last }
+                if plain == nil { plain = last }
+            }
+            return plain
         }
-        return plain
+        if let key, let last = best(.footage, sorted.filter { $0.lastPathComponent.hasPrefix(key + "-") }) { return last }
+        let known = sorted.compactMap { place in (try? JSONDecoder().decode(About.self, from: Data(contentsOf: place.appendingPathComponent(Part.about)))).map { (place: place, about: $0) } }
+            .filter { $0.about.library.resolvingSymlinksInPath().path == library.resolvingSymlinksInPath().path }
+        return best(.made, known.filter { $0.about.made.contains(project) }.map(\.place)) ?? best(.project, known.filter { $0.about.project == project }.map(\.place))
     }
 
     /// Forgets the cuts that nobody has opened or changed for a month.

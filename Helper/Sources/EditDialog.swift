@@ -36,12 +36,13 @@ struct EditOptions: Equatable, Codable {
         // Out with friends, what stays is a matter of taste far more than at the desk, so everything stays within reach.
         options.leaveCuts = flag("leaveCuts", style == .vlog)
         options.captions = style == .vlog && flag("captions", true)
+        options.review = flag("review", true)
         return options
     }
 
     func remember(_ style: EditStyle, in defaults: UserDefaults = .standard) {
         defaults.set(mind.rawValue, forKey: "edit.\(style.rawValue).mind")
-        for (name, value) in [("opening", opening), ("balance", balance), ("leaveCuts", leaveCuts)] + (style == .vlog ? [("captions", captions)] : []) { defaults.set(value, forKey: "edit.\(style.rawValue).\(name)") }
+        for (name, value) in [("opening", opening), ("balance", balance), ("leaveCuts", leaveCuts), ("review", review)] + (style == .vlog ? [("captions", captions)] : []) { defaults.set(value, forKey: "edit.\(style.rawValue).\(name)") }
     }
 }
 
@@ -74,9 +75,14 @@ enum EditDialog {
         while true {
             let screen = Screen(style, subject, options, minds: minds, message: message)
             NSApp.activate(ignoringOtherApps: true)
-            guard screen.alert.answer() == .alertFirstButtonReturn else { return nil }
+            let answer = screen.alert.answer(), isAgain = answer == screen.again
+            guard isAgain || answer == screen.edit else { return nil }
             (options, message) = screen.read(options)
-            if message == nil { options.remember(style); return options }
+            options.again = isAgain
+            guard message == nil else { continue }
+            // With nobody to ask, nobody was chosen.
+            if !minds.isEmpty { options.remember(style) }
+            return options
         }
     }
 
@@ -121,6 +127,17 @@ enum EditDialog {
         return text + "\nTakes about \(MixReport.count(max(1, minutes), "minute")). You can go on working meanwhile."
     }
 
+    /// What it says about a cut that is still there: of the same clips, the one the open project was made of, or one of its other clips.
+    static func describe(_ last: EditReviews.Last) -> String {
+        let date = last.date.formatted(Date.FormatStyle(locale: Locale(identifier: "en_US")).month(.abbreviated).day().hour().minute())
+        let it = (last.changes > 0 ? "\(MixReport.count(last.changes, "change")), " : "") + "\(EditReport.clock(last.seconds)) long"
+        switch last.found {
+        case .footage: return (last.changes > 0 ? "You looked over the picks for these clips on \(date): \(it)." : "The picks for these clips from \(date) are still here: \(it).") + " Opening them again needs no listening and asks nobody."
+        case .made: return "This project was made from picks that are still here: \(it). Opening them makes a new project and leaves this one as it is."
+        case .project: return "There are picks from \(date) for other clips of this project: \(it)."
+        }
+    }
+
     // MARK: The window
 
     /// The window itself: an alert with the choices under the text.
@@ -128,7 +145,9 @@ enum EditDialog {
     final class Screen: NSObject {
         let alert = NSAlert()
         let popup = NSPopUpButton(), speech: NSTextField, limit: NSTextField, note = NSTextField(string: "")
-        let opening: NSButton, balance: NSButton, leave: NSButton, captions: NSButton
+        let opening: NSButton, balance: NSButton, leave: NSButton, captions: NSButton, review: NSButton
+        /// What the alert says when the editor wants a new cut, and when the last picks are to be opened again.
+        let edit: NSApplication.ModalResponse, again: NSApplication.ModalResponse?
         private let minds: [EditJudge.Mind]
         private let standings: [EditJudge.Mind: EditJudge.Standing]
         private let explanation = NSTextField(wrappingLabelWithString: "")
@@ -157,14 +176,20 @@ enum EditDialog {
             balance = box("Balance voices:", options.balance)
             leave = box("Leave the cut parts in the timeline, switched off (V for on)", options.leaveCuts)
             captions = box("Caption voices that are hard to hear", options.captions)
+            review = box("Show me the picks before the project is made", options.review)
             speech = number(options.levels.speech, "Speech level in dB")
             limit = number(options.levels.limit, "Highest level in dB")
+            // Picks of other clips are only offered.
+            let isFirst = subject.last.map { $0.found != .project } ?? false
+            (edit, again) = (isFirst ? .alertSecondButtonReturn : .alertFirstButtonReturn, subject.last.map { _ in isFirst ? .alertFirstButtonReturn : .alertSecondButtonReturn })
             super.init()
 
             alert.messageText = style.title
             // What is wrong comes first. What the window is about still stands there.
-            alert.informativeText = [message, EditDialog.describe(style, subject)].compactMap { $0 }.joined(separator: "\n\n")
-            alert.addButton(withTitle: "Edit")
+            alert.informativeText = [message, subject.last.map(EditDialog.describe), EditDialog.describe(style, subject)].compactMap { $0 }.joined(separator: "\n\n")
+            if isFirst { alert.addButton(withTitle: "Open Last Picks") }
+            alert.addButton(withTitle: isFirst ? "Edit from Scratch" : "Edit").isEnabled = !minds.isEmpty
+            if subject.last != nil, !isFirst { alert.addButton(withTitle: "Open Those Picks") }
             alert.addButton(withTitle: "Cancel")
 
             for mind in minds { popup.addItem(withTitle: mind.title) }
@@ -214,7 +239,7 @@ enum EditDialog {
             let head = rows.count
             rows += [opening, row([balance, label("speech"), speech, label("dB, nothing over"), limit, label("dB")]), leave]
             if style == .vlog { rows.append(captions) }
-            rows += [label("Note about this video:"), note]
+            rows += [review, label("Note about this video:"), note]
             let stack = NSStackView(views: rows)
             stack.orientation = .vertical
             stack.alignment = .leading
@@ -256,6 +281,7 @@ enum EditDialog {
             options.balance = balance.state == .on
             options.leaveCuts = leave.state == .on
             options.captions = captions.state == .on
+            options.review = review.state == .on
             options.note = note.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
             let (levels, problem) = LevelsDialog.read(speech: speech.stringValue, limit: limit.stringValue, before: before.levels)
             options.levels = levels

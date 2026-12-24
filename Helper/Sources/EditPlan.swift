@@ -56,6 +56,10 @@ struct EditDecision: Equatable, Codable {
         if unsure.count * 6 > spoken.count { unsure = [] }
         guard !once.isEmpty else { return }
         let lines = spoken.map { EditWords.plain($0.text) }, again = EditWords.again(lines)
+        // An "Okay." or a "There we go." is no line that anybody misses: of those that Codex had named the author had kept one in seven,
+        // and each is over in half a second.
+        let length = Dictionary(zip(spoken, lines).map { ($0.id, $1.count) }, uniquingKeysWith: { first, _ in first })
+        once.removeAll { cut in !cut.ids.isEmpty && cut.ids.reduce(0) { $0 + (length[$1] ?? 0) } < 4 }
         let place = Dictionary(spoken.enumerated().map { ($0.element.id, $0.offset) }, uniquingKeysWith: { first, _ in first })
         /// Whether a line comes back in one that stays, nearly word for word.
         func isRetake(_ id: Int) -> Bool {
@@ -63,6 +67,26 @@ struct EditDecision: Equatable, Codable {
             return spoken[found.at..<min(spoken.count, found.at + 3)].contains { keep.contains($0.id) }
         }
         once.removeAll { cut in !cut.ids.isEmpty && cut.ids.allSatisfy { place[$0] == nil || isRetake($0) } }
+    }
+
+    /// Has every stretch of the video begin with a line that says something. A language model leaves a "God," or an "Ooh!" standing in front
+    /// of one. Of the lines of 0.8 s and less that Claude had kept at the beginning of a clip, or after a quarter of a minute of cuts, the
+    /// author had cut 65 and kept 25, in 13 videos at the desk; of slightly longer ones most were kept. The answer to a question stays, and
+    /// so does what the teaser copies or where something is to be seen.
+    mutating func beginWithLines(_ phrases: [EditPhrase]) {
+        let stays = keep
+        var last: EditPhrase?
+        func isBeside(_ one: EditPhrase, _ other: EditPhrase) -> Bool { one.recording == other.recording && max(one.stretch.start, other.stretch.start) - min(one.stretch.end, other.stretch.end) <= 0.85 }
+        for phrase in phrases where !phrase.isSilent && stays.contains(phrase.id) {
+            defer { last = phrase }
+            let before = last?.recording == phrase.recording ? last : nil
+            guard phrase.stretch.length <= 0.8, before.map({ phrase.stretch.start - $0.stretch.end >= 15 }) ?? true, before?.text.hasSuffix("?") != true, !opening.contains(phrase.id), hold[phrase.id] == nil else { continue }
+            keep.remove(phrase.id)
+            // A breath that came along with it goes with it, unless it lies between the two.
+            for sound in phrases where sound.isSilent && keep.contains(sound.id) && isBeside(sound, phrase) && !phrases.contains(where: { !$0.isSilent && keep.contains($0.id) && isBeside($0, sound) }) { keep.remove(sound.id) }
+        }
+        openings.removeAll { !keep.contains($0) }
+        unsure.formIntersection(keep)
     }
 
     /// The finished lines that go though nothing like them is said again, without those `once` has already. A language model

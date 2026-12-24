@@ -46,12 +46,20 @@ final class CaptionService: NSObject, NSApplicationDelegate {
     private var editStops = Date.distantPast
     /// Until when the result of another command is on the screen. The edit neither talks over it nor begins its import.
     private var resultEnds = Date.distantPast
+    /// What is on the screen is the end of the last edit itself. Nobody has to wait for that.
+    private var isEditsResult = false
     /// True from the moment it was told to stop.
     private var editEnds = false
     /// Says how the last edit ended (`tell`), and until somebody has read it.
     private var telling: Task<Void, Never>?
     /// What an edit starts from. The checks put stand-ins for its window and for Final Cut in here.
     var newEdit: (EditStyle) -> AIEdit = { AIEdit(style: $0) }
+    /// The window in which the picks of an edit are looked over. It is a program of its own (`ReviewApp`), and nothing waits for it:
+    /// captions and balances go on, and the edit is over until the editor wants the project. `isAgain` when it was opened a second time
+    /// because the first one was lost.
+    private var review: (window: any ReviewHandle, style: EditStyle, place: URL, isAgain: Bool)?
+    /// Opens that window. The checks put a stand-in in here.
+    var newReview: (URL, @escaping @MainActor (ReviewRun.End) -> Void) -> (any ReviewHandle)? = { ReviewRun($0, ended: $1) }
     /// How long an edit may take to stop.
     var stopsWithin: TimeInterval = 20
     /// For runs from the command line that must not put a window on the screen.
@@ -76,9 +84,10 @@ final class CaptionService: NSObject, NSApplicationDelegate {
     @objc private func editorQuit(_ notification: Notification) {
         guard let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
               let identifier = app.bundleIdentifier, finalCutIDs.contains(identifier), FinalCut.running == nil else { return }
-        // An edit goes on without Final Cut, and still needs Whisper.
+        // An edit goes on without Final Cut, and still needs Whisper. The window with the picks stays as well, but needs nothing.
         guard edit == nil else { return }
         WhisperServer.shared.stop()
+        guard review == nil else { return }
         if job == nil { leave() } else { quit(after: 1) }
     }
 
@@ -92,7 +101,12 @@ final class CaptionService: NSObject, NSApplicationDelegate {
     private func leave() {
         // Not while one of the helper's windows is up: whoever is at it is still choosing. And not while an edit runs, or before
         // somebody has seen how it ended.
-        if asking || edit != nil || telling != nil { quit(after: 30); return }
+        if asking || edit != nil || telling != nil || review != nil {
+            // Nobody speaks to it while the picks are looked over, and the model takes three gigabytes.
+            if edit == nil, job == nil { WhisperServer.shared.stop() }
+            quit(after: 30)
+            return
+        }
         guard fromService, job == nil, !replaced, let version = Updater.apply() else { NSApp.terminate(nil); return }
         replaced = true
         WhisperServer.shared.stop()
@@ -104,6 +118,7 @@ final class CaptionService: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         WhisperServer.shared.stop()
+        review?.window.stop()
     }
 
     /// True once Final Cut has been seen running.
@@ -118,7 +133,7 @@ final class CaptionService: NSObject, NSApplicationDelegate {
                 if FinalCut.running != nil { self.sawEditor = true; return }
                 guard self.sawEditor, self.edit == nil else { return }
                 WhisperServer.shared.stop()
-                if self.job == nil { self.leave() }
+                if self.job == nil, self.review == nil { self.leave() }
             }
         }
     }
@@ -202,6 +217,9 @@ final class CaptionService: NSObject, NSApplicationDelegate {
         case "--ask-edit-tech" where arguments.count > 1, "--ask-edit-vlog" where arguments.count > 1:
             // A picture of the window an edit starts with. Like --check it shows nothing on the screen.
             answer(EditDialog.picture(arguments[0] == "--ask-edit-vlog" ? .vlog : .tech, to: URL(fileURLWithPath: arguments[1])) ? "Saved a picture of the window." : "Could not draw the window.")
+        case "--ask-review" where arguments.count > 2:
+            // The same of the window in which the picks of an edit are looked over, for the picks in a folder.
+            answer(ReviewApp.picture(URL(fileURLWithPath: arguments[1], isDirectory: true), to: URL(fileURLWithPath: arguments[2])) ? "Saved a picture of the window." : "Could not draw the window.")
         case "--ask-echo" where arguments.count > 1:
             answer(EchoDialog.picture(to: URL(fileURLWithPath: arguments[1])) ? "Saved a picture of the screen." : "Could not draw the screen.")
         case "--ask":
@@ -406,8 +424,12 @@ final class CaptionService: NSObject, NSApplicationDelegate {
             if edit == nil {
                 telling?.cancel()
                 telling = nil
-                notice.show("FCP Audio Master has to restart. Choose the command again in a few seconds.", lasting: 4)
-                quit(after: 3)
+                // It would stay as long as the window with the picks does. That one closes, and opens again with the last picks.
+                let picks = review == nil ? "" : " Your picks are kept: choose \(review!.style.title) on the same clips to open them again."
+                review?.window.stop()
+                review = nil
+                notice.show("FCP Audio Master has to restart. Choose the command again in a few seconds.\(picks)", lasting: picks.isEmpty ? 4 : 8)
+                quit(after: picks.isEmpty ? 3 : 7)
             } else { notice.show("\(editStyle.title) is running. Choose the command again when it has finished.", lasting: 4) }
             return true
         }
@@ -422,6 +444,12 @@ final class CaptionService: NSObject, NSApplicationDelegate {
         fromService = true
         guard !asking else { pointToWindow(); return }
         let style = userData.flatMap(EditStyle.init) ?? .tech
+        // The picks of the last edit are still on the screen, perhaps behind everything else. One cut at a time.
+        if let review, edit == nil {
+            review.window.show()
+            notice.show("These are the picks of your last \(review.style.title). Make the project or close the window, then choose \(style.title) again.", lasting: 6)
+            return
+        }
         if edit != nil {
             let name = editStyle.title, said = editSaid.text.isEmpty ? "\(name) is running." : editSaid.text
             // The next message about the same step does not wipe the answer off.
@@ -446,15 +474,18 @@ final class CaptionService: NSObject, NSApplicationDelegate {
         startEdit(style, rehearsal: nil)
     }
 
-    private func startEdit(_ style: EditStyle, rehearsal: URL?) {
-        guard job == nil, edit == nil else { return }
+    /// `making` is the folder with the picks the project is to be made of. Then nothing is read, asked or listened to, and Final Cut is only
+    /// needed at the end.
+    private func startEdit(_ style: EditStyle, rehearsal: URL?, making: URL? = nil) {
+        guard job == nil || making != nil, edit == nil else { return }
         exit?.invalidate()
         telling?.cancel()
         telling = nil
         editNumber += 1
         let mine = editNumber
         // In use from now on, and not from the moment the task gets its turn: another command could come in between.
-        (editStyle, editTurn, editSaid, editStops, editEnds, resultEnds) = (style, .reading, ("", "", .distantPast), .distantPast, false, .distantPast)
+        (editStyle, editTurn, editSaid, editStops, editEnds) = (style, making == nil ? .reading : nil, ("", "", .distantPast), .distantPast, false)
+        if making == nil { resultEnds = .distantPast }
         edit = Task { @MainActor [weak self] in
             guard let self else { return }
             var run = newEdit(style)
@@ -467,6 +498,8 @@ final class CaptionService: NSObject, NSApplicationDelegate {
             run.stands = { [weak self] in self?.isStuck = true }
             run.rehearsal = rehearsal
             run.onlyProject = onlyProject
+            run.making = making
+            if !noWindow, rehearsal == nil { run.opensReview = { [weak self] place, isWanted in self?.openReview(place, style, isWanted: isWanted) ?? false } }
             run.ask = { [weak self] style, subject, minds in
                 if self?.noWindow == true { return EditOptions.remembered(style, minds: minds) }
                 self?.asking = true
@@ -478,10 +511,50 @@ final class CaptionService: NSObject, NSApplicationDelegate {
             do { message = try await run.run() } catch {
                 message = error is CancellationError ? "\(style.title) stopped. Nothing was changed." : error.localizedDescription
                 if error is AIEdit.Cancelled { lasting = 4 }
+                // Half an hour of choosing is not lost with it.
+                if making != nil { message += " Your picks are kept: choose \(style.title) on the same clips to open them again." }
             }
             if editNumber == mine { endEdit(message, lasting: lasting, idle: idle) }
         }
     }
+
+    /// Opens the window with the picks of an edit. False when there can be none. It takes the keyboard only from somebody who has just asked
+    /// for it.
+    private func openReview(_ place: URL, _ style: EditStyle, isAgain: Bool = false, isWanted: Bool = false) -> Bool {
+        guard review == nil, let window = newReview(place, { [weak self] end in self?.closed(place, end) }) else { return false }
+        review = (window, style, place, isAgain)
+        if isWanted { window.show() }
+        return true
+    }
+
+    /// The window is gone: the editor wants the project, or not now.
+    private func closed(_ place: URL, _ end: ReviewRun.End) {
+        guard let review, review.place == place else { return }
+        self.review = nil
+        review.window.stop()
+        // "Look it over" has been done.
+        if isEditsResult { resultEnds = .distantPast }
+        let kept = "Your picks are kept. Choose \(review.style.title) on the same clips to go on."
+        switch end {
+        // What is stuck would keep the project from being made as well.
+        case .make where isStuck:
+            say("FCP Audio Master has to restart first. Your picks are kept: choose \(review.style.title) on the same clips again in a few seconds, and Open Last Picks.", lasting: 8)
+            quit(after: 7)
+            return
+        case .make:
+            startEdit(review.style, rehearsal: nil, making: place)
+            return
+        case .later: say(kept, lasting: 6)
+        // Whatever it was, it is most likely over: the drive is back, or the one frame that cannot be shown is behind.
+        case .lost(atOnce: false) where !review.isAgain && openReview(place, review.style, isAgain: true): return
+        case .lost: say("The window with the picks closed by itself. \(kept)", lasting: 10)
+        case .unreadable: say("The picks could not be opened. Choose \(review.style.title) again.", lasting: 10)
+        }
+        quit(after: fromService ? Self.linger : 6)
+    }
+
+    /// Shows a message, unless a command is at work that has more important things to say.
+    private func say(_ message: String, lasting seconds: TimeInterval) { if !isTaken { notice.show(message, lasting: seconds) } }
 
     /// Stops the edit. It comes back at once from nearly everything, but a drive that was asleep can take a moment. One that has
     /// not come back after `stopsWithin` is left to itself, and the next command is for a new helper.
@@ -526,6 +599,7 @@ final class CaptionService: NSObject, NSApplicationDelegate {
                     try await wait { idle() > 15 }
                 }
                 report(message, final: true, lasting: seconds)
+                isEditsResult = true
                 try await Task.sleep(nanoseconds: UInt64(seconds * 1e9))
                 telling = nil
             } catch {}
@@ -664,7 +738,7 @@ final class CaptionService: NSObject, NSApplicationDelegate {
     private func report(_ message: String, final: Bool, lasting: TimeInterval = 7) {
         UserDefaults.standard.set(message, forKey: "lastStatus")
         notice.show(message, lasting: final ? lasting : nil)
-        if final { resultEnds = Date().addingTimeInterval(lasting) }
+        if final { (resultEnds, isEditsResult) = (Date().addingTimeInterval(lasting), false) }
         if final, let statusFile { try? message.write(to: statusFile, atomically: true, encoding: .utf8) }
         if !final, let stopAt, message.contains(stopAt) {
             self.stopAt = nil
@@ -694,8 +768,10 @@ final class CaptionService: NSObject, NSApplicationDelegate {
 
 @main struct FCPAudioMaster {
     @MainActor static func main() {
-        // A copy of the helper started to hold the Whisper server on its leash is nothing but that.
+        // A copy of the helper started to hold the Whisper server on its leash is nothing but that. And one that shows the picks of an
+        // edit is only that window.
         Leash.runIfAsked()
+        ReviewApp.runIfAsked()
         let app = NSApplication.shared
         // Never become the active app: the editor must keep keyboard focus.
         app.setActivationPolicy(.prohibited)
