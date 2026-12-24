@@ -72,6 +72,8 @@ struct ReviewRowLook: Hashable {
     /// Under the words, or behind them in a thin row.
     var why = ""
     var isOpen = false
+    /// A place that somebody has been to.
+    var isDone = false
     /// Another clip begins with it.
     var beginsClip = false
 }
@@ -115,8 +117,9 @@ final class ReviewRowView: NSTableCellView {
         paragraph.lineSpacing = 1.5
         switch look.kind {
         case .line, .teaser:
-            var style: [NSAttributedString.Key: Any] = [.font: ReviewLook.words, .foregroundColor: look.isOn ? NSColor.labelColor : NSColor.tertiaryLabelColor, .paragraphStyle: paragraph]
-            if look.isStruck { style[.strikethroughStyle] = NSUnderlineStyle.single.rawValue; style[.foregroundColor] = NSColor.secondaryLabelColor }
+            // What went is there to be read as well: whoever goes through the places worth a look decides by its words.
+            var style: [NSAttributedString.Key: Any] = [.font: ReviewLook.words, .foregroundColor: look.isOn ? NSColor.labelColor : NSColor.secondaryLabelColor, .paragraphStyle: paragraph]
+            if look.isStruck { style[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
             let text = NSMutableAttributedString(string: look.words, attributes: style)
             for range in look.bleeps { text.addAttribute(.foregroundColor, value: NSColor.systemRed, range: range) }
             if !look.why.isEmpty { text.append(NSAttributedString(string: "\n" + look.why, attributes: [.font: ReviewLook.small, .foregroundColor: NSColor.systemOrange, .paragraphStyle: paragraph])) }
@@ -124,12 +127,12 @@ final class ReviewRowView: NSTableCellView {
         case .gap:
             // One line, whatever is in it.
             paragraph.lineBreakMode = .byTruncatingTail
-            let text = NSMutableAttributedString(string: look.note + "  ", attributes: [.font: ReviewLook.small, .foregroundColor: NSColor.secondaryLabelColor, .paragraphStyle: paragraph])
-            text.append(NSAttributedString(string: look.words, attributes: [.font: ReviewLook.small, .foregroundColor: NSColor.tertiaryLabelColor, .paragraphStyle: paragraph]))
+            let text = NSMutableAttributedString(string: look.note + "  ", attributes: [.font: NSFont.systemFont(ofSize: 11, weight: .semibold), .foregroundColor: NSColor.secondaryLabelColor, .paragraphStyle: paragraph])
+            text.append(NSAttributedString(string: look.words, attributes: [.font: ReviewLook.small, .foregroundColor: NSColor.secondaryLabelColor, .paragraphStyle: paragraph]))
             if !look.why.isEmpty { text.append(NSAttributedString(string: "  \(look.why)", attributes: [.font: ReviewLook.small, .foregroundColor: NSColor.systemOrange, .paragraphStyle: paragraph])) }
             return text
         case .reason:
-            return NSAttributedString(string: look.words, attributes: [.font: NSFont.systemFont(ofSize: 12, weight: .semibold), .foregroundColor: NSColor.systemOrange, .paragraphStyle: paragraph])
+            return NSAttributedString(string: (look.isDone ? "✓  " : "") + look.words, attributes: [.font: NSFont.systemFont(ofSize: 12, weight: .semibold), .foregroundColor: look.isDone ? NSColor.secondaryLabelColor : NSColor.systemOrange, .paragraphStyle: paragraph])
         }
     }
 

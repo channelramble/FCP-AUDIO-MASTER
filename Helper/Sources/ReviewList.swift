@@ -70,7 +70,8 @@ struct ReviewList: Equatable {
 
     /// Nobody types the comma that a recognizer has put between two words.
     private static func holds(_ review: EditReview, _ row: Int, _ text: String) -> Bool {
-        if review.rows[row].line.takes.isEmpty { return name(review, row).localizedCaseInsensitiveContains(text) }
+        // One without words is found by the name of its clip, and not by what the list says in place of them.
+        if review.rows[row].line.takes.isEmpty { return review.shoot.recordings[review.rows[row].recording].name.localizedCaseInsensitiveContains(text) }
         let plain = EditWords.plain(text).joined(separator: " ")
         return review.rows[row].line.takes.indices.contains { take in
             let words = review.words(row, take: take)
@@ -160,21 +161,28 @@ struct ReviewList: Equatable {
             return (row, why)
         }.first
         let worth = rows.filter { review.matters[$0] }, shown = named?.row ?? worth.first ?? first
-        let lines = worth.filter { review.rows[$0].kind == .line }.count, shots = worth.count - lines
-        let count = worth.isEmpty ? MixReport.count(rows.count, "scrap") : [lines > 0 ? MixReport.count(lines, "line") : "", shots > 0 ? MixReport.count(shots, "shot") : ""].filter { !$0.isEmpty }.joined(separator: ", ")
         let seconds = worth.reduce(0) { $0 + review.length(of: $1) }
-        return ("cut · \(count)" + (worth.isEmpty ? "" : ", \(clock(seconds))"), review.rows[shown].kind == .line ? "“\(name(review, shown))”" : name(review, shown), named?.why ?? "")
+        return ("cut · \(counted(review, rows))" + (worth.isEmpty ? "" : ", \(clock(max(1, seconds)))"), review.rows[shown].kind == .line ? "“\(name(review, shown))”" : name(review, shown), named?.why ?? "")
     }
 
-    /// Why a place is worth a look. Out with friends nearly everything is said only once.
-    static func reason(_ place: EditReview.Place, _ style: EditStyle) -> String {
+    /// "2 lines, 1 shot": what somebody may want back out of a gap, or how many scraps there are when that is all.
+    static func counted(_ review: EditReview, _ rows: [Int]) -> String {
+        let worth = rows.filter { review.matters[$0] }, lines = worth.filter { review.rows[$0].kind == .line }.count, shots = worth.count - lines
+        return worth.isEmpty ? MixReport.count(rows.count, "scrap") : [lines > 0 ? MixReport.count(lines, "line") : "", shots > 0 ? MixReport.count(shots, "shot") : ""].filter { !$0.isEmpty }.joined(separator: ", ")
+    }
+
+    /// Why a place is worth a look. Out with friends nearly everything is said only once, and beside a line that has other takes nobody is
+    /// told that it has none.
+    static func reason(_ review: EditReview, _ place: EditReview.Place) -> String {
         /// A reason comes as a sentence now and then.
         func because(_ why: String) -> String {
             let why = why.trimmingCharacters(in: CharacterSet(charactersIn: ". ").union(.whitespacesAndNewlines))
             return why.isEmpty ? "" : ": \(why)"
         }
         switch place.kind {
-        case .once(let why): return (style == .vlog ? "Went, and may be missed" : "Went, though it was said only once") + because(why)
+        case .once(let why):
+            let isUsual = review.style == .vlog || place.rows.contains { review.rows[$0].line.takes.count > 1 }
+            return (isUsual ? "Went, and may be missed" : "Went, though it was said only once") + because(why)
         case .close: return "Stayed, and it was a close call"
         case .personal(let why): return "Stayed, and may say something private" + because(why)
         case .twice: return "Both stayed, and they say nearly the same"

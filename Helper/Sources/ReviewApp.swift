@@ -160,20 +160,28 @@ final class ReviewApp: NSObject, NSApplicationDelegate {
             item.submenu = menu
             bar.addItem(item)
         }
-        func item(_ title: String, _ action: Selector?, _ key: String = "", _ flags: NSEvent.ModifierFlags = .command) -> NSMenuItem {
+        func item(_ title: String, _ action: Selector?, _ key: String = "", _ flags: NSEvent.ModifierFlags = .command, tag: Int = 0) -> NSMenuItem {
             let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
             item.keyEquivalentModifierMask = flags
+            item.tag = tag
             if let action, window.responds(to: action) { item.target = window }
             return item
         }
+        /// The parts change with the line. The window fills them in as the menu is opened.
+        let parts = NSMenuItem(title: "Parts of It", action: nil, keyEquivalent: "")
+        parts.submenu = NSMenu(title: parts.title)
+        parts.submenu?.delegate = window
         typealias Window = ReviewWindow
         add("", [item("Hide FCP Audio Master", #selector(NSApplication.hide(_:)), "h"), item("Hide Others", #selector(NSApplication.hideOtherApplications(_:)), "h", [.command, .option]), .separator(),
                  item("Close and Keep the Picks", #selector(Window.leaveForLater(_:)), "q")])
         add("Edit", [item("Undo", #selector(Window.undoChange(_:)), "z"), item("Redo", #selector(Window.redoChange(_:)), "z", [.command, .shift]), .separator(),
                      item("Cut", #selector(NSText.cut(_:)), "x"), item("Copy", #selector(NSText.copy(_:)), "c"), item("Paste", #selector(NSText.paste(_:)), "v"), item("Select All", #selector(NSText.selectAll(_:)), "a"), .separator(),
                      item("Find Words", #selector(Window.find(_:)), "f")])
-        add("Line", [item("Take It Out or Put It Back  (V)", #selector(Window.turnSelected(_:))), item("Next Take  (→)", #selector(Window.takeAfter(_:))), item("Take Before  (←)", #selector(Window.takeBefore(_:))),
-                     item("Use It as the Teaser  (T)", #selector(Window.useAsTeaser(_:))), .separator(), item("Everything as It Was Picked", #selector(Window.startOver(_:)))])
+        add("View", ["The Video", "Worth a Look", "Other Takes", "Everything"].enumerated().map { item($1, #selector(Window.viewByMenu(_:)), "\($0 + 1)", tag: $0) })
+        add("Line", [item("Take It Out or Put It Back  (V)", #selector(Window.turnSelected(_:))), item("Next Take  (→)", #selector(Window.takeAfter(_:))), item("Take Before  (←)", #selector(Window.takeBefore(_:))), parts,
+                     item("Use It as the Teaser  (T)", #selector(Window.useAsTeaser(_:))), .separator(),
+                     item("Shorter Pauses", #selector(Window.pausesByMenu(_:)), tag: 0), item("Pauses as Usual", #selector(Window.pausesByMenu(_:)), tag: 1), item("Longer Pauses", #selector(Window.pausesByMenu(_:)), tag: 2), .separator(),
+                     item("Everything as It Was Picked", #selector(Window.startOver(_:)))])
         add("Play", [item("Play or Pause  (Space)", #selector(Window.playOrPause(_:))), item("Faster  (L)", #selector(Window.faster(_:))), item("Backwards  (J)", #selector(Window.backwards(_:))), .separator(),
                      item("Next Place Worth a Look  (⇥)", #selector(Window.nextPlace(_:))), item("Place Before  (⇧⇥)", #selector(Window.placeBefore(_:)))])
         add("Window", [item("Close and Keep the Picks", #selector(Window.leaveForLater(_:)), "w"), item("Minimize", #selector(NSWindow.performMiniaturize(_:)), "m"), item("Zoom", #selector(NSWindow.performZoom(_:))), .separator(),

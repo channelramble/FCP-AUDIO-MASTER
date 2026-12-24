@@ -75,8 +75,10 @@ final class ReviewWindow: NSObject {
     private let veil = ReviewLook.label("", .systemFont(ofSize: 13)), clock = ReviewLook.label("", ReviewLook.digits)
     private var playButton = NSButton(), speedButton = NSButton()
     private let details = ReviewStack(), detailScroll = NSScrollView()
-    private let told = ReviewLook.label("", .systemFont(ofSize: 12))
-    private var showMe = NSButton(), later = NSButton(), make = NSButton()
+    /// Which row they are about, and where its takes begin.
+    private var detailed: ReviewList.Item?, takesHead: NSView?
+    private let told = NSTextField(wrappingLabelWithString: "")
+    private var showMe = NSButton(), later = NSButton(), make = NSButton(), tells = NSLayoutConstraint()
     private let pauses = NSPopUpButton(), pausesName = ReviewLook.label("Pauses:", .systemFont(ofSize: 12))
     private var speed: Float = 1
 
@@ -202,7 +204,12 @@ final class ReviewWindow: NSObject {
         pauses.refusesFirstResponder = true
         pauses.setAccessibilityLabel("Pauses")
         pauses.toolTip = "How long a pause may be that is left as it is"
-        let hints = ReviewLook.label("Space play   V in or out   ← → other take   ⇥ next to look at   T teaser", ReviewLook.small, .tertiaryLabelColor)
+        let hints = ReviewLook.label("Space play   V in or out   ← → take   ⇥ next place   T teaser", ReviewLook.small)
+        told.font = .systemFont(ofSize: 12)
+        told.isSelectable = false
+        told.maximumNumberOfLines = 3
+        told.cell?.truncatesLastVisibleLine = true
+        told.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         let line = NSBox(), foot = NSBox()
         for box in [line, foot] { box.boxType = .separator }
@@ -229,8 +236,10 @@ final class ReviewWindow: NSObject {
         NSLayoutConstraint.activate([details.leadingAnchor.constraint(equalTo: detailScroll.contentView.leadingAnchor), details.topAnchor.constraint(equalTo: detailScroll.contentView.topAnchor), details.widthAnchor.constraint(equalTo: detailScroll.contentView.widthAnchor)])
         add(hints, [hints.leadingAnchor.constraint(equalTo: side.leadingAnchor), hints.trailingAnchor.constraint(lessThanOrEqualTo: side.trailingAnchor), hints.bottomAnchor.constraint(equalTo: foot.topAnchor, constant: -8)])
         add(foot, [foot.leadingAnchor.constraint(equalTo: content.leadingAnchor), foot.trailingAnchor.constraint(equalTo: content.trailingAnchor), foot.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -52)])
-        add(told, [told.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 18), told.centerYAnchor.constraint(equalTo: make.centerYAnchor)])
-        add(showMe, [showMe.leadingAnchor.constraint(equalTo: told.trailingAnchor, constant: 12), showMe.centerYAnchor.constraint(equalTo: make.centerYAnchor), showMe.trailingAnchor.constraint(lessThanOrEqualTo: pausesName.leadingAnchor, constant: -16)])
+        // The button comes first and stays where it is: whoever clicks through the places finds it under the pointer again, whatever is said.
+        add(showMe, [showMe.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 16), showMe.centerYAnchor.constraint(equalTo: make.centerYAnchor)])
+        tells = told.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 18)
+        add(told, [tells, told.trailingAnchor.constraint(lessThanOrEqualTo: pausesName.leadingAnchor, constant: -16), told.centerYAnchor.constraint(equalTo: make.centerYAnchor)])
         add(make, [make.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -16), make.centerYAnchor.constraint(equalTo: content.bottomAnchor, constant: -26)])
         add(later, [later.trailingAnchor.constraint(equalTo: make.leadingAnchor, constant: -10), later.centerYAnchor.constraint(equalTo: make.centerYAnchor)])
         add(pauses, [pauses.trailingAnchor.constraint(equalTo: later.leadingAnchor, constant: -16), pauses.centerYAnchor.constraint(equalTo: make.centerYAnchor)])
@@ -246,18 +255,22 @@ final class ReviewWindow: NSObject {
         run = review.run()
         let now = run.seconds, before = cut.seconds
         length.stringValue = ReviewList.clock(now)
-        let change = now - before, footage = ReviewList.clock(cut.job.shoot.seconds)
-        since.stringValue = review.changes == 0 ? "as it was picked, from \(footage)" : "\(MixReport.count(review.changes, "change"))\(abs(change) < 0.5 ? "" : ", \(change < 0 ? "−" : "+")\(ReviewList.clock(abs(change)))")"
+        // The difference between the two lengths as they are shown, or 17:45 and one second less would be "−0:00".
+        let change = Int(now.rounded(.down)) - Int(before.rounded(.down)), footage = ReviewList.clock(cut.job.shoot.seconds)
+        since.stringValue = review.changes == 0 ? "as picked, from \(footage)" : "\(MixReport.count(review.changes, "change"))\(change == 0 ? "" : ", \(change < 0 ? "−" : "+")\(ReviewList.clock(Double(abs(change))))")"
+        let left = review.places.indices.filter { !isDone($0) }.count, takes = ReviewList.count(.takes, review)
         for view in ReviewList.View.allCases {
-            let number = ReviewList.count(view, review)
-            views.setLabel(["The Video", "Worth a Look \(number)", "Other Takes \(number)", "Everything"][view.rawValue], forSegment: view.rawValue)
-            views.setEnabled(view == .video || view == .all || number > 0, forSegment: view.rawValue)
+            views.setLabel(["The Video", "Worth a Look \(left > 0 || review.places.isEmpty ? "\(left)" : "✓")", "Other Takes \(takes)", "Everything"][view.rawValue], forSegment: view.rawValue)
+            views.setEnabled(has(view), forSegment: view.rawValue)
         }
         make.isEnabled = now > 0 && !isLeaving
         pauses.selectItem(at: [.short, .usual, .long].firstIndex(of: review.choices.pauses) ?? 1)
         reload()
         say()
     }
+
+    /// Whether there is anything to see in a view.
+    private func has(_ view: ReviewList.View) -> Bool { view == .video || view == .all || ReviewList.count(view, review) > 0 }
 
     /// Lists the rows again. Those at hand stay selected and where they were on the screen.
     private func reload() {
@@ -288,7 +301,7 @@ final class ReviewWindow: NSObject {
             (look.kind, look.note, look.words, look.why, look.isOpen, look.isOn) = (.gap, head, words, why, list.open.contains(first), false)
         case .reason(let place):
             let own = review.places[place]
-            (look.kind, look.words) = (.reason, ReviewList.reason(own, review.style))
+            (look.kind, look.words, look.isDone) = (.reason, ReviewList.reason(review, own), isDone(place))
         case .line(let row):
             let own = review.rows[row]
             look.isOn = review.isOn(row)
@@ -313,7 +326,9 @@ final class ReviewWindow: NSObject {
     func say(_ text: String? = nil, for seconds: Double = 6) {
         toldTimer?.invalidate()
         let left = review.places.indices.filter { !isDone($0) }
-        showMe.isHidden = left.isEmpty
+        // What stands there for long says what to do. It has all the room there is.
+        showMe.isHidden = left.isEmpty || (text != nil && seconds >= 15)
+        fitTold()
         if let text {
             told.stringValue = text
             told.toolTip = text
@@ -328,6 +343,12 @@ final class ReviewWindow: NSObject {
             let seconds = left.reduce(0) { $0 + review.places[$1].rows.reduce(6) { $0 + min(15, review.length(of: $1)) } }, minutes = max(1, Int((seconds / 60).rounded()))
             told.stringValue = "\(left.count == review.places.count ? "" : "Still ")\(MixReport.count(left.count, "place")) \(left.count == 1 ? "is" : "are") worth a look, about \(MixReport.count(minutes, "minute"))."
         }
+    }
+
+    /// The message begins behind the button, or in its place, and breaks into another line before the pauses.
+    private func fitTold() {
+        tells.constant = showMe.isHidden ? 18 : 16 + showMe.fittingSize.width + 12
+        told.preferredMaxLayoutWidth = max(100, pausesName.frame.minX - 16 - tells.constant)
     }
 
     // MARK: The row at hand
@@ -351,6 +372,8 @@ final class ReviewWindow: NSObject {
     }
 
     private var row: Int? { if case .line(let row) = current { return row } else { return nil } }
+    /// The same as long as it is listed. After a search that has found nothing it is not, and no key changes what nobody can see.
+    private var listed: ReviewList.Item? { current.flatMap { items.contains($0) ? $0 : nil } }
 
     /// Whether it plays, where in the film it is and where it is to stop. What was asked for last counts, also when that film is not there yet.
     private var isPlaying: Bool { coming.map { $0.rate != 0 } ?? screen.isPlaying }
@@ -373,11 +396,11 @@ final class ReviewWindow: NSObject {
         if case .line(let heard) = justHeard { return [heard] }
         let chosen = table.selectedRowIndexes.compactMap { items.indices.contains($0) ? items[$0] : nil }, lines = chosen.filter { if case .line = $0 { return true } else { return false } }
         let found = (lines.isEmpty ? chosen : lines).flatMap(rows)
-        return found.isEmpty ? rows(of: current) : found
+        return found.isEmpty ? rows(of: listed) : found
     }
 
     /// Whether the keys are for the teaser: it is at hand, or it was just heard.
-    private var isAtTeaser: Bool { (justHeard ?? (table.selectedRowIndexes.count <= 1 ? current : nil)) == .teaser }
+    private var isAtTeaser: Bool { (justHeard ?? (table.selectedRowIndexes.count <= 1 ? listed : nil)) == .teaser }
 
     /// What the keys are for while it plays on. One that is pressed as a line ends is meant for that line, though the next one has begun.
     /// Nil when nothing plays or several rows are selected, and for a line that is not in this list: the one that is lit up counts then.
@@ -700,8 +723,8 @@ final class ReviewWindow: NSObject {
     /// Takes out what is at hand. Unlike V it never puts anything back.
     private func takeOut() {
         if isAtTeaser { if !review.opening.isEmpty { tease([], plays: false) }; return }
-        let rows = aimed.filter(review.isOn)
-        guard !rows.isEmpty else { say("That is not in the video. V puts it back."); return }
+        let aimed = aimed, rows = aimed.filter(review.isOn)
+        guard !rows.isEmpty else { say(aimed.isEmpty ? "Select a line first." : "That is not in the video. V puts it back."); return }
         turn(rows, isOn: false)
     }
 
@@ -715,8 +738,9 @@ final class ReviewWindow: NSObject {
         if plays { play(from: 1.2, plays: true, alone: true) }
     }
 
-    /// The take after or before the one that is chosen, among those somebody could use.
-    private func turnTake(_ step: Int) {
+    /// The take after or before the one that is chosen, among those somebody could use. Where there is only one of them the arrows go on into
+    /// the false starts, and with ⇧ they always do.
+    private func turnTake(_ step: Int, isEvery: Bool = false) {
         // While it plays, the line that has just ended is meant, if there is something to choose.
         if let heard = justHeard, heard != current {
             let choices: Int
@@ -725,9 +749,12 @@ final class ReviewWindow: NSObject {
         }
         if case .teaser = current { turnTeaser(step); return }
         if case .gap(let first) = current { fold(first, isOpen: step > 0); return }
-        guard let row, review.rows[row].usable.count > 1 else { return }
-        let usable = review.rows[row].usable, place = usable.firstIndex(of: review.choices.takes[row]) ?? 0
-        take(usable[(place + step + usable.count) % usable.count])
+        guard case .line(let row) = listed, review.rows[row].kind == .line else { return }
+        // In the order in which they stand beside the list.
+        let usable = review.rows[row].usable, all = usable + review.rows[row].line.takes.indices.filter { !usable.contains($0) }, takes = isEvery || usable.count < 2 ? all : usable
+        guard takes.count > 1 else { say("This was said only once."); return }
+        let place = takes.firstIndex(of: review.choices.takes[row]) ?? (step > 0 ? -1 : takes.count)
+        take(takes[(place + step + takes.count) % takes.count])
     }
 
     /// The next one of those whose lines are in the video as they are. With any other something would come back that somebody has taken out.
@@ -805,7 +832,8 @@ final class ReviewWindow: NSObject {
     @objc func takeAfter(_ sender: Any?) { turnTake(1) }
     @objc func takeBefore(_ sender: Any?) { turnTake(-1) }
     @objc func useAsTeaser(_ sender: Any?) {
-        guard let row = aimed.first, review.rows[row].kind == .line else { say("Only something that is said can be the teaser."); return }
+        guard let row = aimed.first else { say("Select a line first."); return }
+        guard review.rows[row].kind == .line else { say("Only something that is said can be the teaser."); return }
         // Without the words that were left out of the line. With none left it would mean no teaser at all.
         let words = review.rows[row].line.takes[review.choices.takes[row]].filter { review.phrase($0)?.isSilent == false && !review.choices.without.contains($0) }
         if !words.isEmpty { tease(words) }
@@ -889,8 +917,11 @@ final class ReviewWindow: NSObject {
 
     // MARK: Beside the list
 
-    /// Shows what there is to know and to choose of the row at hand.
+    /// Shows what there is to know and to choose of the row at hand. As long as it is the same one, what was scrolled to stays under the
+    /// pointer: a second click at the same place would choose another take otherwise.
     private func detail() {
+        let offset = detailed == current ? detailScroll.contentView.bounds.minY : 0, before = takesHead?.frame.minY
+        (detailed, takesHead) = (current, nil)
         for view in details.arrangedSubviews { view.removeFromSuperview() }
         let width = max(300, detailScroll.contentView.bounds.width - 6)
         func add(_ view: NSView, after gap: CGFloat = 6) {
@@ -904,11 +935,21 @@ final class ReviewWindow: NSObject {
             add(card)
             card.widthAnchor.constraint(equalTo: details.widthAnchor, constant: -6).isActive = true
         }
-        defer { detailScroll.contentView.scroll(to: .zero); detailScroll.reflectScrolledClipView(detailScroll.contentView) }
+        defer {
+            var top = 0.0
+            if offset > 0 {
+                detailScroll.layoutSubtreeIfNeeded()
+                // A line above the takes comes and goes with one that needs a bleep.
+                let moved = before.flatMap { before in takesHead.map { $0.frame.minY - before } } ?? 0
+                top = min(max(0, offset + moved), max(0, details.frame.height - detailScroll.contentView.bounds.height))
+            }
+            detailScroll.contentView.scroll(to: NSPoint(x: 0, y: top))
+            detailScroll.reflectScrolledClipView(detailScroll.contentView)
+        }
         switch current {
         case .teaser:
             head("TEASER, THE GLIMPSE AT THE VERY START")
-            add(ReviewLook.text("Any other line can be it as well: select the line and press T.", ReviewLook.small, .tertiaryLabelColor, width: width), after: 3)
+            add(ReviewLook.text("Any other line can be it as well: select the line and press T.", ReviewLook.small, .secondaryLabelColor, width: width), after: 3)
             if let told = bleeps(.teaser) { add(ReviewLook.text(told, ReviewLook.small, .systemRed, width: width)) }
             let now = review.opening
             for ids in review.teasers {
@@ -918,8 +959,8 @@ final class ReviewWindow: NSObject {
             card("No teaser", "", isChosen: now.isEmpty) { [weak self] in self?.tease([]) }
         case .line(let row): detail(of: row, width, add, head, card)
         case .gap(let first):
-            let count = rows(of: .gap(first)).count
-            add(ReviewLook.text("\(MixReport.count(count, "line")) went here. Open it with → to choose, or put \(count == 1 ? "it" : "all of them") back with V.", .systemFont(ofSize: 12), .secondaryLabelColor, width: width))
+            let count = rows(of: .gap(first)).count, them = count == 1 ? "it" : "all of them"
+            add(ReviewLook.text("\(ReviewList.counted(review, gaps[first] ?? [first])) went here. " + (list.open.contains(first) ? "← closes this again, V puts \(them) back." : "→ opens this to choose, V puts \(them) back."), .systemFont(ofSize: 12), .secondaryLabelColor, width: width))
         default: break
         }
     }
@@ -931,7 +972,7 @@ final class ReviewWindow: NSObject {
         if let told = bleeps(.line(row)) { add(ReviewLook.text(told, ReviewLook.small, .systemRed, width: width), 4) }
         if let number = placeAtHand {
             let place = review.places[number], given = isDone(number) ? ReviewList.answer(review, place) : nil
-            add(ReviewLook.text(ReviewList.reason(place, review.style), .systemFont(ofSize: 13, weight: .medium), .systemOrange, width: width), 10)
+            add(ReviewLook.text(ReviewList.reason(review, place), .systemFont(ofSize: 13, weight: .medium), .systemOrange, width: width), 10)
             // The one that was given has a mark, so that whoever comes back sees what became of it.
             let buttons = NSStackView(views: ReviewList.answers(place).enumerated().map { index, answer in
                 let button = ReviewLook.button(answer.title, self, #selector(answered))
@@ -945,6 +986,7 @@ final class ReviewWindow: NSObject {
         let usable = own.usable
         if usable.count > 1 || (usable.count == 1 && own.line.takes.count > 1) {
             head(usable.count > 1 ? "TAKES, IN THE ORDER THEY WERE SAID" : "SAID MORE THAN ONCE")
+            takesHead = details.arrangedSubviews.last
             for (number, take) in usable.enumerated() {
                 let found = review.stretch(row, take: take), length = found.map { String(format: "%.1f s, ", $0.stretch.length) + place($0) } ?? ""
                 card(review.words(row, take: take), "Take \(number + 1), \(length)\(own.line.picked == take ? "  ·  picked" : "")", review.isOn(row) && review.choices.takes[row] == take, false) { [weak self] in self?.take(take) }
@@ -956,8 +998,8 @@ final class ReviewWindow: NSObject {
             }
         }
         // A stretch of talk with one word too many.
-        let parts = own.line.takes.indices.contains(review.choices.takes[row]) ? own.line.takes[review.choices.takes[row]].filter { review.phrase($0)?.isSilent == false } : []
-        if parts.count > 1 {
+        let parts = parts(of: row)
+        if !parts.isEmpty {
             head("PARTS OF IT")
             for id in parts {
                 let box = NSButton(checkboxWithTitle: review.words([id]), target: self, action: #selector(partClicked))
@@ -973,17 +1015,27 @@ final class ReviewWindow: NSObject {
         }
     }
 
+    /// The sentences the take of a row is made of, when there are several: each can go by itself.
+    private func parts(of row: Int) -> [Int] {
+        let own = review.rows[row], take = review.choices.takes[row], parts = own.line.takes.indices.contains(take) ? own.line.takes[take].filter { review.phrase($0)?.isSilent == false } : []
+        return parts.count > 1 ? parts : []
+    }
+
     /// Which words of a row nobody will hear in the project. Here they are heard as they were said.
     private func bleeps(_ item: ReviewList.Item) -> String? {
         let look = look(item), words = look.bleeps.compactMap { Range($0, in: look.words).map { "“\(look.words[$0].trimmingCharacters(in: .punctuationCharacters))”" } }.reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
         return words.isEmpty ? nil : "Gets a bleep in the project: \(words.joined(separator: ", "))"
     }
 
-    @objc private func partClicked(_ sender: NSButton) { change("\(sender.state == .on ? "Back in" : "Out"): “\(EditDialog.shortened(sender.title, to: 50))”   ⌘Z") { $0.set(phrase: sender.tag, isOn: sender.state == .on) } }
+    @objc private func partClicked(_ sender: NSButton) { turn(part: sender.tag, isOn: sender.state == .on) }
+    @objc func partByMenu(_ sender: NSMenuItem) { turn(part: sender.tag, isOn: !review.isIn(sender.tag)) }
+
+    private func turn(part id: Int, isOn: Bool) { change("\(isOn ? "Back in" : "Out"): “\(EditDialog.shortened(review.words([id]), to: 50))”   ⌘Z") { $0.set(phrase: id, isOn: isOn) } }
 
     // MARK: Buttons
 
     @objc private func viewChosen(_ sender: Any?) { show(ReviewList.View(rawValue: views.selectedSegment) ?? .video) }
+    @objc func viewByMenu(_ sender: NSMenuItem) { show(ReviewList.View(rawValue: sender.tag) ?? .video) }
 
     /// Lists another view, at the line that is at hand.
     func show(_ view: ReviewList.View) {
@@ -1007,6 +1059,11 @@ final class ReviewWindow: NSObject {
 
     @objc func find(_ sender: Any?) { window.makeFirstResponder(search) }
 
+    @objc func pausesByMenu(_ sender: NSMenuItem) {
+        pauses.selectItem(at: sender.tag)
+        pausesChosen(nil)
+    }
+
     @objc private func pausesChosen(_ sender: Any?) {
         guard let value = (pauses.selectedItem?.representedObject as? String).flatMap(EditReview.Pauses.init) else { return }
         quiet()
@@ -1017,7 +1074,8 @@ final class ReviewWindow: NSObject {
         giveKeys()
         if isPlaying { quiet(); return }
         // From where it was stopped, as long as that is still what is at hand. Otherwise from its beginning.
-        guard let shown, shown.run.row(at: moment + 0.02).map(aimed.contains) ?? (current == .teaser), moment < shown.run.seconds - 0.2 else { play(from: 0, plays: true); return }
+        let mine = aimed.isEmpty ? rows(of: current) : aimed
+        guard let shown, shown.run.row(at: moment + 0.02).map(mine.contains) ?? (current == .teaser), moment < shown.run.seconds - 0.2 else { play(from: 0, plays: true); return }
         if shown.pieces == run.pieces { show(run, at: moment, plays: true) }
         // A line that went is heard as if it were back, and only to its end.
         else if let stop, moment < stop - 0.2 { show(shown.run, at: moment, plays: true, until: stop) } else { play(from: 0, plays: true) }
@@ -1089,8 +1147,8 @@ final class ReviewWindow: NSObject {
         guard !isOver else { return }
         (isLeaving, make.isEnabled) = (false, run.seconds > 0)
         switch missing {
-        case .footage(let clips): say(clips.isEmpty ? "Connect the drive with the footage first. Final Cut needs its files." : "Could not find \(AIEdit.listed(clips)). Connect the drive it is on first, or take out what is from it.", for: 15)
-        case .library: say("The library “\(job.home.library.deletingPathExtension().lastPathComponent)” is not where it was. Connect its drive first, or close this window and choose \(review.style.title) on the same clips again.", for: 15)
+        case .footage(let clips): say(clips.isEmpty ? "Connect the drive with the footage first. Final Cut needs its files." : "Connect the drive with \(AIEdit.listed(clips)) first, or take out what is from there.", for: 15)
+        case .library: say("Connect the drive with the library “\(job.home.library.deletingPathExtension().lastPathComponent)” first. If you have moved it, close this window and choose \(review.style.title) on the same clips again.", for: 15)
         case nil: leave(.make)
         }
     }
@@ -1114,7 +1172,7 @@ final class ReviewWindow: NSObject {
         if let trouble, !isForced, end == .make || !isWarned {
             isWarned = end == .later
             quiet()
-            say(end == .make ? "Your changes could not be saved, so no project was made: \(trouble)" : "Your last changes could not be saved: \(trouble) Press Later again to close anyway.", for: 60)
+            say(end == .make ? "No project was made, because your changes could not be saved: \(trouble)" : "Your last changes could not be saved. Press Later again to close anyway. \(trouble)", for: 60)
             return
         }
         isOver = true
@@ -1135,8 +1193,8 @@ final class ReviewWindow: NSObject {
         switch event.keyCode {
         case 49: playOrPause(nil)
         case 48: isShift ? placeBefore(nil) : nextPlace(nil)
-        case 123: takeBefore(nil)
-        case 124: takeAfter(nil)
+        case 123: turnTake(-1, isEvery: isShift)
+        case 124: turnTake(1, isEvery: isShift)
         case 125 where !isShift: move(1)
         case 126 where !isShift: move(-1)
         case 51, 117: takeOut()
@@ -1155,7 +1213,7 @@ final class ReviewWindow: NSObject {
             case "l": faster(nil)
             case "/":
                 if let heard = justHeard, heard != current { select(heard, shows: false) }
-                if let place = placeAtHand { listen(place) } else { play(from: 0, plays: true, alone: true) }
+                if let place = placeAtHand { listen(place) } else { play(from: 1.2, plays: true, alone: true) }
             default: return false
             }
         }
@@ -1229,21 +1287,43 @@ extension ReviewWindow: NSTableViewDataSource, NSTableViewDelegate {
 
     func tableViewColumnDidResize(_ notification: Notification) {
         guard scroll.contentView.bounds.width != measured else { return }
+        // At once. While a row grows slowly and gets narrower as well, its words keep the old height, and their end is cut off for good.
+        NSAnimationContext.beginGrouping()
+        NSAnimationContext.current.duration = 0
         table.noteHeightOfRows(withIndexesChanged: IndexSet(integersIn: 0..<items.count))
+        NSAnimationContext.endGrouping()
     }
 }
 
 // MARK: - The window
 
-extension ReviewWindow: NSWindowDelegate, NSSearchFieldDelegate, NSMenuItemValidation {
+extension ReviewWindow: NSWindowDelegate, NSSearchFieldDelegate, NSMenuItemValidation, NSMenuDelegate {
     func windowShouldClose(_ sender: NSWindow) -> Bool { leave(.later); return false }
 
-    func windowDidResize(_ notification: Notification) { if !isOver { detail() } }
+    func windowDidResize(_ notification: Notification) {
+        guard !isOver else { return }
+        detail()
+        window.contentView?.layoutSubtreeIfNeeded()
+        fitTold()
+    }
+
+    /// The parts of the line at hand, for whoever has no hand on the mouse.
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        menu.removeAllItems()
+        for id in row.map(parts) ?? [] {
+            let item = NSMenuItem(title: EditDialog.shortened(review.words([id]), to: 60), action: #selector(partByMenu), keyEquivalent: "")
+            (item.target, item.tag, item.state) = (self, id, review.isIn(id) ? .on : .off)
+            menu.addItem(item)
+        }
+        if menu.items.isEmpty { menu.addItem(withTitle: "This Line Has No Parts", action: nil, keyEquivalent: "") }
+    }
 
     func control(_ control: NSControl, textView: NSTextView, doCommandBy command: Selector) -> Bool {
         switch command {
-        // From the words that are looked for to the lines that were found.
-        case #selector(NSResponder.insertNewline(_:)), #selector(NSResponder.moveDown(_:)), #selector(NSResponder.insertTab(_:)): window.makeFirstResponder(table); return true
+        // From the words that are looked for to the lines that were found. With none, what is typed next is still for the search.
+        case #selector(NSResponder.insertNewline(_:)), #selector(NSResponder.moveDown(_:)), #selector(NSResponder.insertTab(_:)):
+            if !items.isEmpty { window.makeFirstResponder(table) }
+            return true
         case #selector(NSResponder.cancelOperation(_:)):
             search.stringValue = ""
             searched(nil)
@@ -1259,7 +1339,13 @@ extension ReviewWindow: NSWindowDelegate, NSSearchFieldDelegate, NSMenuItemValid
         case #selector(redoChange): return review.canRedo
         case #selector(startOver): return review.changes > 0
         case #selector(nextPlace), #selector(placeBefore): return !review.places.isEmpty
-        case #selector(takeAfter), #selector(takeBefore): return row.map { review.rows[$0].usable.count > 1 } ?? (current == .teaser)
+        case #selector(takeAfter), #selector(takeBefore): return row.map { review.rows[$0].line.takes.count > 1 } ?? (current == .teaser)
+        case #selector(viewByMenu):
+            item.state = item.tag == list.view.rawValue ? .on : .off
+            return ReviewList.View(rawValue: item.tag).map(has) == true
+        case #selector(pausesByMenu):
+            item.state = item.tag == pauses.indexOfSelectedItem ? .on : .off
+            return true
         default: return true
         }
     }
