@@ -126,8 +126,8 @@ struct EditReview {
         func row(_ kind: Row.Kind, _ line: EditLine, _ usable: [Int], _ home: Int) -> Row? {
             var row = Row(kind: kind, line: line, usable: usable, home: home, recording: 0, stretch: EditStretch(start: 0, end: 0))
             let said = line.takes[row.home].compactMap { known[$0] }
-            guard let first = said.first, let last = said.last else { return nil }
-            (row.recording, row.stretch) = (first.recording, EditStretch(start: first.stretch.start, end: last.stretch.end))
+            guard let first = said.first else { return nil }
+            (row.recording, row.stretch) = (first.recording, EditStretch(start: first.stretch.start, end: said.last { $0.recording == first.recording }?.stretch.end ?? first.stretch.end))
             return row
         }
         var out = lines.indices.compactMap { row(.line, lines[$0], usable[$0], homes[$0]) }
@@ -358,8 +358,20 @@ struct EditReview {
         let takes = rows[row].line.takes, take = choices.takes[row]
         return choices.on[row] != picks.on[row] || (choices.on[row] && (take != picks.takes[row] || (takes.indices.contains(take) && takes[take].contains(where: choices.without.contains))))
     }
+    /// Whether the editor has chosen another teaser, or none. One that went with its line, or is said as in the take that was chosen for
+    /// that, is no change of its own.
+    var hasOtherTeaser: Bool {
+        guard opening != picks.opening, choices.opening != picks.opening else { return false }
+        var same = [Int](), taken = Set<Int>()
+        for id in picks.opening {
+            guard let row = place[id], choices.takes[row] != picks.takes[row] else { same.append(id); continue }
+            if taken.insert(row).inserted { same += rows[row].line.takes[choices.takes[row]] }
+        }
+        return choices.opening != same
+    }
+
     /// How many things are not as they were picked.
-    var changes: Int { rows.indices.filter(isChanged).count + (choices.opening != picks.opening ? 1 : 0) + (choices.pauses != picks.pauses ? 1 : 0) }
+    var changes: Int { rows.indices.filter(isChanged).count + (hasOtherTeaser ? 1 : 0) + (choices.pauses != picks.pauses ? 1 : 0) }
     var canUndo: Bool { !past.isEmpty }
     var canRedo: Bool { !future.isEmpty }
 
@@ -550,13 +562,12 @@ struct EditReview {
     }
 
     /// How long a row is, in seconds. Of a clip without sound only what is in the timeline counts.
-    func length(of row: Int) -> Double { rows[row].kind == .mute ? shoot.recordings[rows[row].recording].seconds : rows[row].stretch.length }
+    func length(of row: Int) -> Double { rows[row].kind == .mute ? shoot.recordings[rows[row].recording].seconds : place(of: row, take: rows[row].home)?.seconds ?? 0 }
 
-    /// Where a take is in the footage.
-    func stretch(_ row: Int, take: Int) -> (recording: Int, stretch: EditStretch)? {
-        guard rows[row].line.takes.indices.contains(take) else { return (rows[row].recording, rows[row].stretch) }
+    /// Where a take begins in the footage, and how long it is.
+    func place(of row: Int, take: Int) -> (recording: Int, second: Double, seconds: Double)? {
+        guard rows[row].line.takes.indices.contains(take) else { return (rows[row].recording, rows[row].stretch.start, rows[row].stretch.length) }
         let said = rows[row].line.takes[take].compactMap { known[$0] }
-        guard let first = said.first, let last = said.last else { return nil }
-        return (first.recording, EditStretch(start: first.stretch.start, end: last.stretch.end))
+        return said.first.map { ($0.recording, $0.stretch.start, EditTakes.seconds(said.map { ($0.recording, $0.stretch) })) }
     }
 }

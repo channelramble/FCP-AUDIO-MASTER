@@ -32,6 +32,7 @@ import os
         try await playing()
         try await films()
         try await turned()
+        try await placed()
         print(failures == 0 ? "All checks of the review window passed." : "\(failures) checks FAILED")
         exit(failures == 0 ? 0 : 1)
     }
@@ -1373,6 +1374,58 @@ import os
         let after = try await frames(over, at: [1.05])
         expect(after == [1011], "after the end of a file: \(after)")
         expect(ReviewFilm.make([], shoot, sources: [:]).seconds == 0, "nothing at all")
+    }
+
+    /// Clips that somebody has moved, let fill the frame, or taken the picture off: they stand in the window as in the project.
+    static func placed() async throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = try await film("set.mov", CGSize(width: 416, height: 240), frames: 150, clip: 1)
+        guard let source = await ReviewFilm.Source.open(file) else { expect(false, "the film opens"); return }
+        /// A film of one piece from its first to its last frame, with the clip set in this way from these seconds on.
+        func made(_ settings: [(Double, EditSetting)], _ size: (Int, Int) = (1920, 1080)) -> ReviewFilm {
+            var shoot = shoot([5])
+            (shoot.width, shoot.height, shoot.recordings[0].settings) = (size.0, size.1, settings.map { ($0.0, $0.1) })
+            return ReviewFilm.make([EditPiece(recording: 0, first: 0, end: 150, isOn: true, phrases: [])], shoot, sources: [0: source])
+        }
+        let plain = made([(0, EditSetting()), (2, EditSetting(volume: -6))])
+        expect(plain.pictures == nil && plain.composition.tracks(withMediaType: .video).first?.segments.count == 1, "nothing is set but a volume: no composer, and one stretch of film")
+        // Where it is to be, in the frame of the project, from the top left corner.
+        for (setting, box, what) in [(EditSetting(fit: .fill), CGRect(x: 0, y: 0, width: 1920, height: 1080), "it fills the frame"), (EditSetting(fit: .unscaled), CGRect(x: 752, y: 420, width: 416, height: 240), "at its own size"),
+                                     (EditSetting(placement: MixPlacement(x: 12.5, y: 0, width: 0.5, height: 0.5)), CGRect(x: 627, y: 270, width: 936, height: 540), "half as large, and to the right"),
+                                     (EditSetting(placement: MixPlacement(x: -50, y: 30, width: 0.1, height: 0.1)), CGRect(x: 326.4, y: 162, width: 187.2, height: 108), "small, on the left at the top"),
+                                     (EditSetting(placement: MixPlacement(x: 0, y: -10, width: 0.5, height: 0.25), fit: .fill), CGRect(x: 480, y: 509.5, width: 960, height: 277), "filling it, then flat, and lower")] {
+            let film = made([(0, setting)]), seen = try await frames(film, at: [0.01, 2.01], in: box)
+            expect(film.pictures?.renderSize == CGSize(width: 1920, height: 1080) && seen == [1000, 1060], "\(what): \(seen)")
+            // Right above it and below it there is nothing.
+            guard box.width < 1000 else { continue }
+            let image = try await { () async throws -> CGImage in
+                let generator = AVAssetImageGenerator(asset: film.composition)
+                (generator.requestedTimeToleranceBefore, generator.requestedTimeToleranceAfter, generator.videoComposition) = (.zero, .zero, film.pictures)
+                return try await generator.image(at: CMTime(value: 1, timescale: 100)).image
+            }()
+            for y in [box.minY - 12, box.maxY + 12] { let beside = number(image, in: CGRect(x: box.minX, y: y - 2, width: box.width, height: 4)); expect(beside == 0, "\(what), and no larger: \(beside)") }
+        }
+        // An upright project of level clips, in 4K: they fill it from top to bottom, and what is to be seen of the thirteen bars are the five
+        // in the middle.
+        let tall = made([(0, EditSetting(fit: .fill))], (2160, 3840)), image = try await { () async throws -> CGImage in
+            let generator = AVAssetImageGenerator(asset: tall.composition)
+            (generator.requestedTimeToleranceBefore, generator.requestedTimeToleranceAfter, generator.videoComposition) = (.zero, .zero, tall.pictures)
+            return try await generator.image(at: CMTime(value: 201, timescale: 100)).image
+        }()
+        // Frame 60 of the first film is 1060, or 0010 00010 0100 in bars of 256 points each. The seventh is around the middle of the frame.
+        let bar = 1920.0 * 416 / 240 / 13, five = (-2...2).map { place in number(image, in: CGRect(x: 540 + (Double(place) - 0.4) * bar, y: 100, width: bar * 0.8, height: 1700)) }
+        expect(image.width == 1080 && image.height == 1920 && five.map { $0 == 0 ? "0" : $0 == 8191 ? "1" : "?" }.joined() == "00010", "in half its size: \(image.width) by \(image.height), \(five)")
+        // One clip of three has no picture, and the one after it is moved.
+        let mixed = made([(0, EditSetting()), (1, EditSetting(isUnseen: true)), (2, EditSetting(placement: MixPlacement(x: 0, y: 0, width: 0.5, height: 0.5)))]), whole = CGRect(x: 24, y: 0, width: 1872, height: 1080), half = CGRect(x: 492, y: 270, width: 936, height: 540)
+        let first = try await frames(mixed, at: [0.01, 0.98, 1.01, 1.98], in: whole), last = try await frames(mixed, at: [2.01, 4.95], in: half)
+        expect(first == [1000, 1029, 0, 0] && last == [1060, 1148], "with a picture, without, and moved: \(first) \(last)")
+        expect(mixed.seconds == 5 && mixed.pictures?.instructions.count == 3, "three instructions: \(mixed.pictures?.instructions.count ?? 0)")
+        let without = made([(0, EditSetting()), (1, EditSetting(isUnseen: true)), (2, EditSetting())])
+        expect(without.pictures == nil && without.composition.tracks(withMediaType: .video).first?.segments.map(\.isEmpty) == [false, true, false], "taken off in the middle: \(without.composition.tracks(withMediaType: .video).first?.segments.map(\.isEmpty) ?? [])")
+        let sound = try await levels(without, at: [0.5, 1.5, 2.5], mixed: false)
+        expect(abs(sound[0] - 0.01) < 0.001 && abs(sound[1] - 0.02) < 0.001 && abs(sound[2] - 0.03) < 0.001, "and its sound goes on: \(sound)")
+        let never = made([(0, EditSetting(isUnseen: true))])
+        expect(!never.hasPicture && never.composition.tracks(withMediaType: .video).isEmpty, "never a picture")
     }
 
     /// Upright, level and upside down in one cut.

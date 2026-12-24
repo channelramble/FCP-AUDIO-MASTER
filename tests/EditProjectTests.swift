@@ -27,6 +27,7 @@ import AVFoundation
         bleeping()
         teasers()
         marking()
+        asking()
         writing()
         many()
         try dressing()
@@ -422,12 +423,45 @@ import AVFoundation
         (shots.shot, shots.ending) = (4, slow.ending)
         check(["0: 750-1000 off", "1: 0-120 off", "1: 120-210", "1: 210-1500 off", "2: 0-500 off"], quiet, keep(2), in: twice, by: shots, leaveCuts: true, "nobody speaks in two of three")
         expect(EditRhythm.of(.vlog).shot == 4 && EditRhythm.of(.tech).shot == .infinity, "at the desk nobody looks for a shot in the silence")
+        // A clip without a word that was cut up in the timeline: one of its parts was put back by hand. The others stay in it switched off.
+        let bench = shoot(frame, [file("A"), file("B")], parts: [[EditStretch(start: 0, end: 60)], [EditStretch(start: 0, end: 10), EditStretch(start: 20, end: 24), EditStretch(start: 40, end: 60)]])
+        func back(_ stretches: [EditStretch], byHand: Set<Int> = []) -> EditDecision {
+            var decision = keep(1)
+            (decision.shots, decision.byHand) = (stretches.map { .init(recording: 1, stretch: $0) }, byHand)
+            return decision
+        }
+        let once = said([("One", 10, 12)]), knock = once + said([("a knock", 44, 45)], in: 1, from: 2)
+        for (rhythm, before) in [(slow, ["0: 245-360"]), (shots, ["0: 0-245 off", "0: 245-360", "0: 360-1500 off"])] {
+            check(before + ["1: 0-250 off", "1: 500-600 off", "1: 1000-1500 off"], once, keep(1), in: bench, by: rhythm, leaveCuts: true, "all three parts")
+            check(before + ["1: 0-250 off", "1: 500-600", "1: 1000-1500 off"], once, back([EditStretch(start: 20, end: 24)]), in: bench, by: rhythm, leaveCuts: true, "the second of three is back")
+            check(before + ["1: 0-250", "1: 500-600 off", "1: 1000-1500"], once, back([EditStretch(start: 0, end: 10), EditStretch(start: 40, end: 60)]), in: bench, by: rhythm, leaveCuts: true, "the first and the last")
+            // A noise in it that somebody has taken out does not take its part apart.
+            check(before + ["1: 0-250 off", "1: 500-600", "1: 1000-1500 off"], knock, back([EditStretch(start: 20, end: 24)], byHand: [2]), in: bench, by: rhythm, leaveCuts: true, "beside a noise that was taken out")
+        }
+        check(["0: 245-360", "1: 500-600"], once, back([EditStretch(start: 20, end: 24)]), in: bench, "without the cuts")
         var mute = half
         mute.recordings[0].isMute = true
         check(["0: 248-305", "0: 750-1000"], [], keep(), in: mute, "without sound")
 
         // The teaser is a copy of its lines and of nothing between them, and stands right before the first line of the video.
         func opening(_ ids: [Int]) -> [EditPiece] { EditPlanner.opening(one, phrases: three, decision: keep(3, opening: ids), rhythm: slow) }
+        // A noise that somebody has taken out of the video is not in its teaser either, however long the pauses may be.
+        let noisy = said([("One", 10, 12), ("a cough", 12.4, 12.9), ("Two", 13.3, 15)])
+        for (byHand, wanted) in [([], ["0: 245-385"]), ([2], ["0: 245-310", "0: 327-385"])] as [(Set<Int>, [String])] {
+            var decision = keep(1, 3, opening: [1, 3])
+            decision.byHand = byHand
+            var wide = slow
+            (wide.pause, wide.ending) = (2, 0)
+            let teaser = EditPlanner.opening(one, phrases: noisy, decision: decision, rhythm: wide), video = EditPlanner.pieces(one, phrases: noisy, decision: decision, rhythm: wide)
+            expect(told(teaser) == wanted.map { $0 + " teaser" } && told(video) == wanted, "a noise in the teaser\(byHand.isEmpty ? "" : " that was taken out"): \(told(teaser)), in the video \(told(video))")
+        }
+        // A laugh between them that stays is heard in both, also when something else about its line was changed by hand.
+        var laughs = keep(1, 2, 3, opening: [1, 3])
+        laughs.byHand = [1, 2]
+        var wide = slow
+        (wide.pause, wide.ending) = (2, 0)
+        let teaser = EditPlanner.opening(one, phrases: noisy, decision: laughs, rhythm: wide), video = EditPlanner.pieces(one, phrases: noisy, decision: laughs, rhythm: wide)
+        expect(told(teaser) == ["0: 245-385 teaser"] && told(video) == ["0: 245-385"], "a laugh in the teaser: \(told(teaser)), in the video \(told(video))")
         expect(told(opening([1, 2])) == ["0: 245-360 teaser"] && told(opening([3, 1])) == ["0: 245-310 teaser", "0: 420-460 teaser"] && opening([]).isEmpty, "teasers: \(told(opening([1, 2]))) \(told(opening([3, 1])))")
         let joined = EditPlanner.joined(opening([1]), EditPlanner.pieces(one, phrases: three, decision: keep(3), rhythm: slow, leaveCuts: true))
         expect(told(joined) == ["0: 248-353 off", "0: 245-310 teaser", "0: 420-510"], "in its place: \(told(joined))")
@@ -553,6 +587,25 @@ import AVFoundation
         expect(told(lamps.pieces)[2...4] == ["0: 450-465 teaser", "0: 465-492 teaser tone", "0: 492-500 teaser"] && file(of: lamps).all("//sequence/spine/transition").first?["duration"] == "4/15s", "after a tone: \(told(lamps.pieces))")
     }
 
+    // MARK: Captions to be read over
+
+    /// The same words in the teaser and in their place are asked about once. A teaser that ends in the middle of the sentence has a caption
+    /// with fewer words, and must not get the ones nobody says there.
+    static func asking() {
+        let shoot = shoot(RationalTime(100, 2500), [file("A")])
+        var project = project(shoot, [EditPiece(recording: 0, first: 100, end: 150, phrases: [1], isOpening: true), EditPiece(recording: 0, first: 100, end: 250, phrases: [1, 2]), EditPiece(recording: 0, first: 300, end: 360, phrases: [3])])
+        func caption(_ piece: Int, _ first: Int, _ text: String) -> EditCaption { EditCaption(piece: piece, first: first, end: first + 40, text: "\"\(text)\"") }
+        func asked(_ captions: [EditCaption]) -> (texts: [String], places: [Int]) {
+            project.captions = captions
+            let (lines, places) = AIEdit.asked(project)
+            return (lines.map(\.text), places)
+        }
+        var (texts, places) = asked([caption(0, 102, "I would not touch the f**k"), caption(1, 102, "I would not touch the fuck"), caption(2, 305, "Mine")])
+        expect(texts == ["I would not touch the fuck", "Mine"] && places == [0, 0, 1], "asked about once, without the stars: \(texts) \(places)")
+        (texts, places) = asked([caption(0, 102, "Can you pass me"), caption(1, 102, "Can you pass me\nthe cable over there?"), caption(1, 200, "Can you pass me")])
+        expect(texts == ["Can you pass me\nthe cable over there?", "Can you pass me", "Can you pass me"] && places == [2, 0, 1], "one that ends sooner in the teaser: \(texts) \(places)")
+    }
+
     // MARK: Marks where something went
 
     /// What is not in the timeline any more leaves a mark at the beginning of what comes after it: a line that was said only once, and
@@ -599,6 +652,28 @@ import AVFoundation
         let gone = ("A", 10.0, [("One", 1.0, 3.0), ("Gone", 6.0, 8.0)]) as Clip, late = ("E", 10.0, [("Late", 1.0, 2.0), ("Two", 5.0, 7.0)]) as Clip
         check(["65: Cut: “Gone” – said better later", "66: Cut: a shot in which nobody speaks – bench, 0:20 long", "67: Cut: “Late”"], [gone, bench, late], once: [[2]: "said better later", [3]: ""], "beside lines that went")
         check(["62: Cut: “Gone” – no", "63: Cut: a shot in which nobody speaks – bench, 0:20 long", "64: Cut: “Two” – no"], [gone, bench, two], once: [[2]: "no", [3]: "no"], "at the end, beside lines that went")
+        // One that was cut up in the timeline, and a part of it was put back: each of the others is named where it was, with its own length.
+        // Of parts that follow each other only the first place is named.
+        func parted(_ back: [EditStretch], leaveCuts: Bool = false) -> (marks: [String], report: String) {
+            var shoot = shoot(RationalTime(100, 2500), [file("A", seconds: 10), file("bench", seconds: 60)], parts: [[], [(0, 10), (12, 20), (30, 34), (40, 60)].map { EditStretch(start: $0, end: $1) }]), decision = EditDecision()
+            shoot.recordings[0].parts = [EditStretch(start: 0, end: 10)]
+            let phrases = said([("One", 1, 3)], until: 10), rhythm = EditRhythm(pause: 1, lead: 0.2, tail: 0.4, glimpse: 0, shortest: 0.4, ending: 0)
+            (decision.keep, decision.shots) = ([1], back.map { .init(recording: 1, stretch: $0) })
+            let pieces = EditPlanner.pieces(shoot, phrases: phrases, decision: decision, rhythm: rhythm, leaveCuts: leaveCuts)
+            var project = Self.project(shoot, pieces)
+            AIEdit.label(&project, phrases: phrases, decision: decision)
+            let text = EditReport(project: "Lamps", name: "Lamps", event: "Desk", style: .tech, mind: "Claude", shoot: shoot, phrases: phrases, decision: decision, pieces: pieces, leaveCuts: leaveCuts).text
+            return (project.marks.map { "\($0.piece) \($0.frame): \($0.text)" }, text.components(separatedBy: "\nSHOTS IN WHICH").dropFirst().first?.components(separatedBy: "\n\n")[0].components(separatedBy: "\n").dropFirst().joined(separator: "\n") ?? "")
+        }
+        // The first clip makes a piece of 65 frames, 2.6 s.
+        var (marks, report) = parted([])
+        expect(marks == ["0 84: Cut: a shot in which nobody speaks – bench, 0:42 long"] && report == "  0:02  bench, 0:42 long", "all of it went: \(marks) \(report)")
+        (marks, report) = parted([EditStretch(start: 30, end: 34)])
+        expect(marks == ["1 750: Cut: a shot in which nobody speaks – bench 0:00, 0:18 long", "1 849: Cut: a shot in which nobody speaks – bench 0:40, 0:20 long"] && report == "  0:02  bench 0:00, 0:18 long\n  0:06  bench 0:40, 0:20 long", "the third of four is back: \(marks) \(report)")
+        (marks, report) = parted([(0, 10), (12, 20), (30, 34), (40, 60)].map { EditStretch(start: $0, end: $1) })
+        expect(marks.isEmpty && report.isEmpty, "all of it is back: \(marks) \(report)")
+        (marks, report) = parted([EditStretch(start: 30, end: 34)], leaveCuts: true)
+        expect(marks.isEmpty && report == "  0:02  bench 0:00, 0:18 long\n  0:24  bench 0:40, 0:20 long", "with the others there, switched off: \(marks) \(report)")
         // A whole afternoon without a word is one mark, and not one that takes all evening to read.
         let shots = (1...23).map { ("shot \($0)", 5.0, []) as Clip }
         check(["65: Cut: 23 shots in which nobody speaks – \((1...20).map { "shot \($0), 0:05 long; " }.joined())and 3 more"], [one] + shots + [two], "23 in a row")
@@ -1383,9 +1458,9 @@ extension EditProjectTests {
             AIEdit.label(&project, phrases: phrases, decision: decision)
             // Every shot the report names and the timeline does not have is on a mark, those in a row on the same one. Those after the last
             // piece are at its end, which can be its only frame.
-            func next(_ shot: Int) -> Int { pieces.firstIndex { !$0.isOpening && $0.recording > shot } ?? pieces.count }
-            let shots = EditReport.wordless(shoot, phrases, pieces).named.filter { shot in !pieces.contains { $0.recording == shot } }, marked = project.marks.filter { $0.text.hasPrefix("Cut: ") && $0.text.contains(" in which nobody speaks – ") }
-            if marked.count != Set(shots.map(next)).count || !shots.allSatisfy({ shot in marked.contains { (next(shot) == pieces.count ? $0.piece == pieces.count - 1 : $0.piece == next(shot) && $0.frame == pieces[$0.piece].first) && $0.text.contains(EditReport.withLength(shoot.recordings[shot])) } }) { note(["shots in which nobody speaks, and their marks: \(shots.count), \(marked.map(\.text))"]) }
+            func next(_ shot: EditReport.Shot) -> Int { pieces.firstIndex { !$0.isOpening && ($0.recording, $0.first) > (shot.recording, shot.first) } ?? pieces.count }
+            let shots = EditReport.wordless(shoot, phrases, pieces).named.filter { shot in !pieces.contains(where: shot.isIn) }, marked = project.marks.filter { $0.text.hasPrefix("Cut: ") && $0.text.contains(" in which nobody speaks – ") }
+            if marked.count != Set(shots.map(next)).count || !shots.allSatisfy({ shot in marked.contains { (next(shot) == pieces.count ? $0.piece == pieces.count - 1 : $0.piece == next(shot) && $0.frame == pieces[$0.piece].first) && $0.text.contains(EditReport.named(shot, shoot)) } }) { note(["shots in which nobody speaks, and their marks: \(shots.count), \(marked.map(\.text))"]) }
             // So is every line, where the report has it. One that is there switched off has its words on the clip, and only its reason on a mark.
             let report = EditReport(project: "", name: "", event: "", style: .tech, mind: "", shoot: shoot, phrases: phrases, decision: decision, pieces: pieces, leaveCuts: leaveCuts)
             for cut in decision.once {

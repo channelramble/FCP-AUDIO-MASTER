@@ -62,6 +62,8 @@ struct EditReviews {
         var made = [String]()
         /// How often its window has closed by itself since it last closed as it should. Nil for never.
         var lost: Int?
+        /// The project that was open when its picks were opened again the last time. What was changed since was changed for that one.
+        var owner: String?
     }
 
     /// What the start window says about a cut that is there already.
@@ -197,7 +199,7 @@ struct EditReviews {
         own.options.opens = nil
         try write(own, thought, cut.review.rows, seconds: cut.seconds, style: cut.style, date: cut.date, in: place)
         guard var about = about(place) else { return }
-        (about.project, about.home) = (own.project, own.home)
+        (about.project, about.home, about.owner) = (own.project, own.home, job.project)
         try write(about, in: place)
     }
 
@@ -248,7 +250,7 @@ struct EditReviews {
             (about.made, about.lost) = ([project], nil)
             try write(about, in: place)
         }
-        if about(old)?.made.contains(project) == true, isLoose(old) { try? files.removeItem(at: Self.state(project, in: old)) } else { forget(project, in: old) }
+        if let its = about(old), its.made.contains(project), its.owner == project, isLoose(old) { try? files.removeItem(at: Self.state(project, in: old)) } else { forget(project, in: old) }
         return place
     }
 
@@ -346,8 +348,8 @@ struct EditReviews {
                 case .footage, .project: break
                 }
                 // Somebody has come back to the picks of the open project, changed something and closed the window: they go on with that. When the
-                // changes have become another project, the picks come first as they are in this one.
-                last.isAhead = found == .made && !others.isEmpty && isLoose(place)
+                // changes have become another project, or were made in another one, the picks come first as they are in this one.
+                last.isAhead = found == .made && !others.isEmpty && about.owner == project && isLoose(place)
                 return (all: found == .made && !last.isAhead ? others + [last] : [last] + others, date: last.date)
             }.sorted { $0.date > $1.date }.map(\.all)
             // The first of them is offered, so it has to open. Whether the others do is seen when one is chosen.

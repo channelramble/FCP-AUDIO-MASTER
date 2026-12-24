@@ -847,30 +847,41 @@ struct AIEdit {
     private func proofread(_ project: EditProject, transcript: String, mind: EditJudge.Mind) async throws -> (captions: [EditCaption], remark: String?) {
         let captions = project.captions
         guard !captions.isEmpty, mind != .own else { return (captions, nil) }
-        // The same words stand in the teaser and in their place. They are asked about once.
-        struct Place: Hashable { var recording: Int; var first: Int }
-        var lines = [EditJudge.Line](), places = [Place: Int]()
-        // The teaser's last, because words are starred there that are not elsewhere.
-        for caption in captions.filter({ !project.pieces[$0.piece].isOpening }) + captions.filter({ project.pieces[$0.piece].isOpening }) {
-            let place = Place(recording: project.pieces[caption.piece].recording, first: caption.first)
-            guard places[place] == nil else { continue }
-            places[place] = lines.count
-            lines.append(.init(recording: place.recording, second: Double(caption.first) / project.shoot.fps, text: String(caption.text.dropFirst().dropLast())))
-        }
+        let (lines, places) = Self.asked(project)
         do {
             // It takes half a minute, and the cut waits for it. One that does not come is not worth a long wait.
             let fixes = try await EditJudge.proofread(mind, lines, transcript: transcript, within: 240)
-            return (captions.map { caption in
-                let piece = project.pieces[caption.piece]
-                guard let line = places[Place(recording: piece.recording, first: caption.first)], let text = fixes[line] else { return caption }
+            return (zip(captions, places).map { caption, line in
+                guard let text = fixes[line] else { return caption }
                 var caption = caption
-                caption.text = EditCaptions.quoted(text, inOpening: piece.isOpening)
+                caption.text = EditCaptions.quoted(text, inOpening: project.pieces[caption.piece].isOpening)
                 return caption
             }, nil)
         } catch {
             try Task.checkCancellation()
             return (captions, "\(mind.title) could not read the captions over, so they are as they were heard.")
         }
+    }
+
+    /// The lines somebody is asked to read over, and which of them each caption is.
+    ///
+    /// The same words stand in the teaser and in their place, and are asked about once. But a teaser can end in the middle of a sentence, and
+    /// its caption with it. That one is a line of its own, or it would get the words of the whole sentence. The number of its words tells,
+    /// because the words themselves differ by the stars.
+    static func asked(_ project: EditProject) -> (lines: [EditJudge.Line], places: [Int]) {
+        struct Place: Hashable { var recording: Int, first: Int, words: Int }
+        var lines = [EditJudge.Line](), known = [Place: Int](), places = [Int](repeating: 0, count: project.captions.count)
+        func isOpening(_ caption: EditCaption) -> Bool { project.pieces[caption.piece].isOpening }
+        // The teaser's last, because words are starred there that are not elsewhere.
+        for (index, caption) in project.captions.enumerated().filter({ !isOpening($0.element) }) + project.captions.enumerated().filter({ isOpening($0.element) }) {
+            let place = Place(recording: project.pieces[caption.piece].recording, first: caption.first, words: caption.text.split(whereSeparator: \.isWhitespace).count)
+            if known[place] == nil {
+                known[place] = lines.count
+                lines.append(.init(recording: place.recording, second: Double(caption.first) / project.shoot.fps, text: String(caption.text.dropFirst().dropLast())))
+            }
+            places[index] = known[place]!
+        }
+        return (lines, places)
     }
 
     /// Names the pieces that are switched off, and marks the places where something went that is worth a second look: a line that
@@ -900,10 +911,10 @@ struct AIEdit {
         func next(_ recording: Int, _ frame: Double) -> Int? { project.pieces.firstIndex { !$0.isOpening && $0.spot >= EditPiece.Spot(recording: recording, frame: frame) } }
         // The shots the report names, unless they are there switched off. Thirty of them can come in a row, and with a marker for each the
         // last one would stand a second further on, over the next line. So those with one place have one marker.
-        let shots = EditReport.wordless(project.shoot, phrases, project.pieces, dropped: decision.dropped).named.filter { index in !project.pieces.contains { $0.recording == index } }
-        for row in Dictionary(grouping: shots, by: { next($0, 0) }).values {
-            let names = row.prefix(20).map { EditReport.withLength(project.shoot.recordings[$0]) } + (row.count > 20 ? ["and \(row.count - 20) more"] : [])
-            gone.append((row[0], 0, "Cut: \(row.count == 1 ? "a shot" : "\(row.count) shots") in which nobody speaks – \(names.joined(separator: "; "))"))
+        let shots = EditReport.wordless(project.shoot, phrases, project.pieces, dropped: decision.dropped).named.filter { shot in !project.pieces.contains(where: shot.isIn) }
+        for row in Dictionary(grouping: shots, by: { next($0.recording, Double($0.first)) }).values {
+            let names = row.prefix(20).map { EditReport.named($0, project.shoot) } + (row.count > 20 ? ["and \(row.count - 20) more"] : [])
+            gone.append((row[0].recording, Double(row[0].first), "Cut: \(row.count == 1 ? "a shot" : "\(row.count) shots") in which nobody speaks – \(names.joined(separator: "; "))"))
         }
         guard let last = project.pieces.indices.last else { return }
         // In the order it was shot. What was at the end has no piece after it, and stands on the last frames of the video.

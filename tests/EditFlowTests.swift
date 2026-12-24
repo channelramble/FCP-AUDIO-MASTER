@@ -1655,6 +1655,7 @@ final class Host: NSObject, NSApplicationDelegate {
         // something and closed the window: they go on with that, for as long as it is not another project.
         let plain = try keep(4)
         reviews.made("Lamps – Edit Tech 3", in: plain)
+        try reviews.renew(plain, for: { var it = made; it.project = "Lamps – Edit Tech 3"; return it }(), timeline: nil)
         try touch(plain, 1)
         found = last("Lamps – Edit Tech 3")
         expect(found.map(\.changes) == [1, 0] && found.map(\.isAhead) == [true, false] && found[0].state == nil && found[1].state != nil, "with the change, and as it was picked: \(found)")
@@ -1666,6 +1667,17 @@ final class Host: NSObject, NSApplicationDelegate {
         expect(names(found) == [before, plain].map(\.lastPathComponent) && found.map(\.changes) == [0, 1] && found.allSatisfy { $0.state == nil && !$0.isAhead }, "both versions are this project's: \(found)")
         reviews.made("Lamps – Edit Tech 4", in: plain)
         expect(names(last("Lamps – Edit Tech 3")) == [before.lastPathComponent] && names(last("Lamps – Edit Tech 4")) == [plain.lastPathComponent], "until the change becomes another one: \(last("Lamps – Edit Tech 3"))")
+
+        // They were changed from the raw footage, for another version. This project has them as it was made, and what was changed is there too.
+        clear()
+        let raw = try keep(6, key: key)
+        reviews.made("Lamps – Edit Tech", in: raw)
+        try reviews.renew(raw, for: made, timeline: nil)
+        try touch(raw, 1)
+        found = last("Lamps – Edit Tech")
+        expect(found.map(\.changes) == [0, 1] && found[0].state != nil && !found.contains(where: \.isAhead) && last("Lamps", key: key).map(\.changes) == [1], "changed in another project: \(found)")
+        let mine = try reviews.part(found[0], of: "Lamps – Edit Tech")
+        expect(names(last("Lamps – Edit Tech")) == [mine.lastPathComponent] && Set(names(last("Lamps", key: key))) == [mine.lastPathComponent, raw.lastPathComponent], "each has its own from then on: \(last("Lamps – Edit Tech"))")
 
         // The project was given another name. Its clips lead to the picks, and to every version a project was made of, also when the first
         // name was used again.

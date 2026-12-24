@@ -774,6 +774,8 @@ import AppKit
             return report
         }
 
+        func shoot(_ seconds: [Double]) -> EditShoot { shoot(.init(1, 30), seconds) }
+
         // The whole of it, once. The video: a teaser of 2 s, then 3 s, 3 s and 2 s of the first clip and 3 s and 2 s of the second.
         expect(report { $0.notes = ["Voices balanced."]; $0.shoot.left = [("title", 2)] }.text == """
         Lamps – Edit Tech
@@ -828,6 +830,69 @@ import AppKit
             && after.contains("Out: “Call me on five five five.") && after.contains("  Shorter pauses.\n  There is no teaser.\n") && !after.contains("THE TEASER is"), "what was changed:\n\(after)")
 
         expect(report().place(of: said[6]) == "0:08", "a line of the teaser is where it comes in the video: \(report().place(of: said[6]))")
+
+        // The window and the report count the same things, and what only follows from a change is said without being counted.
+        func changed(_ decision: EditDecision, in clips: EditShoot? = nil, _ phrases: [EditPhrase]? = nil, _ change: (inout EditReview) -> Void) -> (text: String, changes: String, count: Int) {
+            let clips = clips ?? shoot([30, 12, 20, 5]), phrases = phrases ?? said
+            var review = EditReview(clips, phrases: phrases, decided: decision, style: .tech)
+            change(&review)
+            let text = report { ($0.shoot, $0.phrases, $0.looked, $0.decision, $0.pieces) = (clips, phrases, review, review.decision, review.pieces()) }.text
+            return (text, text.components(separatedBy: "\nWHAT YOU CHANGED\n").dropFirst().first?.components(separatedBy: "\n\n")[0] ?? "", review.changes)
+        }
+        func row(_ review: EditReview, _ id: Int) -> Int { review.place[id]! }
+        // The line of the teaser goes, and the teaser with it: that is one change.
+        var made = changed(decision) { $0.set([row($0, 7)], isOn: false) }
+        expect(made.count == 1 && made.text.contains("looked over by you: 1 change.") && made.changes == "  0:06  Out: “Wait, it is on fire!” (IMG_1 0:25)\n  There is no teaser, because its line is not in the video as it was.", "the teaser's line: \(made)")
+        // Somebody makes a teaser for a video that had none, and then takes its line out again.
+        var bare = decision
+        bare.opening = []
+        made = changed(bare) { $0.open(with: [5]); $0.set([row($0, 5)], isOn: false) }
+        expect(made.count == 1 && made.text.contains("looked over by you: 1 change.") && made.changes.hasPrefix("  0:03  Out: “It has three levels.”") && !made.changes.contains("teaser"), "a teaser that came and went: \(made)")
+        made = changed(bare) { $0.open(with: [5]) }
+        expect(made.count == 1 && made.changes == "  The teaser is the one you chose.", "a teaser of one's own: \(made)")
+        made = changed(decision) { $0.open(with: [5]); $0.set([row($0, 5)], isOn: false) }
+        expect(made.count == 2 && made.text.contains("looked over by you: 2 changes.") && made.changes.hasSuffix("\n  There is no teaser, because its line is not in the video as it was."), "another teaser, and its line goes: \(made)")
+        made = changed(decision) { $0.open(with: []); $0.pause(.long) }
+        expect(made.count == 2 && made.changes == "  Longer pauses.\n  There is no teaser.", "no teaser: \(made)")
+
+        // Two takes in two clips, and a shot between two lines. Of the take that is tried and then goes with its line nothing is said: it
+        // was never in the picked video.
+        let wide = shoot([40, 100, 60]), takes = phrases([[("Here is the first of the lamps.", 1, 4), ("It is the best lamp I have ever used at home.", 6, 9), ("But the cable is a little short.", 11, 13)],
+                                                               [("So the first lamp is on the table.", 2, 4), ("It is the best lamp I have ever used at home.", 10, 13.02), ("That is it for today.", 90, 92)]])
+        var two = EditDecision()
+        (two.keep, two.opening) = ([1, 2, 4, 6], [])
+        two.once = [.init(ids: [3], why: "off the point")]
+        let several = EditReview(wide, phrases: takes, decided: two, style: .tech), best = row(several, 2)
+        expect(several.rows[best].line.takes == [[2], [5]] && several.rows.contains { $0.kind == .shot && $0.recording == 1 && $0.stretch.start == 13.02 }, "two takes, and a shot after the second: \(several.rows.map(\.line.takes))")
+        made = changed(two, in: wide, takes) { $0.choose(1, for: best); $0.set([best], isOn: false) }
+        expect(made.count == 1 && made.changes == "  0:03  Out: “It is the best lamp I have ever used at home.” (IMG_1 0:06)", "the take that was picked is the one that went: \(made)")
+        // The shot after that take is put back, and the take stands at the first one's place: the shot is where it is in the clip. The take ends
+        // in the middle of a frame, so both have that one.
+        made = changed(two, in: wide, takes) { review in review.choose(1, for: best); review.set([review.rows.firstIndex { $0.kind == .shot && $0.recording == 1 && $0.stretch.start == 13.02 }!], isOn: true) }
+        expect(made.count == 2 && made.changes == "  0:03  Take 2 of 2 in place of take 1: “It is the best lamp I have ever used at home.” (IMG_2 0:10)\n  0:08  Back in: IMG_2 0:13, 1:16 in which nobody speaks", "a shot after a take that was moved: \(made)")
+        // Beside a take from another clip there is nothing to pull a line out of by hand.
+        made = changed(two, in: wide, takes) { $0.choose(1, for: best) }
+        expect(made.text.contains(" A clip that went as a whole, or a line beside a take from another clip, has to be copied from “Lamps”.\n"), "what cannot be pulled out: \(made.text)")
+        // What was named is back in. The line about the others does not say that nothing was named.
+        two.once = [.init(ids: [3], why: "off the point")]
+        two.keep = [1, 4, 6]
+        made = changed(two, in: wide, takes) { $0.set([row($0, 3)], isOn: true) }
+        expect(made.text.contains("look over.\n  None but what you have decided about yourself.\n\nTHESE SEEM TO HAVE BEEN SAID ONLY ONCE, and went"), "the one that was named is back: \(made.text)")
+        // Of a clip from which every line went, a shot is back. It is no clip of which nothing stayed.
+        two.keep = [4, 5, 6]
+        two.once = []
+        made = changed(two, in: shoot([60, 100, 60]), takes) { review in review.set([review.rows.firstIndex { $0.kind == .shot && $0.recording == 0 }!], isOn: true) }
+        expect(made.changes == "  0:00  Back in: IMG_1 0:13, 0:47 in which nobody speaks" && made.text.contains("\n  IMG_1\n") && !made.text.contains("of which nothing stayed"), "a shot of a clip whose lines all went: \(made.text)")
+        // A sentence in two parts. One of them went first, and then the whole of it.
+        let halves = phrases([[("Here is the first of the lamps.", 1, 4), ("This lamp is the best one that I have ever used", 6, 9), ("because the light is on for two whole days.", 9.6, 13), ("That is it for today.", 20, 22)]])
+        var half = EditDecision()
+        half.keep = [1, 2, 3, 4]
+        made = changed(half, in: shoot([30]), halves) { $0.set(phrase: 3, isOn: false); $0.set([row($0, 2)], isOn: false) }
+        expect(made.count == 1 && made.changes == "  0:03  Out: “This lamp is the best one that I have ever used because the light is on for two whole days.” (IMG_1 0:06)", "all of a line that went: \(made)")
+        // The teaser's line in another take: the teaser has it too, and that is one change.
+        (two.keep, two.opening, two.once) = ([1, 2, 4, 6], [2], [])
+        made = changed(two, in: wide, takes) { $0.choose(1, for: best) }
+        expect(made.count == 1 && made.changes.hasPrefix("  0:06  Take 2 of 2 in place of take 1: ") && made.changes.hasSuffix("\n  The teaser has the take you chose, too.") && made.text.contains("THE TEASER is a copy of “It is the best lamp I have ever used at home.” (IMG_2 0:10)."), "the teaser's line in another take: \(made)")
 
         // With what went still in the timeline, its places are those of the switched-off clips: the one before the teaser at the
         // beginning, the opinion after 1.8 + 2 + 3 + 3 s, the clip without a word after 20.3 s, and the test 20 s later.

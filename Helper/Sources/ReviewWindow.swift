@@ -967,8 +967,8 @@ final class ReviewWindow: NSObject {
 
     private func detail(of row: Int, _ width: CGFloat, _ add: (NSView, CGFloat) -> Void, _ head: (String) -> Void, _ card: (String, String, Bool, Bool, @escaping () -> Void) -> Void) {
         let own = review.rows[row], shoot = review.shoot
-        func place(_ found: (recording: Int, stretch: EditStretch)) -> String { "\(shoot.recordings[found.recording].name) at \(ReviewList.clock(found.stretch.start))" }
-        if let now = review.stretch(row, take: review.choices.takes.indices.contains(row) ? review.choices.takes[row] : 0) { add(ReviewLook.label("\(place(now)), \(String(format: "%.1f", now.stretch.length)) s"), 0) }
+        func place(_ found: (recording: Int, second: Double, seconds: Double)) -> String { "\(shoot.recordings[found.recording].name) at \(ReviewList.clock(found.second))" }
+        if let now = review.place(of: row, take: review.choices.takes.indices.contains(row) ? review.choices.takes[row] : 0) { add(ReviewLook.label("\(place(now)), \(String(format: "%.1f", now.seconds)) s"), 0) }
         if let told = bleeps(.line(row)) { add(ReviewLook.text(told, ReviewLook.small, .systemRed, width: width), 4) }
         if let number = placeAtHand {
             let place = review.places[number], given = isDone(number) ? ReviewList.answer(review, place) : nil
@@ -988,13 +988,13 @@ final class ReviewWindow: NSObject {
             head(usable.count > 1 ? "TAKES, IN THE ORDER THEY WERE SAID" : "SAID MORE THAN ONCE")
             takesHead = details.arrangedSubviews.last
             for (number, take) in usable.enumerated() {
-                let found = review.stretch(row, take: take), length = found.map { String(format: "%.1f s, ", $0.stretch.length) + place($0) } ?? ""
+                let found = review.place(of: row, take: take), length = found.map { String(format: "%.1f s, ", $0.seconds) + place($0) } ?? ""
                 card(review.words(row, take: take), "Take \(number + 1), \(length)\(own.line.picked == take ? "  ·  picked" : "")", review.isOn(row) && review.choices.takes[row] == take, false) { [weak self] in self?.take(take) }
             }
             let rest = own.line.takes.indices.filter { !usable.contains($0) }
             if !rest.isEmpty {
                 head(rest.count == 1 ? "A FALSE START" : "FALSE STARTS")
-                for take in rest { card(review.words(row, take: take), review.stretch(row, take: take).map(place) ?? "", review.isOn(row) && review.choices.takes[row] == take, true) { [weak self] in self?.take(take) } }
+                for take in rest { card(review.words(row, take: take), review.place(of: row, take: take).map(place) ?? "", review.isOn(row) && review.choices.takes[row] == take, true) { [weak self] in self?.take(take) } }
             }
         }
         // A stretch of talk with one word too many.

@@ -21,12 +21,21 @@ struct ReviewFilm: @unchecked Sendable {
             /// Its size as it is seen.
             var size: CGSize { let seen = CGRect(x: 0, y: 0, width: width, height: height).applying(transform); return CGSize(width: abs(seen.width), height: abs(seen.height)) }
 
-            /// Puts the picture into the middle of a frame, as large as it fits.
-            func fitted(into frame: CGSize) -> CGAffineTransform {
-                let seen = CGRect(x: 0, y: 0, width: width, height: height).applying(transform), scale = min(frame.width / max(1, seen.width), frame.height / max(1, seen.height))
-                return transform.concatenating(CGAffineTransform(translationX: -seen.minX, y: -seen.minY)).concatenating(CGAffineTransform(scaleX: scale, y: scale))
-                    .concatenating(CGAffineTransform(translationX: (frame.width - seen.width * scale) / 2, y: (frame.height - seen.height * scale) / 2))
+            /// Puts the picture into the middle of a frame, as large as it fits, or as the clip is set: filling the frame, at its own size,
+            /// moved and scaled. `scale` is how large a pixel of the project is in this frame. Final Cut measures a position in hundredths of
+            /// the frame's height, from the middle, upwards.
+            func fitted(into frame: CGSize, as stand: Stand = Stand(), scale: Double = 1) -> CGAffineTransform {
+                let seen = CGRect(x: 0, y: 0, width: width, height: height).applying(transform), across = frame.width / max(1, seen.width), up = frame.height / max(1, seen.height)
+                let size = stand.fit == .fill ? max(across, up) : stand.fit == .unscaled ? scale : min(across, up), own = stand.placement ?? MixPlacement()
+                return transform.concatenating(CGAffineTransform(translationX: -seen.midX, y: -seen.midY)).concatenating(CGAffineTransform(scaleX: size * own.width, y: size * own.height))
+                    .concatenating(CGAffineTransform(translationX: frame.width / 2 + own.x / 100 * frame.height, y: frame.height / 2 - own.y / 100 * frame.height))
             }
+        }
+
+        /// What somebody has set about where the picture of a clip stands in the frame. Usually nothing.
+        struct Stand: Equatable {
+            var fit: MixFit?
+            var placement: MixPlacement?
         }
 
         /// Opens a file. Nil when there is nothing in it that could be played. It can take seconds: a drive may be asleep.
@@ -64,27 +73,30 @@ struct ReviewFilm: @unchecked Sendable {
         // would be far too loud. So a piece that is played at another volume than the one before it is on another track. Until that one
         // is needed again, its volume is right.
         var voices = [Int: (track: AVMutableCompositionTrack, pieces: [(range: CMTimeRange, gain: Float)])](), side = 0, before: Float?
-        var shown = [(range: CMTimeRange, look: Source.Look?)](), at = 0
+        var shown = [(range: CMTimeRange, look: Source.Look?, stand: Source.Stand)](), at = 0
         for piece in on {
             defer { at += piece.frames }
             let whole = CMTimeRange(start: time(at), duration: time(piece.frames)), recording = shoot.recordings[piece.recording], asset = recording.asset
-            guard let source = sources[piece.recording] else { shown.append((whole, nil)); continue }
+            guard let source = sources[piece.recording] else { shown.append((whole, nil, .init())); continue }
             // From the first timecode of the file on, as Final Cut counts.
             let begin = CMTimeSubtract(time(shoot.origin(of: asset) + piece.first), CMTime(value: asset.start.value, timescale: Int32(clamping: asset.start.timescale)))
-            func place(_ track: AVAssetTrack, _ into: AVMutableCompositionTrack, within range: CMTimeRange?) -> Bool {
-                var wanted = CMTimeRange(start: CMTimeMaximum(begin, .zero), duration: whole.duration)
+            func place(_ track: AVAssetTrack, _ into: AVMutableCompositionTrack, from first: Int = 0, frames: Int, within range: CMTimeRange?) -> Bool {
+                let begin = CMTimeAdd(begin, time(first))
+                var wanted = CMTimeRange(start: CMTimeMaximum(begin, .zero), duration: time(frames))
                 if let range { wanted = wanted.intersection(range) }
                 guard wanted.duration > .zero else { return false }
                 // What is missing at its beginning stays empty, so that picture and sound stay together.
                 let late = CMTimeMaximum(CMTimeSubtract(wanted.start, begin), .zero)
-                return (try? into.insertTimeRange(wanted, of: track, at: CMTimeAdd(whole.start, late))) != nil
+                return (try? into.insertTimeRange(wanted, of: track, at: CMTimeAdd(time(at + first), late))) != nil
             }
-            var isSeen = false
-            if let picture = source.picture, !recording.settings.allSatisfy(\.setting.isUnseen) {
+            // A piece can go through several clips of the timeline, and each has a picture as it was set there, or none.
+            for (first, end, stand) in Self.stands(of: piece, shoot) {
+                let range = CMTimeRange(start: time(at + first), duration: time(end - first))
+                guard let picture = source.picture, let stand else { shown.append((range, nil, .init())); continue }
                 let track = pictures[source.look] ?? film.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid)
-                if let track { pictures[source.look] = track; isSeen = place(picture, track, within: source.pictureRange) }
+                if let track { pictures[source.look] = track }
+                shown.append((range, track.map { place(picture, $0, from: first, frames: end - first, within: source.pictureRange) } == true ? source.look : nil, stand))
             }
-            shown.append((whole, isSeen ? source.look : nil))
             guard !recording.isMute || recording.isUnheard else { continue }
             let gain = Self.gain(piece, shoot, heard[piece.recording])
             if let before, before != gain { side = 1 - side }
@@ -92,21 +104,22 @@ struct ReviewFilm: @unchecked Sendable {
             for (number, sound) in source.sounds.enumerated() {
                 let name = 2 * number + side
                 if voices[name] == nil { voices[name] = film.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid).map { ($0, []) } }
-                if let track = voices[name]?.track, place(sound, track, within: nil) { voices[name]?.pieces.append((whole, gain)) }
+                if let track = voices[name]?.track, place(sound, track, frames: piece.frames, within: nil) { voices[name]?.pieces.append((whole, gain)) }
             }
         }
         var out = ReviewFilm(composition: film, seconds: Double(at) / shoot.fps, hasPicture: !pictures.isEmpty)
-        if pictures.count == 1, let (look, track) = pictures.first { track.preferredTransform = look.fitted(into: look.size) } else if pictures.count > 1 {
-            // Upright and level films in one cut: each is put into the project's frame, half the size, which is more than the window shows.
+        if pictures.count == 1, !shown.contains(where: { $0.look != nil && $0.stand != .init() }), let (look, track) = pictures.first { track.preferredTransform = look.fitted(into: look.size) } else if !pictures.isEmpty {
+            // Upright and level films in one cut, or clips that somebody has moved or let fill the frame: each is put into the project's frame,
+            // half the size, which is more than the window shows.
             let composer = AVMutableVideoComposition(), scale = min(1, 1920 / Double(max(shoot.width, shoot.height, 1)))
             composer.renderSize = CGSize(width: (Double(shoot.width) * scale / 2).rounded() * 2, height: (Double(shoot.height) * scale / 2).rounded() * 2)
             composer.frameDuration = time(1)
-            composer.instructions = shown.map { range, look in
+            composer.instructions = shown.map { range, look, stand in
                 let instruction = AVMutableVideoCompositionInstruction()
                 instruction.timeRange = range
                 if let look, let track = pictures[look] {
                     let layer = AVMutableVideoCompositionLayerInstruction(assetTrack: track)
-                    layer.setTransform(look.fitted(into: composer.renderSize), at: range.start)
+                    layer.setTransform(look.fitted(into: composer.renderSize, as: stand, scale: scale), at: range.start)
                     instruction.layerInstructions = [layer]
                 }
                 return instruction
@@ -127,6 +140,18 @@ struct ReviewFilm: @unchecked Sendable {
                 return own
             }
             out.sounds = mix
+        }
+        return out
+    }
+
+    /// How the picture of a piece is set, from one of its frames to another: nil where it was taken off. A silence remover leaves hundreds of
+    /// clips that are all set alike. They are one.
+    static func stands(of piece: EditPiece, _ shoot: EditShoot) -> [(first: Int, end: Int, stand: Source.Stand?)] {
+        var out = [(first: Int, end: Int, stand: Source.Stand?)]()
+        for (first, setting) in shoot.settings(of: piece) {
+            let stand = setting.isUnseen ? nil : Source.Stand(fit: setting.fit, placement: setting.placement)
+            if let last = out.last { if last.stand == stand { continue }; out[out.count - 1].end = first - piece.first }
+            out.append((first - piece.first, piece.frames, stand))
         }
         return out
     }

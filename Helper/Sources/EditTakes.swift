@@ -78,7 +78,7 @@ enum EditTakes {
                 if let last = runs.last?.last, last + 1 == at, spoken[last].recording == spoken[at].recording { runs[runs.count - 1].append(at) } else { runs.append([at]) }
             }
             for run in runs {
-                guard run.count <= most, spoken[run[run.count - 1]].stretch.end - spoken[run[0]].stretch.start <= longest else { run.forEach(open); continue }
+                guard run.count <= most, seconds(run.map { (spoken[$0].recording, spoken[$0].stretch) }) <= longest else { run.forEach(open); continue }
                 for at in run { line[at] = measure.count }
                 measure.append(run)
             }
@@ -86,7 +86,7 @@ enum EditTakes {
         /// Makes one line of several: another take says them in one go.
         func join(_ lines: Set<Int>) -> Bool {
             let all = lines.flatMap { measure[$0] }.sorted()
-            guard all.count <= most, spoken[all[all.count - 1]].stretch.end - spoken[all[0]].stretch.start <= longest, Set(all.map { spoken[$0].stays }).count == 1,
+            guard all.count <= most, seconds(all.map { (spoken[$0].recording, spoken[$0].stretch) }) <= longest, Set(all.map { spoken[$0].stays }).count == 1,
                   !(all[0]...all[all.count - 1]).contains(where: { spoken[$0].stays && !all.contains($0) }) else { return false }
             let into = lines.min()!
             for other in lines where other != into { measure[other] = [] }
@@ -124,6 +124,14 @@ enum EditTakes {
     /// The phrases that went and are other takes of lines in the video.
     static func retakes(_ phrases: [EditPhrase], _ decision: EditDecision, once: [[Int]]) -> Set<Int> {
         Set(lines(phrases, keep: decision.keep, once: once).filter { $0.picked != nil }.flatMap(\.ids)).subtracting(decision.keep)
+    }
+
+    /// How long phrases that follow each other are, with the pauses between them. They can go on in the next clip: somebody has stopped the
+    /// camera in the middle of a sentence, and gone on with it after that.
+    static func seconds(_ said: [(recording: Int, stretch: EditStretch)]) -> Double {
+        var sum = 0.0
+        for (index, phrase) in said.enumerated() { sum += phrase.stretch.end - (index > 0 && said[index - 1].recording == phrase.recording ? said[index - 1].stretch.end : phrase.stretch.start) }
+        return sum
     }
 
     /// Whether a text stops in the middle of a word or a thought.

@@ -24,6 +24,7 @@ import AppKit
         firstLines()
         talks()
         order()
+        acrossClips()
         quietBetween()
         inARow()
         once()
@@ -68,6 +69,22 @@ import AppKit
         decision.keep = Set(keep)
         change(&decision)
         return decision
+    }
+
+    /// Somebody stopped the camera in the middle of a sentence and went on with it in the next clip. Later they said it in one go, and then
+    /// once more in two. It is one line, and as long as its two parts are together: from 50 s in one clip to 4 s in the next would be less
+    /// than nothing.
+    static func acrossClips() {
+        let one = "This lamp is the best one for the money", other = "that I have ever used at home."
+        let phrases = said([one], at: 50) + said([other, "\(one) \(other)", one, other, "It is the end."], in: 1, from: 2)
+        let review = EditReview(shoot([53, 60]), phrases: phrases, decided: decided([1, 2, 6]), style: .tech)
+        guard let row = review.place[1], review.rows[row].line.takes == [[1, 2], [3], [4, 5]], review.rows[row].home == 0 else { expect(false, "in two clips: \(told(review.rows.map(\.line)))"); return }
+        // Nine words and seven words, the sixteen of them in one go, and both with a second between them.
+        for (take, recording, second, seconds) in [(0, 0, 50, 4.8), (1, 1, 4.1, 4.8), (2, 1, 9.9, 5.8)] {
+            let found = review.place(of: row, take: take)
+            expect(found?.recording == recording && abs((found?.second ?? 0) - second) < 0.001 && abs((found?.seconds ?? 0) - seconds) < 0.001, "take \(take): \(String(describing: found))")
+        }
+        expect(abs(review.length(of: row) - 4.8) < 0.001 && abs(review.rows[row].stretch.length - 2.7) < 0.001, "how long the row is: \(review.length(of: row)) \(review.rows[row].stretch)")
     }
 
     /// The lines as they are grouped: the numbers of each take, and a star at the one that was picked.
@@ -554,6 +571,25 @@ import AppKit
         var other = EditReview(shoot([60]), phrases: again, decided: decided([2, 3]) { $0.opening = [2] }, style: .tech)
         other.choose(0, for: 0)
         expect(other.choices.opening == [1] && other.pieces().first?.phrases == [1], "the teaser follows: \(other.choices.opening)")
+        // That is one change, and so is a line that takes the teaser with it. Another one, or none, is a change of its own.
+        expect(other.changes == 1 && !other.hasOtherTeaser, "one change: \(other.changes)")
+        var out = other
+        out.set([0], isOn: false)
+        expect(out.opening.isEmpty && out.changes == 1, "with its line: \(out.changes)")
+        out = other
+        out.open(with: [])
+        expect(out.changes == 2 && out.hasOtherTeaser, "none: \(out.changes)")
+        out.undo()
+        out.undo()
+        expect(out.changes == 0 && !out.hasOtherTeaser, "and back: \(out.changes)")
+        // More of the same line is another teaser, though the line is as it was picked.
+        var more = EditReview(shoot([60]), phrases: said(["Whoa, it is on fire", "because of the lamp."], pause: 0.4), decided: decided([1, 2]) { $0.opening = [2] }, style: .tech)
+        expect(more.rows[0].line.takes == [[1, 2]] && more.open(with: [1, 2]) && more.changes == 1 && more.hasOtherTeaser, "all of the line: \(more.changes)")
+        // One that was made for a video without one, and gone with its line: the video begins as it was picked.
+        more = EditReview(shoot([60]), phrases: phrases, decided: decided([1, 2, 3]), style: .tech)
+        more.open(with: [2])
+        more.set([more.place[2]!], isOn: false)
+        expect(more.changes == 1 && more.opening.isEmpty && !more.hasOtherTeaser, "one that came and went: \(more.changes)")
         expect(!other.open(with: [3]) && other.choices.opening == [1] && other.open(with: []) && other.teasers == [[2], [1]], "too long for one: \(other.choices.opening) \(other.teasers)")
         // One that the editor has made is still among them when another one was tried.
         var own = EditReview(shoot([60]), phrases: phrases, decided: decided([1, 2, 3]) { $0.opening = [2]; $0.openings = [3] }, style: .tech)

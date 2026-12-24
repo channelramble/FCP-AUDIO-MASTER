@@ -349,8 +349,13 @@ enum EditPlanner {
                 }
             }
             found.sort { $0.first < $1.first }
-            // A shot in which nobody speaks has no lines to leave. Without it nothing in the timeline would say that there was one.
-            if leaveCuts, !found.contains(where: \.isOn), own.allSatisfy(\.isSilent) { found = whole(isOn: false) } else if leaveCuts, rhythm.shot < .infinity {
+            // A shot in which nobody speaks has no lines to leave. Without it nothing in the timeline would say that there was one. The same
+            // for each part of it, when somebody has put another part back.
+            if leaveCuts, own.allSatisfy(\.isSilent) {
+                let left = whole(isOn: false).filter { part in !found.contains { $0.isOn && $0.first < part.end && $0.end > part.first } }
+                found = (found.filter { piece in !left.contains { $0.first < piece.end && $0.end > piece.first } } + left).sorted { $0.first < $1.first }
+            }
+            if leaveCuts, rhythm.shot < .infinity {
                 let away = own.filter { elsewhere.contains($0.id) }.map { (first: Int(shoot.place(of: $0.stretch.start, in: index)), end: Int(shoot.place(of: $0.stretch.end, in: index).rounded(.up))) }
                 for part in parts {
                     let there = (found.map { (first: $0.first, end: $0.end) } + away.filter { place in part.contains(place.first) }).filter { part.contains($0.first) }.sorted { $0.first < $1.first }
@@ -471,8 +476,9 @@ enum EditPlanner {
     static func opening(_ shoot: EditShoot, phrases: [EditPhrase], decision: EditDecision, rhythm: EditRhythm) -> [EditPiece] {
         guard !decision.opening.isEmpty else { return [] }
         var only = EditDecision()
-        // Another take stands where the one it replaces was, here as in the video.
-        (only.keep, only.moved) = (Set(decision.opening), decision.moved)
+        // Another take stands where the one it replaces was, here as in the video, and a sound that was taken out there is out here. A laugh
+        // that stays in the video is heard here with the pause it is in.
+        (only.keep, only.moved, only.byHand) = (Set(decision.opening), decision.moved, decision.byHand.subtracting(decision.keep))
         var tight = rhythm
         tight.ending = 0
         // The other lines have to be known here too, or one that lies between two of these would be heard with them.
