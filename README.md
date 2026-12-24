@@ -416,6 +416,7 @@ The helper has flags for trying things without changing a project. Run it as `"/
 - `--balance-music-plan <folder>` does the same for **Balance Project Music**.
 - `--echo-plan <folder>` does the same for **Reduce Project Echo** and writes `echo-plan.txt`. Add `--echo-amount <number>` to rehearse a given amount.
 - `--edit-tech-plan <folder>` and `--edit-vlog-plan <folder>` rehearse an edit of the selected clips: the report, the project file and `timeline.archive` go into that folder, and Final Cut gets nothing. Without `-plan` and a folder they do the real thing. `--no-window` takes the choices of the last edit instead of asking, and makes the project without showing the picks. With `--picks-window` as well, the picks are shown.
+- `--edit-picks <folder>` makes the project of the picks in a folder (those of the last month are in `~/Library/Application Support/FCP Audio Master/reviews`), as **Make Project** does.
 - `--ask-edit-tech <picture.png>` and `--ask-edit-vlog <picture.png>` save a picture of the window that asks.
 - `--rehearse <folder>` rehearses captions for the selected clip. It writes the recognized words and the titles it would paste into that folder.
 

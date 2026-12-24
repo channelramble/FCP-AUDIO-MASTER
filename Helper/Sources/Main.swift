@@ -216,6 +216,10 @@ final class CaptionService: NSObject, NSApplicationDelegate {
             startEdit(arguments[0] == "--edit-vlog" ? .vlog : .tech, rehearsal: nil)
         case "--edit-tech-plan" where arguments.count > 1, "--edit-vlog-plan" where arguments.count > 1:
             startEdit(arguments[0] == "--edit-vlog-plan" ? .vlog : .tech, rehearsal: URL(fileURLWithPath: arguments[1], isDirectory: true))
+        case "--edit-picks" where arguments.count > 1:
+            // What Make Project does, for the picks in a folder.
+            let place = URL(fileURLWithPath: arguments[1], isDirectory: true)
+            startEdit(place.lastPathComponent.hasPrefix(EditStyle.vlog.rawValue) ? .vlog : .tech, rehearsal: nil, making: place)
         case "--ask-edit-tech" where arguments.count > 1, "--ask-edit-vlog" where arguments.count > 1:
             // A picture of the window an edit starts with. Like --check it shows nothing on the screen.
             answer(EditDialog.picture(arguments[0] == "--ask-edit-vlog" ? .vlog : .tech, to: URL(fileURLWithPath: arguments[1])) ? "Saved a picture of the window." : "Could not draw the window.")
