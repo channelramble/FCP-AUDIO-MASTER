@@ -307,10 +307,10 @@ final class ReviewScreen: NSView {
         ended()
     }
 
-    /// Goes to a moment of the film that is there.
+    /// Goes to a moment of the film that is there. Where it is to stop is for whoever has it play: a second look for the same moment comes
+    /// later than that.
     func seek(to seconds: Double) {
         let seconds = max(0, seconds)
-        stop = nil
         guard coming == nil else { coming?.seconds = seconds; wanted = seconds; return }
         guard front.player.currentItem != nil else { return }
         guard !isSeeking else { wanted = seconds; return }

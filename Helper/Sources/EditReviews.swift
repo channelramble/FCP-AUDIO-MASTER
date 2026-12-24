@@ -86,9 +86,13 @@ struct EditReviews {
         var state: URL?
         /// Its window has closed by itself, and once more when it was opened again. The project is made without it then.
         var isStuck = false
+        /// The levels chosen for it. Only known of the one that is offered first.
+        var levels: BalanceLevels?
 
         /// What tells one from the others.
         var id: URL { state ?? folder }
+        /// They are of this very video, and not only of some of its clips.
+        var isOwn: Bool { found == .footage || found == .made }
     }
 
     var folder = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("FCP Audio Master/reviews", isDirectory: true)
@@ -281,7 +285,7 @@ struct EditReviews {
             if let choices = changes?.choices, choices.takes.count != kept.rows.count || choices.on.count != kept.rows.count { changes = nil }
             let review = EditReview(shoot, phrases: kept.phrases, decided: kept.decided, style: kept.style, kept: (kept.rows, changes?.choices))
             return Cut(style: kept.style, date: kept.date, job: job, thought: thought, review: review, seconds: kept.seconds, changes: changes, isDamaged: changes == nil && FileManager.default.fileExists(atPath: place.appendingPathComponent(Part.changes).path))
-        } catch { throw CaptionError("These picks cannot be opened any more. Choose Edit from Scratch.") }
+        } catch { throw CaptionError("These picks cannot be opened any more. A new edit makes new ones.") }
     }
 
     /// The cuts that can be opened again: those of this footage, or else what the open project was made of, or else those with most of these
@@ -302,7 +306,10 @@ struct EditReviews {
                 return [Last(found: found, folder: place, date: then?.date ?? about.date, changes: then?.count ?? 0, seconds: then?.seconds ?? about.seconds, state: Self.state(project, in: place)), last]
             }.sorted { $0.last!.date > $1.last!.date }
             // The first of them is offered, so it has to open. Whether the others do is seen when one is chosen.
-            while let first = out.first?.first, (try? open(first.folder)) == nil { out.removeFirst() }
+            while let first = out.first?.first {
+                if let cut = try? open(first.folder) { out[0][0].levels = cut.job.options.levels; break }
+                out.removeFirst()
+            }
             return Array(out.joined().prefix(8))
         }
         if let key {

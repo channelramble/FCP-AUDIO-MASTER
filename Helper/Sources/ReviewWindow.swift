@@ -38,6 +38,8 @@ final class ReviewWindow: NSObject {
     /// The film in the picture, which can hold a line that is not in the video, to hear how it would be.
     private var shown: (pieces: [EditPiece], run: EditReview.Run)?
     private var filming = 0
+    /// How that film is to begin, for as long as it is still being put together. The one before it goes on in the picture until then.
+    private var coming: (seconds: Double, rate: Float, stop: Double?)?
     /// The film is the video as it was before the last changes. They were about lines that had been heard already, and it may play on.
     private var isBehind = false
     /// The row at hand goes along with the sound. Not while a single line or place is listened to, and the list stays where somebody has
@@ -211,7 +213,9 @@ final class ReviewWindow: NSObject {
         add(search, [search.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -16), search.centerYAnchor.constraint(equalTo: length.centerYAnchor), search.widthAnchor.constraint(equalToConstant: 190)])
         add(views, [views.trailingAnchor.constraint(equalTo: search.leadingAnchor, constant: -14), views.centerYAnchor.constraint(equalTo: length.centerYAnchor), since.trailingAnchor.constraint(lessThanOrEqualTo: views.leadingAnchor, constant: -12)])
         add(line, [line.leadingAnchor.constraint(equalTo: content.leadingAnchor), line.trailingAnchor.constraint(equalTo: content.trailingAnchor), line.topAnchor.constraint(equalTo: length.bottomAnchor, constant: 8)])
-        NSLayoutConstraint.activate([side.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -16), wide, side.widthAnchor.constraint(greaterThanOrEqualToConstant: 340), side.widthAnchor.constraint(lessThanOrEqualToConstant: 720)])
+        NSLayoutConstraint.activate([side.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -16), wide, side.widthAnchor.constraint(greaterThanOrEqualToConstant: 340), side.widthAnchor.constraint(lessThanOrEqualToConstant: 720),
+                                     // The picture leaves room for the takes, also in a window that is wide and flat.
+                                     side.widthAnchor.constraint(lessThanOrEqualTo: content.heightAnchor, multiplier: 0.75)])
         add(scroll, [scroll.leadingAnchor.constraint(equalTo: content.leadingAnchor), scroll.trailingAnchor.constraint(equalTo: side.leadingAnchor, constant: -12), scroll.topAnchor.constraint(equalTo: line.bottomAnchor), scroll.bottomAnchor.constraint(equalTo: foot.topAnchor)])
         add(screen, [screen.leadingAnchor.constraint(equalTo: side.leadingAnchor), screen.trailingAnchor.constraint(equalTo: side.trailingAnchor), screen.topAnchor.constraint(equalTo: line.bottomAnchor, constant: 14), screen.heightAnchor.constraint(equalTo: screen.widthAnchor, multiplier: 9 / 16)])
         add(veil, [veil.centerXAnchor.constraint(equalTo: screen.centerXAnchor), veil.centerYAnchor.constraint(equalTo: screen.centerYAnchor), veil.widthAnchor.constraint(lessThanOrEqualTo: screen.widthAnchor, constant: -40)])
@@ -342,6 +346,11 @@ final class ReviewWindow: NSObject {
 
     private var row: Int? { if case .line(let row) = current { return row } else { return nil } }
 
+    /// Whether it plays, where in the film it is and where it is to stop. What was asked for last counts, also when that film is not there yet.
+    private var isPlaying: Bool { coming.map { $0.rate != 0 } ?? screen.isPlaying }
+    private var moment: Double { coming?.seconds ?? screen.seconds }
+    private var stop: Double? { coming.map(\.stop) ?? screen.stop }
+
     /// The lines a row of the list stands for: in a gap those that somebody may want back.
     private func rows(of item: ReviewList.Item?) -> [Int] {
         switch item {
@@ -367,9 +376,14 @@ final class ReviewWindow: NSObject {
     /// What the keys are for while it plays on. One that is pressed as a line ends is meant for that line, though the next one has begun.
     /// Nil when nothing plays or several rows are selected, and for a line that is not in this list: the one that is lit up counts then.
     private var justHeard: ReviewList.Item? {
-        guard screen.isPlaying, follows, table.selectedRowIndexes.count <= 1 else { return nil }
+        guard isPlaying, follows, table.selectedRowIndexes.count <= 1 else { return nil }
         let item = ProcessInfo.processInfo.systemUptime - hearing.since < 0.5 ? heardBefore ?? hearing.item : hearing.item
-        return item.flatMap { items.contains($0) ? $0 : nil }
+        return item.flatMap { items.contains($0) || isFolded($0) ? $0 : nil }
+    }
+
+    /// A line that is in none of the rows only because its gap is closed: one that was put back and taken out again.
+    private func isFolded(_ item: ReviewList.Item) -> Bool {
+        if case .line = item { return list.search.isEmpty && (list.view == .video || list.view == .all) } else { return false }
     }
 
     /// The keyboard is for the list again, after words were looked for.
@@ -381,12 +395,12 @@ final class ReviewWindow: NSObject {
     private func picture() {
         due?.invalidate()
         guard isOpen || !sources.isEmpty else { return }
-        if screen.isPlaying { film(); return }
+        if isPlaying { film(); return }
         due = Timer.scheduledTimer(withTimeInterval: 0.09, repeats: false) { [weak self] _ in MainActor.assumeIsolated { self?.film() } }
     }
 
     /// The film for the row at hand and where in it the row is. One that is not in the video is shown as if it were.
-    private func film() { play(from: 0, plays: screen.isPlaying) }
+    private func film() { play(from: 0, plays: isPlaying) }
 
     /// Shows the row at hand, from some seconds before it on. With `alone` it stops a little after it.
     private func play(from lead: Double, plays: Bool, alone: Bool = false) {
@@ -406,13 +420,14 @@ final class ReviewWindow: NSObject {
         isBehind = false
         guard !sources.isEmpty else { return }
         if let shown, shown.pieces == wanted.pieces {
-            screen.seek(to: seconds)
-            if plays { screen.play(rate, until: stop) } else if screen.isPlaying { screen.pause() }
+            if coming != nil { coming = (seconds, rate, stop) } else { screen.seek(to: seconds) }
+            if coming == nil, plays { screen.play(rate, until: stop) } else if !plays, screen.isPlaying { screen.pause() }
             tick(seconds)
             playing()
             return
         }
         shown = (wanted.pieces, wanted)
+        coming = (seconds, rate, stop)
         filming += 1
         let mine = filming, shoot = review.shoot, sources = sources, sounds = sounds
         if !plays { screen.pause() }
@@ -420,11 +435,24 @@ final class ReviewWindow: NSObject {
         DispatchQueue.global(qos: .userInteractive).async {
             let film = ReviewFilm.make(wanted.pieces, shoot, sources: sources, heard: sounds)
             DispatchQueue.main.async { [weak self] in
-                guard let self, self.filming == mine else { return }
-                self.screen.show(film, at: seconds, rate: rate, until: stop)
+                guard let self, self.filming == mine, let start = self.coming else { return }
+                self.coming = nil
+                self.screen.show(film, at: start.seconds, rate: start.rate, until: start.stop)
                 self.playing()
             }
         }
+    }
+
+    /// Stops the sound, also that of a film that is still to come.
+    private func pause() {
+        coming?.rate = 0
+        screen.pause()
+    }
+
+    /// Goes on at another pace, or the other way.
+    private func turn(to rate: Float) {
+        if coming != nil { coming!.rate = rate } else { screen.turn(to: rate) }
+        playing()
     }
 
     /// Whether the row at hand goes along with the sound from here on. What was selected for a place is over with that.
@@ -435,19 +463,21 @@ final class ReviewWindow: NSObject {
 
     private func tick(_ seconds: Double) {
         let all = shown?.run.seconds ?? run.seconds
-        // What is still to come is the same in both.
-        clock.stringValue = isBehind ? "\(ReviewList.clock(seconds + run.seconds - all)) of \(ReviewList.clock(run.seconds))" : "\(ReviewList.clock(seconds)) of \(ReviewList.clock(all))"
+        // What is still to come is the same in both. A single line that is listened to is another matter.
+        clock.stringValue = isBehind && follows ? "\(ReviewList.clock(seconds + run.seconds - all)) of \(ReviewList.clock(run.seconds))" : "\(ReviewList.clock(seconds)) of \(ReviewList.clock(all))"
     }
 
     /// The button shows what it does.
     private func playing() {
-        let isPlaying = screen.isPlaying
+        let isPlaying = isPlaying
         playButton.image = ReviewLook.symbol(isPlaying ? "pause.fill" : "play.fill", 20)
         playButton.setAccessibilityLabel(isPlaying ? "Pause" : "Play")
-        speedButton.title = "\(String(format: "%g", isPlaying ? screen.rate : speed).replacingOccurrences(of: "-", with: "−"))×"
+        speedButton.title = "\(String(format: "%g", isPlaying ? coming?.rate ?? screen.rate : speed).replacingOccurrences(of: "-", with: "−"))×"
     }
 
     private func heard(_ seconds: Double) {
+        // The film before that one is still heard for a moment.
+        guard coming == nil else { return }
         tick(seconds)
         guard screen.isPlaying, follows, let shown else { return }
         // After a change it goes on a little before the line that comes next. The one before that is not what is heard.
@@ -460,19 +490,20 @@ final class ReviewWindow: NSObject {
     }
 
     /// Somebody looks at another part of the list while it plays.
-    @objc private func scrolled(_ notification: Notification) { if screen.isPlaying { isAway = true } }
+    @objc private func scrolled(_ notification: Notification) { if isPlaying { isAway = true } }
 
     private func stopped() {
+        guard !isPlaying else { return }
         (hearing, heardBefore) = ((nil, 0), nil)
         // Now nobody hears a break, and the film can be the one of the video as it is.
-        if isBehind, let old = shown?.run { show(run, at: follow(old, at: screen.seconds), plays: false) }
+        if isBehind, let old = shown?.run { show(run, at: follow(old, at: moment), plays: false) }
         playing()
     }
 
     /// Stops the sound.
     func quiet() {
-        guard screen.isPlaying else { return }
-        screen.pause()
+        guard isPlaying else { return }
+        pause()
         stopped()
     }
 
@@ -518,7 +549,7 @@ final class ReviewWindow: NSObject {
 
     private func opened(_ found: [URL: ReviewFilm.Source], _ files: [URL], isAll: Bool, _ mine: Int) {
         guard opening == mine, !isOver else { return }
-        let known = isAll ? sources.count : 0, was = shown, moment = screen.seconds, stop = screen.stop
+        let known = isAll ? sources.count : 0, was = shown, moment = moment, stop = stop
         sources = Dictionary(uniqueKeysWithValues: files.enumerated().compactMap { index, file in found[file].map { (index, $0) } })
         isOpen = isAll
         let gone = Set(files).filter { found[$0] == nil }.count, isNone = gone == Set(files).count
@@ -529,7 +560,7 @@ final class ReviewWindow: NSObject {
         guard !isAll || sources.count > known else { return }
         shown = nil
         // What plays goes on, with the clips that are there by now, and stops where it was to.
-        if screen.isPlaying, let was { show(was.run, at: moment, plays: true, until: stop) } else { picture() }
+        if isPlaying, let was { show(was.run, at: moment, plays: true, until: stop) } else { picture() }
     }
 
     /// A drive is about to be ejected: nothing of it stays open. Or it is gone, or one came back.
@@ -555,7 +586,7 @@ final class ReviewWindow: NSObject {
         filming += 1
         due?.invalidate()
         patience?.invalidate()
-        shown = nil
+        (shown, coming) = (nil, nil)
         screen.clear()
     }
 
@@ -566,7 +597,7 @@ final class ReviewWindow: NSObject {
 
     /// Changes the cut, keeps it, and brings the window in line. `said` is what stands at the bottom for a moment.
     private func change(_ said: String? = nil, _ work: (inout EditReview) -> Void) {
-        let before = review.choices, wasPlaying = screen.isPlaying, moment = screen.seconds, old = shown?.run, hadTeaser = !review.opening.isEmpty
+        let before = review.choices, wasPlaying = isPlaying, moment = moment, stop = stop, old = shown?.run, hadTeaser = !review.opening.isEmpty, wasAway = isAway
         work(&review)
         giveKeys()
         guard review.choices != before else { return }
@@ -578,17 +609,27 @@ final class ReviewWindow: NSObject {
         if current == nil || !items.contains(current!) { settleCurrent() }
         detail()
         guard wasPlaying, let old else { picture(); return }
-        // Something that is over by now went or came back: nobody hears a break.
-        if run.ends(like: old, from: moment, fps: review.shoot.fps) { isBehind = shown?.pieces != run.pieces; return }
+        // Something that is over by now went or came back, or it has nothing to do with the line that is listened to: nobody hears a break.
+        if run.ends(like: old, from: moment, fps: review.shoot.fps) || (!follows && stop.map { spares(old, moment, $0, before) } == true) { isBehind = shown?.pieces != run.pieces; return }
         let heard = old.row(at: moment)
         // It goes on where it was, or with what comes after the line that has just gone. A single place is over with that, but how the
         // lines around it sound without it is worth hearing.
         let next = follow(old, at: moment)
         if follows {
             show(run, at: next, plays: true)
-            // V and V again are for the same line.
+            // Whoever looks at another part of the list goes on doing that, and V and V again are for the same line.
+            isAway = wasAway
             hearing = (heard.map(ReviewList.Item.line) ?? .teaser, 0)
         } else { show(run, at: max(0, next - 1.2), plays: true, until: min(run.seconds, next + 1.5)) }
+    }
+
+    /// Whether the last change was about nothing that is still to be heard before `stop`.
+    private func spares(_ old: EditReview.Run, _ moment: Double, _ stop: Double, _ before: EditReview.Choices) -> Bool {
+        let now = review.choices, words = before.without.symmetricDifference(now.without)
+        guard before.pauses == now.pauses, before.opening == now.opening || moment >= old.order.first?.begin ?? 0 else { return false }
+        return old.order.allSatisfy { begin, row in
+            begin >= stop || (old.ends[row] ?? begin) <= moment || (before.on[row] == now.on[row] && before.takes[row] == now.takes[row] && words.isDisjoint(with: review.rows[row].line.ids))
+        }
     }
 
     /// Where in the video as it is now a moment of the one before is.
@@ -615,6 +656,7 @@ final class ReviewWindow: NSObject {
 
     private func away(_ item: ReviewList.Item, _ row: Int) -> Int {
         switch item {
+        case .gap(let first) where gaps[first]?.contains(row) == true: return 0
         case .line(let other), .gap(let other): return abs(other - row) * 2 + (other > row ? 1 : 0)
         case .reason(let place): return abs(review.places[place].rows[0] - row) * 2 + 1
         case .teaser: return Int.max
@@ -643,7 +685,7 @@ final class ReviewWindow: NSObject {
         if case .gap = current { gap = true } else { gap = false }
         change("\(isOn ? "Back in" : "Out"): \(words)   ⌘Z") { $0.set(rows, isOn: isOn) }
         // What came back out of a gap is at hand now, and not what is left of it.
-        if gap, isOn { select(.line(rows[0]), shows: !screen.isPlaying) }
+        if gap, isOn { select(.line(rows[0]), shows: !isPlaying) }
     }
 
     /// The words of a row, to name it by.
@@ -659,8 +701,9 @@ final class ReviewWindow: NSObject {
 
     /// Another take for the line at hand, and a listen to it with what comes before and after.
     private func take(_ number: Int, plays: Bool = true) {
+        giveKeys()
         guard let row, review.rows[row].line.takes.indices.contains(number) else { return }
-        screen.pause()
+        pause()
         // A line that was out is in the video again with it. That is said, or somebody who only wanted to hear the take would not know.
         if review.choices.takes[row] != number || !review.isOn(row) { change(review.isOn(row) ? nil : "Back in: “\(EditDialog.shortened(review.words(row, take: number), to: 50))”   ⌘Z") { $0.choose(number, for: row) } }
         if plays { play(from: 1.2, plays: true, alone: true) }
@@ -689,20 +732,22 @@ final class ReviewWindow: NSObject {
         tease(teasers[place.map { ($0 + step + teasers.count) % teasers.count } ?? (step > 0 ? 0 : teasers.count - 1)])
     }
 
-    /// Opens the video with these phrases, or with nothing.
+    /// Opens the video with these phrases, or with nothing. The list stays where it is: whoever finds the right line for it far down goes on
+    /// from there.
     private func tease(_ ids: [Int], plays: Bool = true) {
-        var isShort = true, back = review
+        giveKeys()
+        var back = review
+        guard back.open(with: ids) else { say("A teaser is a glimpse of 12 seconds at most. This is longer."); return }
         if ids.isEmpty, !review.opening.isEmpty { teaserBefore = review.opening }
-        if plays || !follows { screen.pause() }
-        back.open(with: ids)
-        let new = review.rows.indices.filter { back.isOn($0) && !review.isOn($0) }
-        change(ids.isEmpty ? "No teaser   ⌘Z" : new.isEmpty ? nil : "Back in for the teaser: \(new.count == 1 ? "“\(EditDialog.shortened(ReviewList.name(back, new[0]), to: 50))”" : MixReport.count(new.count, "line"))   ⌘Z") { isShort = $0.open(with: ids) }
-        guard isShort else { say("A teaser is a glimpse of 12 seconds at most. This is longer."); return }
-        guard plays, !ids.isEmpty else { return }
-        select(.teaser, shows: false)
+        if plays || !follows { pause() }
+        let new = review.rows.indices.filter { back.isOn($0) && !review.isOn($0) }, isSeen = current == .teaser
+        let said = ids.isEmpty ? "No teaser" : new.isEmpty ? isSeen ? nil : Self.opens(with: back.words(ids)) : "Back in for the teaser: \(new.count == 1 ? "“\(EditDialog.shortened(ReviewList.name(back, new[0]), to: 50))”" : MixReport.count(new.count, "line"))"
+        change(said.map { "\($0)   ⌘Z" }) { $0.open(with: ids) }
         // The glimpse, and how the video begins after it.
-        show(run, at: 0, plays: true, until: (run.order.first?.begin ?? 0) + 2)
+        if plays, !ids.isEmpty { show(run, at: 0, plays: true, until: (run.order.first?.begin ?? 0) + 2) }
     }
+
+    private static func opens(with words: String) -> String { "The video opens with “\(EditDialog.shortened(words, to: 50))”" }
 
     private func fold(_ first: Int, isOpen: Bool) {
         guard let rows = gaps[first], list.open.contains(first) != isOpen else { return }
@@ -719,11 +764,11 @@ final class ReviewWindow: NSObject {
     private func goBack(_ canGo: Bool, _ work: (inout EditReview) -> [Int]) {
         guard canGo else { return }
         var rows = [Int]()
-        let teaser = review.choices.opening
-        screen.pause()
+        let teaser = review.opening
+        pause()
         change { rows = work(&$0) }
-        // What has changed is shown, wherever it is. Other pauses are everywhere.
-        if let first = rows.first { go(to: first) } else if review.choices.opening != teaser, items.contains(.teaser) { select(.teaser) }
+        // What has changed is shown, wherever it is. Other pauses are everywhere, and nobody has to leave a line for the teaser.
+        if let first = rows.first { go(to: first) } else if review.opening != teaser { say(review.opening.isEmpty ? "No teaser" : Self.opens(with: review.words(review.opening))) }
     }
 
     /// Goes to a line, and opens the gap it is in.
@@ -932,7 +977,8 @@ final class ReviewWindow: NSObject {
         views.selectedSegment = view.rawValue
         if !list.search.isEmpty { (list.search, search.stringValue) = ("", "") }
         reload()
-        if let current, items.contains(current) { select(current, shows: false) } else { settleCurrent(); if current.map(items.contains) != true { select(items.first { if case .line = $0 { return true } else { return false } } ?? items.first) } else { picture() } }
+        // What plays goes on.
+        if let current, items.contains(current) { select(current, shows: false) } else { settleCurrent(); if !isPlaying { picture() } }
         window.makeFirstResponder(table)
     }
 
@@ -941,7 +987,8 @@ final class ReviewWindow: NSObject {
         list.search = search.stringValue
         reload()
         if !list.search.isEmpty { told.stringValue = items.isEmpty ? "Nobody said that." : "\(MixReport.count(items.count, "line")) with “\(EditDialog.shortened(list.search, to: 30))”." } else { say() }
-        if current.map(items.contains) != true, let first = items.first { select(first) } else if let current { select(current, shows: false) }
+        // What plays goes on while somebody types. After the search, a line that was found is shown where it is in the video, also in a gap.
+        if let current, items.contains(current) { select(current, shows: false) } else if list.search.isEmpty, let row { go(to: row, shows: !isPlaying) } else if let first = items.first { select(first, shows: !isPlaying) }
     }
 
     @objc func find(_ sender: Any?) { window.makeFirstResponder(search) }
@@ -954,33 +1001,32 @@ final class ReviewWindow: NSObject {
 
     @objc func playOrPause(_ sender: Any?) {
         giveKeys()
-        if screen.isPlaying { quiet(); return }
-        // From where it was stopped, as long as that is still the row at hand. Otherwise from the row's beginning.
-        if let shown, let row, review.isOn(row), shown.pieces == run.pieces, shown.run.row(at: screen.seconds + 0.02) == row, screen.seconds < shown.run.seconds - 0.2 {
-            show(run, at: screen.seconds, plays: true)
-        } else { play(from: 0, plays: true) }
+        if isPlaying { quiet(); return }
+        // From where it was stopped, as long as that is still what is at hand. Otherwise from its beginning.
+        guard let shown, shown.run.row(at: moment + 0.02).map(aimed.contains) ?? (current == .teaser), moment < shown.run.seconds - 0.2 else { play(from: 0, plays: true); return }
+        if shown.pieces == run.pieces { show(run, at: moment, plays: true) }
+        // A line that went is heard as if it were back, and only to its end.
+        else if let stop, moment < stop - 0.2 { show(shown.run, at: moment, plays: true, until: stop) } else { play(from: 0, plays: true) }
     }
 
     @objc private func changeSpeed(_ sender: Any?) {
         giveKeys()
         speed = speed >= 2 ? 1 : speed + 0.5
-        if screen.isPlaying { screen.turn(to: speed) }
-        playing()
+        if isPlaying { turn(to: speed) } else { playing() }
     }
 
     /// L is for a moment: after a stop it plays at the speed that is set again.
     @objc func faster(_ sender: Any?) {
-        guard screen.isPlaying else { playOrPause(nil); return }
-        screen.turn(to: screen.rate > 0 ? min(3, screen.rate + 0.5) : speed)
-        playing()
+        guard isPlaying else { playOrPause(nil); return }
+        turn(to: screen.rate > 0 ? min(3, screen.rate + 0.5) : speed)
     }
 
     @objc func backwards(_ sender: Any?) {
         giveKeys()
-        guard shown != nil else { return }
+        guard shown != nil, coming == nil else { return }
         // Away from where it was to stop, and maybe from the line as well.
-        if !follows { (hearing, heardBefore, isAway) = ((nil, 0), nil, false); follow(true) }
-        screen.turn(to: screen.rate < 0 ? max(-4, screen.rate * 2) : -1)
+        if !follows || !isPlaying { (hearing, heardBefore, isAway) = ((nil, 0), nil, false); follow(true) }
+        screen.play(screen.rate < 0 ? max(-4, screen.rate * 2) : -1)
         playing()
     }
 
@@ -1081,7 +1127,7 @@ final class ReviewWindow: NSObject {
         case 126 where !isShift: move(-1)
         case 51, 117: takeOut()
         case 53:
-            if screen.isPlaying { playOrPause(nil) } else if !list.search.isEmpty { search.stringValue = ""; searched(nil) }
+            if isPlaying { playOrPause(nil) } else if !list.search.isEmpty { search.stringValue = ""; searched(nil) }
         // Return says that a place is all right as it is, as Tab does. It never makes the project: it is pressed too easily for that.
         case 36, 76: if placeAtHand != nil { nextPlace(nil) } else { say("⌘↩ makes the project.") }
         default:
@@ -1093,7 +1139,9 @@ final class ReviewWindow: NSObject {
             case "j": backwards(nil)
             case "k": quiet()
             case "l": faster(nil)
-            case "/": if let place = placeAtHand { listen(place) } else { play(from: 0, plays: true, alone: true) }
+            case "/":
+                if let heard = justHeard, heard != current { select(heard, shows: false) }
+                if let place = placeAtHand { listen(place) } else { play(from: 0, plays: true, alone: true) }
             default: return false
             }
         }
@@ -1127,11 +1175,9 @@ extension ReviewWindow: NSTableViewDataSource, NSTableViewDelegate {
         view.show(look)
         view.checked = { [weak self] in
             guard let self else { return }
-            switch item {
-            case .line(let row): self.select(item, shows: false); self.turn([row])
-            case .teaser: self.select(item, shows: false); self.turnTeaserOnOrOff()
-            default: break
-            }
+            // The row stays under the pointer. While the list goes along with the sound it stays with that: V is for what is lit up.
+            if !(self.isPlaying && self.follows) { self.select(item, shows: false, scrolls: false) }
+            if case .line(let row) = item { self.turn([row]) } else if item == .teaser { self.turnTeaserOnOrOff() }
         }
         view.setAccessibilityElement(true)
         view.setAccessibilityLabel(spoken(look))

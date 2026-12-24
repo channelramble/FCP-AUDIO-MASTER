@@ -26,9 +26,11 @@ struct EditOptions: Equatable, Codable {
     }
 
     /// The choices of the last edit of this kind. The levels and the note start afresh every time: the levels because the
-    /// author wants to see -5.5 and -4 at the start of every job, the note because it is about one video.
-    static func remembered(_ style: EditStyle, minds: [EditJudge.Mind], in defaults: UserDefaults = .standard) -> EditOptions {
+    /// author wants to see -5.5 and -4 at the start of every job, the note because it is about one video. `picks` are those of this very
+    /// video, if there are any: with them the job goes on, and its levels with it.
+    static func remembered(_ style: EditStyle, minds: [EditJudge.Mind], picks: EditReviews.Last? = nil, in defaults: UserDefaults = .standard) -> EditOptions {
         var options = EditOptions()
+        if let picks, picks.isOwn, let levels = picks.levels { options.levels = levels }
         func flag(_ name: String, _ standard: Bool) -> Bool { defaults.object(forKey: "edit.\(style.rawValue).\(name)") as? Bool ?? standard }
         options.mind = last(style, in: defaults).flatMap { minds.contains($0) ? $0 : nil } ?? minds.first ?? .own
         options.opening = flag("opening", true)
@@ -80,7 +82,7 @@ enum EditDialog {
             NSApp.setActivationPolicy(.prohibited)
             _ = previous?.activate(options: [])
         }
-        var options = EditOptions.remembered(style, minds: minds), message: String?
+        var options = EditOptions.remembered(style, minds: minds, picks: subject.picks.first), message: String?
         let offered = options.mind
         while true {
             let screen = Screen(style, subject, options, minds: minds, message: message)
@@ -153,8 +155,12 @@ enum EditDialog {
         }
     }
 
-    /// Said when somebody has typed a note and opens the picks that are there. `isFirst` when that is what the window offers first.
-    static func unread(_ isFirst: Bool) -> String { "A note is for a new cut, and these picks are there already. Choose \(isFirst ? "Edit from Scratch" : "Edit") to have it followed, or clear it to open the picks." }
+    /// What a new cut is called beside the picks that are there. In a project that was made of picks it would cut what is left there, and
+    /// not the footage once more.
+    static func new(beside picks: EditReviews.Last?) -> String { picks?.found == .made ? "Edit This Project" : picks?.found == .footage ? "Edit from Scratch" : "Edit" }
+
+    /// Said when somebody has typed a note and opens the picks that are there.
+    static func unread(beside picks: EditReviews.Last?) -> String { "A note is for a new cut, and these picks are there already. Choose \(new(beside: picks)) to have it followed, or clear it to open the picks." }
 
     // MARK: The window
 
@@ -202,7 +208,7 @@ enum EditDialog {
             speech = number(options.levels.speech, "Speech level in dB")
             limit = number(options.levels.limit, "Highest level in dB")
             // Picks of other clips are only offered.
-            let isFirst = kept.map { [.footage, .made].contains($0.found) } ?? false
+            let isFirst = kept?.isOwn == true
             (edit, again) = (isFirst ? .alertSecondButtonReturn : .alertFirstButtonReturn, kept.map { _ in isFirst ? .alertFirstButtonReturn : .alertSecondButtonReturn })
             super.init()
 
@@ -210,7 +216,7 @@ enum EditDialog {
             // What is wrong comes first. What the window is about still stands there.
             alert.informativeText = [message, kept.map(EditDialog.describe), EditDialog.describe(style, subject)].compactMap { $0 }.joined(separator: "\n\n")
             if isFirst { alert.addButton(withTitle: "Open Last Picks") }
-            alert.addButton(withTitle: isFirst ? "Edit from Scratch" : "Edit").isEnabled = !minds.isEmpty
+            alert.addButton(withTitle: EditDialog.new(beside: kept)).isEnabled = !minds.isEmpty
             if kept != nil, !isFirst { alert.addButton(withTitle: "Open Those Picks") }
             alert.addButton(withTitle: "Cancel")
 
@@ -287,7 +293,7 @@ enum EditDialog {
             stack.setFrameSize(stack.fittingSize)
             alert.accessoryView = stack
             // Only the levels can be wrong, or a note for which there is no new cut.
-            alert.window.initialFirstResponder = note.isEnabled && (message == nil || message == EditDialog.unread(isFirst)) ? note : speech
+            alert.window.initialFirstResponder = note.isEnabled && (message == nil || message == EditDialog.unread(beside: kept)) ? note : speech
         }
 
         /// Whoever has typed a wish, or chosen somebody else to decide, wants a new cut: Return is for that one then.
@@ -330,7 +336,7 @@ enum EditDialog {
             let (levels, problem) = LevelsDialog.read(speech: speech.stringValue, limit: limit.stringValue, before: before.levels)
             options.levels = levels
             // Nobody would read it.
-            if opens, note.isEnabled, !typed.isEmpty { return (options, EditDialog.unread(again == .alertFirstButtonReturn)) }
+            if opens, note.isEnabled, !typed.isEmpty { return (options, EditDialog.unread(beside: subject.picks.first)) }
             return (options, options.balance ? problem : nil)
         }
     }

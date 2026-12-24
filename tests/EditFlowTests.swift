@@ -1529,6 +1529,7 @@ final class Host: NSObject, NSApplicationDelegate {
         let old = try keep(9, changed: 5, key: key), new = try keep(3, key: key), foreign = try keep(1, key: "tech-other")
         var found = last("Lamps", key: key)
         expect(names(found) == [new, old].map(\.lastPathComponent) && found.allSatisfy { $0.found == .footage } && found.map(\.changes) == [0, 1], "a new cut before an older one with changes: \(found)")
+        expect(found[0].levels == made.options.levels && found[1].levels == nil, "with its levels: \(String(describing: found[0].levels))")
         try touch(old, 0.5)
         expect(names(last("Lamps", key: key)) == [old, new].map(\.lastPathComponent), "and the older one again when somebody went back to it: \(last("Lamps", key: key))")
         // A window that was only looked at counts too: what is opened and closed is what comes up again.

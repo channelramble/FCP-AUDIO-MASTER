@@ -630,7 +630,7 @@ import AppKit
         // The last picks: of the same clips and of the project made from them they come first, of other clips second.
         let moment = Date(timeIntervalSince1970: 1_800_000_000)
         func picks(_ found: EditReviews.Last.Found, _ place: String = "one", changes: Int = 3) -> EditReviews.Last { .init(found: found, folder: desk.appendingPathComponent(place), date: moment, changes: changes, seconds: 125) }
-        for (found, titles, words) in [(EditReviews.Last.Found.footage, ["Open Last Picks", "Edit from Scratch", "Cancel"], "You looked over the picks for these clips on "), (.made, ["Open Last Picks", "Edit from Scratch", "Cancel"], "This project was made from picks that are still here: 3 changes, 2:05 long."),
+        for (found, titles, words) in [(EditReviews.Last.Found.footage, ["Open Last Picks", "Edit from Scratch", "Cancel"], "You looked over the picks for these clips on "), (.made, ["Open Last Picks", "Edit This Project", "Cancel"], "This project was made from picks that are still here: 3 changes, 2:05 long."),
                                        (.clips, ["Edit", "Open Those Picks", "Cancel"], "with these clips in them: 3 changes, 2:05 long."), (.project, ["Edit", "Open Those Picks", "Cancel"], "for other clips of this project: 3 changes, 2:05 long.")] {
             var own = subject
             own.picks = [picks(found)]
@@ -644,7 +644,7 @@ import AppKit
             // Return is for what the window offers first. Whoever types a wish or chooses somebody else wants a new cut, and gets it with Return.
             func returns(_ screen: EditDialog.Screen) -> String { screen.alert.buttons.filter { $0.keyEquivalent == "\r" }.map(\.title).joined(separator: ", ") }
             func type(_ text: String, _ screen: EditDialog.Screen) { screen.note.stringValue = text; screen.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: screen.note)) }
-            let new = isFirst ? "Edit from Scratch" : "Edit"
+            let new = titles[isFirst ? 1 : 0]
             for own in [EditOptions(mind: .claude), EditOptions(mind: .own)] {
                 let fresh = EditDialog.Screen(.tech, subject.with { $0.picks = [picks(found)] }, own, minds: [.claude, .own], message: nil)
                 expect(returns(fresh) == titles[0], "\(found), Return at the beginning: \(returns(fresh))")
@@ -670,6 +670,14 @@ import AppKit
             type("", last)
             expect(returns(last) == titles[0] && last.read(EditOptions(), opens: true).1 == nil, "cleared: \(returns(last))")
         }
+        // The levels start afresh with every job, and a job whose picks are there goes on with its own.
+        for (found, speech) in [(EditReviews.Last.Found.footage, -7.5), (.made, -7.5), (.clips, -5.5), (.project, -5.5)] {
+            var kept = picks(found)
+            kept.levels = BalanceLevels(speech: -7.5, limit: -3)
+            let levels = EditOptions.remembered(.tech, minds: all, picks: kept, in: defaults).levels
+            expect(levels == (speech == -5.5 ? BalanceLevels() : BalanceLevels(speech: -7.5, limit: -3)), "\(found): \(levels)")
+        }
+        expect(remembered(.tech, all).levels == BalanceLevels() && BalanceLevels().speech == -5.5 && BalanceLevels().limit == -4, "a new job")
         // Several of the same clips: which one is there to choose, the last one first.
         var several = subject
         several.picks = [picks(.footage), picks(.footage, "two", changes: 0), picks(.footage, "three", changes: 1)]

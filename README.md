@@ -58,6 +58,7 @@ macOS starts the helper when you choose one of its commands. It stays running fo
 | Reports of each balance | `~/Movies/Audio Balance Reports` |
 | Reports and project files of each edit | `~/Movies/AI Edits` |
 | What was heard in raw footage, for a month | `~/Library/Caches/FCP Audio Master` |
+| The picks of each edit with your changes, for a month | `~/Library/Application Support/FCP Audio Master/reviews` |
 | A log of how long each caption took, with the clip's name and the words of a single caption | `~/Library/Logs/FCP Audio Master.log` |
 
 To remove it, delete those and take **FCP Audio Master** out of the Accessibility list. Titles already in your projects keep working as long as the caption title stays. Projects with a bleep play `Bleep.wav` from that Application Support folder: keep the file as long as you need them.
@@ -81,7 +82,8 @@ The window comes up by itself and leaves the keyboard with whatever you are doin
 - **The teaser** is the first row. Choose another one, none, or any line of the video.
 - **Pauses** at the bottom sets the pace of the whole video: shorter ones make it tighter, longer ones let it breathe.
 - **Everything plays as it will be cut**, across all clips and at one loudness. The project makes it better still: bleeps, captions, the fade out of the teaser and the exact voice level come with it.
-- **Every change is kept at once.** Close the window with **Later** whenever you like. Choose Edit Tech on the same clips, or with the finished project open, and the window at the start offers **Open Last Picks**. So you can also make the project, see something in Final Cut that you would rather have otherwise, go back to the picks and make it once more: the new one lies beside the first. Picks are kept for a month after you last touched them.
+- **Every change is kept at once.** Close the window with **Later** whenever you like. Choose Edit Tech on the same clips again, and the window at the start offers **Open Last Picks**. Picks are kept for a month after you last touched them.
+- **Changed your mind in Final Cut?** Stop at the line in the finished project, or select its clip, also one that is switched off, and choose Edit Tech there. **Open Last Picks** opens the picks as that project was made from them, at that line. Change it and press Make Project once more: the new project lies beside the first one, and nobody is asked again.
 
 | Key | What it does |
 | --- | --- |
@@ -121,7 +123,9 @@ Only what is installed and signed in can be chosen; one that is not signed in or
 
 ### How good is it
 
-The two styles are the author's own, learned from the raw footage of nine desk videos and two vlogs laid beside what became of them. Asked about footage at the desk, Claude decided 89 % of the time as the author had. ChatGPT was as good on the five videos it was tried on, and takes two or three times as long. The rules on this Mac reached 83 %. Vlogs are far more a matter of taste: about 80 %. So it is a first cut, not a finished video. What it mostly gets wrong are lines that could go either way, and those are in the report.
+The two styles are the author's own, learned from the raw footage of thirteen desk videos and four vlogs laid beside what became of them. Four of the desk videos were kept back until the rules were written. Laid over the author's own cuts of those four, 87 to 92 % of the cut that Claude or ChatGPT makes is the same. ChatGPT takes two or three times as long for it. The rules on this Mac reach 88 % when each video is left out of what they learn from, but they understand nothing of what is said. Vlogs are far more a matter of taste: about 74 %, and there the window with the picks is worth the time.
+
+So it is a first cut, not a finished video. What it mostly gets wrong are lines that could go either way: where it calls a decision close, the author had decided otherwise nearly every second time. Those are the places the window lists under **Worth a Look**.
 
 ### Make it yours
 
@@ -335,8 +339,9 @@ The settings domain keeps its old name, `com.channelramble.sf-outline-captions.q
 
 1. `EditListen.swift` hears every recording twice, as captions do: Whisper for the wording, asked to write down false starts as well, and Apple's recognizer for the place of each word. `EditSound.swift` finds the runs of sound between pauses of 0.3 seconds or more, and the lines said too quietly to count as sound. These phrases, numbered, are the transcript.
 2. `EditJudge.swift` hands the transcript and the rules of the style (`Helper/Resources/edit-tech.md`, `edit-vlog.md`) to Claude Code or Codex in an empty folder, without any tools, and gets back the numbers of the phrases that stay, with a reason for lines that were said only once and go. `EditModel.swift` decides on this Mac alone.
-3. `EditPlan.swift` turns the numbers into pieces: 0.06 seconds before a sound and 0.08 after it, pauses up to 0.85 seconds left alone (in a vlog 0.1, 0.2 and 1.8). `EditCaptions.swift` picks the voices that need a caption, `MixLoudness.swift` sets the levels, and `EditProject.swift` writes everything as a Final Cut project file (FCPXML).
-4. `EditLibrary.swift` checks that file against Final Cut's own description of the format, hands it over in the background, and waits until the new project is in its event.
+3. `EditReview.swift` puts the phrases together into lines with their takes, and `ReviewWindow.swift` shows them. The window is a second copy of the helper, so that nothing that happens in it can stop a command. It plays the footage itself (`ReviewPlayer.swift`), and every change is written to a folder of its own (`EditReviews.swift`).
+4. `EditPlan.swift` turns the numbers into pieces: 0.06 seconds before a sound and 0.08 after it, pauses up to 0.85 seconds left alone (in a vlog 0.1, 0.2 and 1.8). `EditCaptions.swift` picks the voices that need a caption, `MixLoudness.swift` sets the levels, and `EditProject.swift` writes everything as a Final Cut project file (FCPXML).
+5. `EditLibrary.swift` checks that file against Final Cut's own description of the format, hands it over in the background, and waits until the new project is in its event.
 
 **Audio balance.** The balancer reads the whole timeline by copying it (`MixTimeline.swift`), measures each clip's stretch of its media file (`MixLevels.swift`), decides a change per clip (`MixPlan.swift`), and applies it through Final Cut's own commands: **Modify → Adjust Volume**, the Gain effect, and the Audio inspector (`MixDriver.swift`). Final Cut only lets another app select clips it is currently drawing, so the balancer zooms and scrolls the timeline as it goes and puts the view back afterwards. `MixWorkflow.swift` runs and undoes a balance, `MixUndo.swift` keeps each project's undo record, and `MixReport.swift` writes the report. `MixRides.swift` finds the stretches of speech inside a clip and `MixCurve.swift` reads and writes a clip's volume line. Final Cut has no command that sets a volume line, but it will paste one: the balancer copies the clip, rewrites the copy's volume, and uses **Edit → Paste Attributes** with only Volume ticked to put it back on the same clip.
 
