@@ -100,8 +100,9 @@ final class CaptionService: NSObject, NSApplicationDelegate {
     /// served a Services command: a run from the command line never changes the app it was started from.
     private func leave() {
         // Not while one of the helper's windows is up: whoever is at it is still choosing. And not while an edit runs, or before
-        // somebody has seen how it ended.
-        if asking || edit != nil || telling != nil || review != nil {
+        // somebody has seen how it ended. An update of a tool that goes on by itself would go on without the helper too, but the next one
+        // would not know why the tool is not there. One that is stuck goes all the same: it serves no command any more.
+        if asking || edit != nil || telling != nil || review != nil || (EditJudge.updating != nil && !isStuck) {
             // Nobody speaks to it while the picks are looked over, and the model takes three gigabytes.
             if edit == nil, job == nil { WhisperServer.shared.stop() }
             quit(after: 30)

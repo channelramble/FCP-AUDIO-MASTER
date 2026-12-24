@@ -41,6 +41,9 @@ struct EditDecision: Equatable, Codable {
     /// Other takes of lines that are in the video (`EditTakes.lines`). They were said more than once, whatever a look at the words nearby
     /// says.
     var retakes = Set<Int>()
+    /// The model that decided, as its tool calls it, when that is not what was asked for: the tool was left to take its own, or it went on
+    /// with another one by itself (`EditJudge.answered`).
+    var model: String?
 
     struct Cut: Equatable, Codable {
         var ids: [Int]

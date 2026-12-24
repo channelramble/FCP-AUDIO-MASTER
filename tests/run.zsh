@@ -68,7 +68,10 @@ check() {
   fi
   mkdir -p "$O/$name.home"
   if HOME="$O/$name.home" CFFIXED_USER_HOME="$O/$name.home" "$O/$name" ${argument:+"$argument"} > "$O/$name.log" 2>&1; then
-    print "$name: $(tail -1 "$O/$name.log")"
+    # A program can come to its end in the middle of its checks with nothing wrong by its status. Each of them says so when it is done.
+    local last=$(tail -1 "$O/$name.log")
+    if [[ $last == *passed* ]]; then print "$name: $last"
+    else print "$name: FAILED"; print "  It ended before all of its checks were done. The last it said: $last"; : > "$O/$name.failed"; fi
   else
     local code=$?
     print "$name: FAILED"; grep -E "FAILED|failed|rror" "$O/$name.log" | head -20; : > "$O/$name.failed"

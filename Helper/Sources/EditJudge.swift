@@ -111,10 +111,12 @@ enum EditJudge {
         }.prefix(5))
     }
 
-    /// "Claude Opus 5.6", "GPT-6.3-Astra". One that is in no list goes by the name it was set with.
+    /// "Claude Opus 5.6", "GPT-6.3-Astra". Claude's are called by one rule, so an older one has its name too. Any other that is in no list goes
+    /// by what it was set as.
     static func title(of model: String, _ mind: Mind) -> String {
-        let name = models(mind).first { $0.id == model }?.name ?? model
-        return mind == .claude && name != model ? "Claude \(name)" : name
+        if let name = models(mind).first(where: { $0.id == model })?.name { return mind == .claude ? "Claude \(name)" : name }
+        guard mind == .claude, let parts = model.wholeMatch(of: #/claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?:-\d{8})?/#) else { return model }
+        return "Claude \(parts.1.capitalized) \(parts.2)\(parts.3.map { ".\($0)" } ?? "")"
     }
 
     /// Whether the tool on this Mac has a model. One that is in no list was set by hand, and is taken as it is.
@@ -181,20 +183,23 @@ enum EditJudge {
         func has(_ signs: String...) -> Bool { signs.contains { plain.contains($0) } }
         /// The number the service answered with, on its own and not as a part of something longer.
         func has(status numbers: String) -> Bool { plain.range(of: #"\b(\#(numbers))\b"#, options: .regularExpression) != nil }
-        // An effort it does not know yet: "argument 'xhigh' is invalid. It must be one of…", "unknown variant `max`, expected one of…".
-        if has("unknown option", "unexpected argument", "unrecognized", "allowed choices are", "it must be one of", "unknown variant", "requires a newer version") { return .update }
-        if has("issue with the selected model", "model is not supported when using", "does not exist or you do not have access", "model_not_found") { return .model }
+        // An effort it does not know yet: "argument 'xhigh' is invalid. It must be one of…", "unknown variant `max`, expected one of…". And
+        // its maker, the service or a company can want a newer one: "version 2.1.354 or newer is required".
+        if has("unknown option", "unexpected argument", "unrecognized", "allowed choices are", "it must be one of", "unknown variant", "requires a newer version", "your version of claude code", "or newer is required", "or later is required", "older than the minimum version") { return .update }
+        // A plan without a model comes first: it advises to sign out and in again.
+        if has("issue with the selected model", "model is not supported when using", "does not exist or you do not have access", "model_not_found", "not available with the claude", "requires usage credits") { return .model }
         // It advises to "sign in again" here too, but two that renew one sign-in at the same time are done in a moment.
         if has("another claude code process") { return .other(words) }
         if has("not logged in", "run /login", "invalid api key", "log in again", "sign in again", "failed to authenticate:") || has(status: "401") { return .sign(app: app) }
         // "Claude's safeguards flagged this message", "Opus 5.6 can't help with this". Before anything about models: it advises to change that.
-        if has("usage policy", "safeguards flagged", "can't help with this", "can’t help with this") { return .refusal }
+        // Codex: "This request has been flagged for possible cybersecurity risk", "Incomplete response returned, reason: content_filter", "This
+        // request was blocked due to a misalignment policy violation."
+        if has("usage policy", "safeguards flagged", "can't help with this", "can’t help with this", "flagged for possible", "content_filter", "policy violation") { return .refusal }
         // "Server is temporarily limiting requests (not your usage limit)".
         if has("rate limit", "temporarily limiting") { return .busy }
         if has("prompt is too long", "context window", "context limit") { return .long }
         // "resets 7:49am (Europe/Berlin)", "try again at 7:52 AM."
         let time = words.range(of: #"(?<=resets |resets at |try again at )(?!at )[^(|·]{2,30}?(?=\s*([(|·]|\.?$))"#, options: [.regularExpression, .caseInsensitive]).map { String(words[$0]) }
-        if has("not available with the claude", "requires usage credits") { return .model }
         // "You've hit your Opus limit", "You've hit your usage limit for GPT-5.3-Codex-Spark. Switch to another model now".
         if has("switch to another model", "switch models") || plain.range(of: #"\b(fable|mythos|opus|sonnet|haiku)( \d+(\.\d+)*)? limit\b"#, options: .regularExpression) != nil { return .limit(until: time) }
         if has("hit your", "usage limit", "limit reached", "out of extra usage", "out of usage credits") { return .plan(until: time) }
@@ -206,10 +211,13 @@ enum EditJudge {
 
     /// The line that says what went wrong: the last one marked as an error, or else the last there is. Codex writes down the
     /// whole question before it, so nothing further up is looked at. Somebody in the footage may well say "not logged in".
+    ///
+    /// A Claude Code its maker does not let in any more begins with that and ends with what a newer one is good for.
     static func complaint(_ errors: String) -> String {
         let plain = errors.replacingOccurrences(of: #"\x1B\[[0-9;]*[A-Za-z]"#, with: "", options: .regularExpression)
         let lines = plain.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
-        return lines.last { $0.lowercased().hasPrefix("error") } ?? lines.last ?? ""
+        let isOld = lines.last { $0.hasPrefix("It looks like your version of Claude Code") || ($0.hasPrefix("Claude Code ") && $0.contains("older than the minimum version")) }
+        return lines.last { $0.lowercased().hasPrefix("error") } ?? isOld ?? lines.last ?? ""
     }
 
     // MARK: Tools
@@ -275,8 +283,11 @@ enum EditJudge {
 
         /// As the window offers it.
         func title(_ mind: Mind) -> String { self == .signIn ? "Sign in to \(mind.service)…" : "Update \(mind.program)…" }
-        /// What is said meanwhile.
-        func said(_ mind: Mind) -> String { self == .signIn ? "approve the sign-in to \(mind.service) in your browser. The window comes back by itself…" : "updating \(mind.program). This takes a minute or two, and then the window comes by itself…" }
+        /// What is said meanwhile. On a slow line an update takes longer than anybody would think.
+        func said(_ mind: Mind, isLong: Bool = false) -> String {
+            guard self == .update else { return "approve the sign-in to \(mind.service) in your browser. The window comes back by itself…" }
+            return isLong ? "still updating \(mind.program). The window comes by itself when that is done, and after ten minutes in any case…" : "updating \(mind.program). This takes a minute or two, and then the window comes by itself…"
+        }
         /// And when it was no use.
         func failed(_ agent: Agent) -> String { self == .signIn ? "\(agent.mind.program) is still not signed in." : "\(agent.mind.program) is still too old\(agent.model == nil ? "" : " for \(agent.title)")." }
     }
@@ -285,7 +296,9 @@ enum EditJudge {
     /// only a newer model needs: whoever has just asked for it is still at the Mac. Codex has no command that brings every kind of
     /// installation up to date, and the one that came with an application is signed in there.
     static func errand(for agent: Agent, _ standings: [Mind: Standing]) -> Errand? {
-        standings[agent.mind]?.trouble.flatMap(errand) ?? (agent.mind == .claude && agent.model.map { !has($0, .claude, standings) } == true ? .update : nil)
+        // One that does not even start has another trouble than being too old for a model.
+        if let trouble = standings[agent.mind]?.trouble { return errand(for: trouble) }
+        return agent.mind == .claude && agent.model.map { !has($0, .claude, standings) } == true ? .update : nil
     }
 
     private static func errand(for trouble: Trouble) -> Errand? {
@@ -317,9 +330,10 @@ enum EditJudge {
             running[mind] = one
             return one
         }
-        let end = Date().addingTimeInterval(seconds)
+        // The clock stands still while the Mac sleeps, as the update does.
+        let end = SuspendingClock.now.advanced(by: .seconds(seconds))
         while updates.withLock({ $0[mind] == update }) {
-            guard Date() < end else { return "" }
+            guard SuspendingClock.now < end else { return "" }
             try await Task.sleep(nanoseconds: 100_000_000)
         }
         return await update.value
@@ -339,9 +353,26 @@ enum EditJudge {
         }
     }
 
-    /// The last thing a tool has said that explains anything: not the address of its page, nor how to go on in a terminal.
+    /// The last thing a tool has said that explains anything: not the address of its page, nor how to go on in a terminal, nor what stands
+    /// under a tip or a list of guesses.
     static func explanation(in said: String) -> String {
-        complaint(said.split(whereSeparator: \.isNewline).filter { line in !["://", "paste code", "if prompted", "device-auth", "browser"].contains { line.lowercased().contains($0) } }.joined(separator: "\n"))
+        // A Claude Code that came from Homebrew is brought up to date there, and only says how. No button can do that. Its tip is for one that has
+        // the newest there is of the slower of Homebrew's two kinds, which can be weeks behind a new model.
+        if let keeper = said.firstMatch(of: #/(?m)^\s*(\w+ is managed by \w+)/#) {
+            if let way = said.firstMatch(of: #/To update, run:\s*([^\n]+)/#) { return "\(keeper.1). To update it, type ‘\(way.1.trimmingCharacters(in: .whitespaces))’ in Terminal." }
+            if let way = said.firstMatch(of: #/Tip: [^\n]+:\s*\n\s*(brew [^\n]+)/#) { return "\(keeper.1). For newer versions type ‘\(way.1.trimmingCharacters(in: .whitespaces))’ in Terminal." }
+        }
+        let asides = ["paste code", "if prompted", "device-auth", "browser", "navigate to this url"], lists = ["tip:", "possible causes:", "try:", "try running", "or "]
+        let told = said.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }.prefix { line in !lists.contains { line.lowercased().hasPrefix($0) } }
+        return complaint(told.compactMap { line in
+            let plain = line.lowercased()
+            guard !asides.contains(where: plain.contains) else { return nil }
+            guard let address = line.range(of: "://") else { return line }
+            // What went wrong can end with where to read more: "Your account is on hold. View details or appeal: https://…". A line that is
+            // nothing but the way to an address is about the page to sign in on.
+            if let end = line[..<address.lowerBound].range(of: ". ", options: .backwards) { return line[..<end.lowerBound] + "." }
+            return plain.contains("failed") || plain.hasPrefix("error") ? line.replacing(#/https?:\/\/([^\/\s?#)]+)[^\s)]*/#) { String($0.1) } : nil
+        }.joined(separator: "\n"))
     }
 
     /// What a question found missing of a tool that seemed fine. It is kept for the next window, and often enough that one belongs to another
@@ -390,7 +421,7 @@ enum EditJudge {
     /// The ones that are here and signed in, the best first. The window waits for it, so it takes a few seconds at most: both
     /// tools say so at once and for free. One that cannot say it, or not in time, is taken to be ready.
     static func ready(within seconds: Double = 6) async -> [Mind] {
-        let here = [Mind.claude, .codex].map { ($0, tools($0)) }.filter { !$0.1.isEmpty }
+        let begun = updating, here = [Mind.claude, .codex].map { ($0, tools($0)) }.filter { !$0.1.isEmpty }
         let (answers, said) = AsyncStream.makeStream(of: (Mind, Standing).self)
         // On their own, and not stopped when the time is up: one that is just renewing its sign-in could lose it.
         for (mind, tools) in here { Task { said.yield((mind, await look(at: mind, tools))) } }
@@ -399,6 +430,8 @@ enum EditJudge {
         if !here.isEmpty { for await (mind, standing) in answers { found[mind] = standing; if found.count == here.count { break } } }
         limit.cancel()
         known.withLock { [found] in $0 = found }
+        // An update that has ended meanwhile has put another tool in the place of the one that was looked at.
+        if begun != nil, updating == nil { return await ready(within: seconds) }
         return here.map(\.0).filter { found[$0]?.trouble == nil } + [.own]
     }
 
@@ -416,14 +449,22 @@ enum EditJudge {
                 lacking = Standing(tool: tool, version: version, trouble: Trouble(mind: mind, kind: .update))
                 continue
             }
-            let state = (await words(tool, mind == .claude ? ["auth", "status"] : ["login", "status"]) ?? "").lowercased().filter { !$0.isWhitespace }
-            let isOut = state.contains("\"loggedin\":false") || state.contains("notloggedin")
+            let told = await words(tool, mind == .claude ? ["auth", "status"] : ["login", "status"]) ?? "", state = told.lowercased().filter { !$0.isWhitespace }
+            let isOut = state.contains("\"loggedin\":false") || state.contains("notloggedin") || (state.contains("\"authmethod\":\"claude.ai\"") && isOver(told))
             // Codex used to say "Logged in using an API key", and now says "API key configured".
             return Standing(tool: tool, version: version, trouble: isOut ? Trouble(mind: mind, kind: .sign(app: app(of: tool))) : nil,
                             isMetered: ["\"authmethod\":\"api", "\"authmethod\":\"third", "usinganapikey", "apikeyconfigured"].contains { state.contains($0) },
                             lacked: isOut ? nil : lack(mind, version))
         }
         return lacking ?? Standing(tool: tools[0])
+    }
+
+    /// Whether a sign-in of Claude Code has come to its end. After that the tool still says that it is signed in, with the moment it ended
+    /// beside it (2.1.358). The question comes back only when everything has been listened to.
+    static func isOver(_ told: String, now: Date = Date()) -> Bool {
+        // "2026-12-27T19:31:01.133Z"
+        guard let end = told.firstMatch(of: #/"loginExpiresAt"\s*:\s*"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)[^"]*Z"/#) else { return false }
+        return ISO8601DateFormatter().date(from: end.1 + "Z").map { $0 < now } ?? false
     }
 
     /// The application a tool came with: "ChatGPT".
@@ -529,7 +570,10 @@ enum EditJudge {
     /// Puts the transcript to a tool. Takes minutes: a shoot of an hour and a half is some thirty thousand words of reading and
     /// a good deal of thinking.
     static func ask(_ agent: Agent, guide: String, transcript: String, upTo last: Int, within seconds: Double? = nil) async throws -> EditDecision {
-        try decision(from: try await answer(agent, instructions: guide, text: transcript, form: schema, within: seconds ?? agent.effort.patience * pace), upTo: last)
+        let (answer, model) = try await answer(agent, instructions: guide, text: transcript, form: schema, within: seconds ?? agent.effort.patience * pace)
+        var decision = try decision(from: answer, upTo: last)
+        decision.model = model
+        return decision
     }
 
     // MARK: Reading captions over
@@ -562,7 +606,7 @@ enum EditJudge {
         var agent = agent
         agent.effort = agent.effort.modest
         let list = lines.enumerated().map { "\($0.offset + 1). [clip \($0.element.recording + 1), \(String(format: "%.1f", $0.element.second))] \($0.element.text.split(whereSeparator: \.isWhitespace).joined(separator: " "))" }
-        let answer = try await answer(agent, instructions: readingRules, text: transcript + "\n\nCAPTIONS\n" + list.joined(separator: "\n") + "\n", form: readingForm, within: seconds)
+        let (answer, _) = try await answer(agent, instructions: readingRules, text: transcript + "\n\nCAPTIONS\n" + list.joined(separator: "\n") + "\n", form: readingForm, within: seconds)
         return fixes(from: answer, for: lines.map(\.text))
     }
 
@@ -609,9 +653,34 @@ enum EditJudge {
         var room: URL { folder.appendingPathComponent("room", isDirectory: true) }
     }
 
+    /// An answer, and the model it is from when that is not the one that was asked for.
+    private typealias Answer = (object: [String: Any], model: String?)
+
+    /// Which model has answered, by what Claude Code says it has used, when that is not the one that was asked for. Nil when it is.
+    ///
+    /// The safeguards of a model can flag what was said in front of a camera, "sometimes with safe, normal conversations". Claude Code then has
+    /// another one of its models answer, and tells nobody but in here. A cut is better than none. But whoever has chosen the model learns it.
+    static func answered(_ model: String?, _ used: Any?) -> String? {
+        /// Without the date of a version and what a cloud's own service puts around the name: "us.anthropic.claude-opus-5-6-v1:0".
+        func bare(_ name: String) -> String { name.firstMatch(of: #/claude-[a-z]+-\d+(?:-\d{1,2}(?!\d))?/#).map { String($0.0) } ?? name }
+        let writers = (used as? [String: [String: Any]] ?? [:]).map { (name: bare($0.key), words: ($0.value["outputTokens"] as? NSNumber)?.intValue ?? 0) }.filter { $0.words > 0 }
+        // The smallest one can have a hand in things on the side, and never takes over for another.
+        let others = writers.filter { !$0.name.contains("haiku") }, deciders = others.isEmpty ? writers : others
+        guard let model else { return deciders.count == 1 ? deciders[0].name : nil }
+        // Set by hand, it can be a word such as "opus", which none of them is called.
+        guard model.hasPrefix("claude-") else { return nil }
+        return deciders.filter { $0.name != bare(model) }.max { $0.words < $1.words }?.name
+    }
+
+    /// The same for Codex: at the beginning it says which model it takes, and later when its service has passed the question on to another.
+    static func answered(_ model: String?, beginning: String, end: String) -> String? {
+        let name = (end.matches(of: #/model rerouted: \S+ -> (\S+)/#).last?.1 ?? beginning.firstMatch(of: #/(?m)^model: (\S+)/#)?.1).map(String.init)
+        return name == model ? nil : name
+    }
+
     /// Puts a question to a tool and gives its answer, in the form asked for. One whose sign-in has run out notices it only here, and the
     /// window has to know of it the next time.
-    private static func answer(_ agent: Agent, instructions: String, text: String, form: String, within seconds: Double) async throws -> [String: Any] {
+    private static func answer(_ agent: Agent, instructions: String, text: String, form: String, within seconds: Double) async throws -> Answer {
         do {
             let answer = try await put(agent, instructions: instructions, text: text, form: form, within: seconds)
             setLack(nil, agent.mind)
@@ -622,7 +691,7 @@ enum EditJudge {
         }
     }
 
-    private static func put(_ agent: Agent, instructions: String, text: String, form: String, within seconds: Double) async throws -> [String: Any] {
+    private static func put(_ agent: Agent, instructions: String, text: String, form: String, within seconds: Double) async throws -> Answer {
         let mind = agent.mind
         func trouble(_ kind: Trouble.Kind) -> Trouble { Trouble(mind: mind, kind: kind) }
         guard let tool = tool(mind) else { throw trouble(.gone) }
@@ -657,7 +726,7 @@ enum EditJudge {
                 let settings = (try? String(contentsOf: codexHome.appendingPathComponent("config.toml"), encoding: .utf8)) ?? ""
                 if let store = settings.firstMatch(of: #/(?m)^\s*(cli_auth_credentials_store\s*=\s*"\w+")/#) { arguments += ["-c", String(store.1)] }
                 let (status, errors) = try await run(arguments + ["-"])
-                if let answer = object(in: papers.answer) { return answer }
+                if let answer = object(in: papers.answer) { return (answer, answered(agent.model, beginning: Self.text(of: papers.errors, isStart: true), end: Self.text(of: papers.errors))) }
                 throw status == 0 ? trouble(.unread) : failure(status, errors)
             }
 
@@ -665,13 +734,13 @@ enum EditJudge {
             // In a file and not on the command line, which everybody who uses this Mac can read.
             try instructions.write(to: papers.rules, atomically: true, encoding: .utf8)
             /// `settings` says which of its owner's settings the tool goes by.
-            func asked(settings: String, more: [String: String] = [:]) async throws -> [String: Any] {
+            func asked(settings: String, more: [String: String] = [:]) async throws -> Answer {
                 var arguments = ["-p", "--output-format", "json", "--json-schema", form, "--system-prompt-file", papers.rules.path, "--tools", "", "--no-session-persistence",
                                  "--setting-sources", settings, "--disable-slash-commands", "--strict-mcp-config", "--effort", agent.effort.rawValue]
                 if let model = agent.model { arguments += ["--model", model] }
                 let (status, errors) = try await run(arguments, more: more)
                 guard let object = object(in: papers.output) else { throw failure(status, errors) }
-                if let answer = object["structured_output"] as? [String: Any] { return answer }
+                if let answer = object["structured_output"] as? [String: Any] { return (answer, answered(agent.model, object["modelUsage"])) }
                 // Its troubles come as an answer in words. Without one, what it wrote is an answer in the wrong form.
                 guard object["is_error"] as? Bool == true, (object["subtype"] as? String)?.contains("structured_output") != true else { throw trouble(.unread) }
                 throw failure(0, object["result"] as? String ?? (object["errors"] as? [String])?.last ?? "")
@@ -692,8 +761,11 @@ enum EditJudge {
         return whole as? [String: Any] ?? (whole as? [[String: Any]])?.last { $0["type"] as? String == "result" }
     }
 
-    /// The end of a file as text, whatever is in it.
-    private static func text(of file: URL) -> String { String(decoding: ((try? Data(contentsOf: file, options: .mappedIfSafe)) ?? Data()).suffix(1 << 16), as: UTF8.self) }
+    /// The end of a file as text, or its beginning, whatever is in it.
+    private static func text(of file: URL, isStart: Bool = false) -> String {
+        let whole = (try? Data(contentsOf: file, options: .mappedIfSafe)) ?? Data()
+        return String(decoding: isStart ? whole.prefix(1 << 11) : whole.suffix(1 << 16), as: UTF8.self)
+    }
 
     /// Gives a new folder to work in, and takes it away again.
     private static func withFolder<Value>(_ work: (URL) async throws -> Value) async rethrows -> Value {

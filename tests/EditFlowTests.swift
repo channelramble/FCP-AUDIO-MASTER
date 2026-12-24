@@ -216,8 +216,8 @@ final class Host: NSObject, NSApplicationDelegate {
         [ "$1" = "--version" ] && { echo "$(cat "$here/version") (Claude Code)"; exit 0; }
         [ "$1 $2" = "auth status" ] && { cat "$here/signed.json"; sleep "$(cat "$here/slow")"; exit 0; }
         # Whether signing in and updating work is a matter of whether there is something to become.
-        [ "$1 $2" = "auth login" ] && { echo in >> "$here/errands"; [ -f "$here/hang" ] && { echo $$ > "$here/pid"; exec sleep 600; }; sleep 0.3; [ -f "$here/approved" ] && { cat "$here/approved" > "$here/signed.json"; exit 0; }; echo "Login failed: nobody lit the lamp" >&2; exit 1; }
-        [ "$1" = "update" ] && { echo update >> "$here/errands"; sleep "$(cat "$here/takes")"; [ -f "$here/newer" ] && cat "$here/newer" > "$here/version"; [ -f "$here/breaks" ] && : > "$0"; echo "Ask whoever brought the lamp"; exit 0; }
+        [ "$1 $2" = "auth login" ] && { echo in >> "$here/errands"; [ -f "$here/hang" ] && { echo $$ > "$here/pid"; exec sleep 600; }; sleep 0.3; [ -f "$here/approved" ] && { cat "$here/approved" > "$here/signed.json"; echo "The lamp is lit"; exit 0; }; echo "Login failed: nobody lit the lamp" >&2; exit 1; }
+        [ "$1" = "update" ] && { echo update >> "$here/errands"; [ -f "$here/away" ] && mv "$0" "$0.old"; sleep "$(cat "$here/takes")"; [ -f "$here/away" ] && mv "$0.old" "$0"; [ -f "$here/newer" ] && cat "$here/newer" > "$here/version"; [ -f "$here/breaks" ] && : > "$0"; echo "Ask whoever brought the lamp"; exit 0; }
         kind=cut last= rules=
         for word in "$@"; do
             case "$word" in *'"fixes"'*) kind=fixes ;; esac
@@ -269,7 +269,7 @@ final class Host: NSObject, NSApplicationDelegate {
         put("{\"loggedIn\": true, \"note\": \"\(mark)\"}", "signed.json"); put("Logged in", "signed.txt")
         put("2.9.0", "version"); put("0.3", "takes")
         UserDefaults.standard.set(nil, forKey: "edit.lack.claude")
-        for name in ["errands", "approved", "newer", "breaks", "hang", "stubborn", "cut.calls", "fixes.calls", "cut.asked", "fixes.asked", "codex.asked", "pid"] { put(nil, name) }
+        for name in ["errands", "approved", "newer", "breaks", "away", "hang", "stubborn", "cut.calls", "fixes.calls", "cut.asked", "fixes.asked", "codex.asked", "pid"] { put(nil, name) }
     }
 
     /// What of this run is in the folder for passing things, by name or by what is written in it.
@@ -558,6 +558,12 @@ final class Host: NSObject, NSApplicationDelegate {
             return (edit, job)
         }
         let whole = try await AIEdit(style: .tech).make(job(.tech)).project.pieces
+
+        // At the most effort the answer takes eight minutes longer, and the time to go says so from the beginning.
+        var thorough = fresh("thorough") { index in await sleep(0.3); return hearing(footage[index]) }
+        thorough.job.options.effort = .max
+        _ = try await thorough.edit.make(thorough.job)
+        expect(said.first == "Edit Tech: listening to clip 1 of 2, about 10 minutes to go…", "at max effort: \(said)")
 
         // Every file is heard once, and what was heard is there for the next time.
         let heard = OSAllocatedUnfairLock(initialState: [Int]()), last = EditListener.cache.appendingPathComponent("last-month.json")
@@ -901,12 +907,13 @@ final class Host: NSObject, NSApplicationDelegate {
         defer { try? timeline.close() }
         /// What is chosen, one window after the other, and who could be asked in each.
         var answers = [EditOptions?](), minds = [[EditJudge.Mind]]()
-        var lacks = [EditJudge.Errand?]()
+        var lacks = [EditJudge.Errand?](), versions = [String?]()
         let helper = Helper { edit in
             edit.ask = { _, subject, can in
                 subjects.append(subject)
                 minds.append(can)
                 lacks.append(EditJudge.standings[.claude]?.lacked)
+                versions.append(EditJudge.standings[.claude]?.version)
                 return answers.isEmpty ? nil : answers.removeFirst()
             }
         }
@@ -935,6 +942,18 @@ final class Host: NSObject, NSApplicationDelegate {
         let told = got("cut.told").components(separatedBy: "\n")
         expect(told.contains("claude-opus-5-6") && told.firstIndex(of: "--effort").map { told[$0 + 1] } == "max" && report().contains("Claude Opus 5.6 at max effort"), "it was that model, and the report says so: \(report().prefix(400))")
 
+        // The safeguards of that model flag something that was said, and Claude Code has another one decide. It only says so among its
+        // figures. The cut is there, and everything that names who made it names that one.
+        func by(_ writers: String) { put(got("cut.json").replacingOccurrences(of: "{\"structured_output\"", with: "{\"modelUsage\": {\(writers)}, \"structured_output\""), "cut.json") }
+        start([chosen(opus)], signedIn: true, version: "2.1.358") { by("\"claude-opus-5-6\": {\"outputTokens\": 0}, \"claude-opus-4-8\": {\"outputTokens\": 812}") }
+        await comes("another model decides: \(Notice.said)") { has("is ready") }
+        expect(last() == "“Lamps – Edit Tech” is ready: x from 1:00. It is in the event “Day 1:2”. Claude Code switched from Claude Opus 5.6 to Claude Opus 4.8 for this one.", "another model has decided: \(last())")
+        expect(report().contains("Claude Opus 4.8 at max effort") && report().contains("Claude Code switched from Claude Opus 5.6 to Claude Opus 4.8 for this one."), "and the report says so: \(report().prefix(900))")
+        // Nobody has chosen a model. The report names the one it was, and there is nothing to be said about it.
+        start([chosen(.init(mind: .claude))], signedIn: true, version: "2.1.358") { by("\"claude-sonnet-5-6\": {\"outputTokens\": 812}") }
+        await comes("its own model: \(Notice.said)") { has("is ready") }
+        expect(last() == "“Lamps – Edit Tech” is ready: x from 1:00. It is in the event “Day 1:2”." && report().contains("Claude Sonnet 5.6") && !report().contains("switched"), "its own model: \(last()) \(report().prefix(900))")
+
         // Nobody approves it. The window says so, and somebody else is chosen.
         start([chosen(.init(mind: .claude), .signIn), chosen(.init(mind: .codex))])
         await comes("nobody signs in: \(Notice.said)") { has("is ready") }
@@ -949,6 +968,10 @@ final class Host: NSObject, NSApplicationDelegate {
         start([chosen(.init(mind: .claude), .update), nil], version: "2.0.30") { approved(); put("2.1.358", "newer") }
         await comes("too old altogether: \(Notice.said)") { has("Cancelled.") }
         expect(done() == "update in " && minds.last == [.claude, .codex, .own] && subjects.last?.remark == nil, "too old altogether: \(done()) \(minds) \(String(describing: subjects.last?.remark))")
+        // What there is to get is still too old for the model. The reason is what the update has said, and not the sign-in after it.
+        start([chosen(opus, .update), nil], version: "2.0.30") { approved(); put("2.1.329", "newer") }
+        await comes("still too old for the model: \(Notice.said)") { has("Cancelled.") }
+        expect(done() == "update in " && minds.last == [.claude, .codex, .own] && subjects.last?.remark == "Claude Code is still too old for Claude Opus 5.6. It says: “Ask whoever brought the lamp.”", "still too old for the model: \(done()) \(String(describing: subjects.last?.remark))")
         // The other way round: signed in, and only the update is wanted.
         start([chosen(opus, .update), nil], signedIn: true) { put("2.1.358", "newer") }
         await comes("only an update: \(Notice.said)") { has("Cancelled.") }
@@ -991,15 +1014,25 @@ final class Host: NSObject, NSApplicationDelegate {
         start([chosen(.init(mind: .claude, model: opus.model)).with { $0.captions = true }], "vlog", signedIn: true, version: "2.1.358")
         await comes("captions: \(Notice.said)") { has("is ready") }
         expect(has("Edit Vlog: Claude Opus 5.6 is checking 1 caption…"), "every step: \(Notice.said)")
+        expect(got("fixes.told").components(separatedBy: "\n").contains("claude-opus-5-6"), "the captions were read over by another model: \(got("fixes.told").prefix(300))")
 
         // Somebody goes on typing while it is updated. The window takes the keyboard, so it waits for a pause.
         start([chosen(opus, .update), nil], signedIn: true) { put("2.1.358", "newer"); idle = 0.1 }
         await comes("the update is done: \(Notice.said)") { got("version") == "2.1.358" }
-        await sleep(1.5)
-        expect(subjects.count == 1 && Notice.said.last == updating, "a window in the middle of a word: \(Notice.said)")
+        await comes("it says why there is no window: \(Notice.said)") { Notice.said.last == "Edit Tech: Claude Code is ready. The window comes back when you pause for a moment…" }
+        await sleep(1)
+        expect(subjects.count == 1, "a window in the middle of a word: \(Notice.said)")
         idle = 3
         await comes("the window after the pause: \(Notice.said)", within: 5) { subjects.count == 2 }
         await comes("the window after the pause: \(Notice.said)") { has("Cancelled.") }
+
+        // A hand on the mouse alone holds nothing back: whoever has just approved it in the browser is on the way to the window.
+        start([chosen(opus, .update), nil], signedIn: true) { put("2.1.358", "newer"); (idle, still) = (0.1, 3) }
+        await comes("the update is done: \(Notice.said)") { got("version") == "2.1.358" }
+        await comes("the window beside a hand on the mouse: \(Notice.said)", within: 5) { subjects.count == 2 }
+        still = nil
+        await comes("the window beside a hand on the mouse: \(Notice.said)") { has("Cancelled.") }
+        expect(!has("when you pause"), "nothing has to be explained: \(Notice.said)")
 
         // Nobody comes to the browser. Other commands say why they wait, and the edit can be stopped, which ends the sign-in too.
         start([chosen(.init(mind: .claude), .signIn), nil]) { put("", "hang") }
@@ -1009,8 +1042,15 @@ final class Host: NSObject, NSApplicationDelegate {
         expect(Notice.said.last == "Edit Tech is waiting for a sign-in or an update. Choose it twice to stop it." && Notice.passing, "another command: \(Notice.said)")
         await comes("what to do comes back after it: \(Notice.said)", within: 6) { Notice.said.last == "Edit Tech: approve the sign-in to Claude in your browser. The window comes back by itself…" }
         expect(!Notice.passing, "and stays")
+        let approve = "Edit Tech: approve the sign-in to Claude in your browser. The window comes back by itself…"
+        helper.edit("vlog")
+        expect(Notice.said.last == approve + " Choose Edit Vlog when that is done." && Notice.passing, "the other edit meanwhile: \(Notice.said)")
+        await comes("what to do comes back after that: \(Notice.said)", within: 12) { Notice.said.last == approve && !Notice.passing }
         helper.edit()
-        expect(Notice.said.last == "Edit Tech: approve the sign-in to Claude in your browser. The window comes back by itself… Choose Edit Tech once more to stop it.", "asked how far it is: \(Notice.said)")
+        expect(Notice.said.last == approve + " Choose Edit Tech once more to stop it." && Notice.passing, "asked how far it is: \(Notice.said)")
+        await comes("what to do comes back after the question too: \(Notice.said)", within: 12) { Notice.said.last == approve && !Notice.passing }
+        // On a slow Mac the time to choose it once more may be over by now. Then the first one asks again.
+        helper.edit()
         helper.edit()
         await comes("stopped: \(Notice.said)", within: 5) { Notice.said.last == "Edit Tech stopped. Nothing was changed." }
         expect(subjects.count == 1 && kill(pid_t(got("pid").trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0, 0) != 0, "nothing goes on, and no window comes: \(subjects.count)")
@@ -1023,13 +1063,104 @@ final class Host: NSObject, NSApplicationDelegate {
         await comes("stopped: \(Notice.said)", within: 2) { Notice.said.last == "Edit Tech stopped. The update of Claude Code goes on by itself." }
         expect(EditJudge.updating == .claude && got("version") == "2.1.329", "it was cut off: \(got("version"))")
         // The next edit waits for that one. Until it is done there may be no tool there.
-        (answers, minds, subjects, Notice.said) = ([nil], [], [], [])
+        (answers, minds, subjects, Notice.said, versions) = ([nil], [], [], [], [])
         helper.edit()
         await comes("it waits for the update: \(Notice.said)") { Notice.said.last == updating }
         helper.caption()
         expect(subjects.isEmpty && Notice.said.last == "Edit Tech is waiting for a sign-in or an update. Choose it twice to stop it.", "no window yet: \(Notice.said)")
         await comes("and then the window: \(Notice.said)") { has("Cancelled.") }
         expect(done() == "update " && got("version") == "2.1.358" && minds == [[.claude, .codex, .own]] && subjects.last?.remark == nil && EditJudge.updating == nil, "one update, to its end: \(done()) \(minds)")
+        expect(versions == ["2.1.358"], "the window goes by what was there before the update: \(versions)")
+    }
+
+    /// An update that an edit before did not wait for ends while the next one copies and reads the timeline.
+    @MainActor static func overlap() async throws {
+        let timeline = try open()
+        defer { try? timeline.close() }
+        var answers = [EditOptions?](), windows = [(minds: [EditJudge.Mind], version: String?, needs: EditJudge.Errand?)]()
+        let opus = EditJudge.Agent(mind: .claude, model: "claude-opus-5-6", effort: .max)
+        let helper = Helper { edit in
+            edit.ask = { _, _, can in
+                windows.append((can, EditJudge.standings[.claude]?.version, EditJudge.errand(for: opus, EditJudge.standings)))
+                return answers.isEmpty ? nil : answers.removeFirst()
+            }
+        }
+        // Too old for the model that was chosen, and too old altogether.
+        for old in ["2.1.329", "2.0.30"] {
+            begin()
+            put(old, "version"); put("1.5", "takes"); put("2.1.358", "newer")
+            (answers, windows) = ([EditOptions(mind: .claude, model: opus.model, effort: opus.effort, balance: false, review: false, errand: .update)], [])
+            helper.edit()
+            await comes("it updates: \(Notice.said)") { got("errands") == "update\n" }
+            helper.edit(); helper.edit()
+            await comes("stopped: \(Notice.said)", within: 2) { Notice.said.last == "Edit Tech stopped. The update of Claude Code goes on by itself." }
+            (answers, windows, Notice.said) = ([nil], [], [])
+            // A long timeline: copying and reading it takes two seconds.
+            StandIn.afterReading = (StandIn.readings + 1, { Thread.sleep(forTimeInterval: 2) })
+            helper.edit()
+            await comes("the window: \(Notice.said)") { has("Cancelled.") }
+            StandIn.afterReading = nil
+            expect(windows.count == 1 && windows[0].minds == [.claude, .codex, .own] && windows[0].version == "2.1.358" && windows[0].needs == nil, "an update of \(old) that ended while the timeline was read: \(windows)")
+        }
+    }
+
+    /// On a slow line an update takes a quarter of an hour. It goes on by itself, and so does everything else. A second is a minute here.
+    @MainActor static func slowly() async throws {
+        let timeline = try open()
+        defer { try? timeline.close() }
+        EditJudge.pace = 1.0 / 60
+        defer { EditJudge.pace = 1 }
+        var answers = [EditOptions?](), minds = [[EditJudge.Mind]]()
+        let helper = Helper { edit in
+            edit.ask = { _, subject, can in
+                subjects.append(subject)
+                minds.append(can)
+                return answers.isEmpty ? nil : answers.removeFirst()
+            }
+        }
+        let still = "Claude Code is still being updated, and that goes on by itself. Choose somebody else for this one, or Edit Tech again in a few minutes."
+        begin()
+        // npm puts the old version away first. Until the new one is there, there is none at all.
+        put("2.1.329", "version"); put("16", "takes"); put("2.1.358", "newer"); put("", "away")
+        (answers, minds, subjects) = ([EditOptions(mind: .claude, model: "claude-opus-5-6", effort: .max, balance: false, review: false, errand: .update), nil], [], [])
+        let began = Date()
+        helper.edit()
+        await comes("it updates: \(Notice.said)") { has("Edit Tech: updating Claude Code. This takes a minute or two, and then the window comes by itself…") }
+        await comes("it takes longer: \(Notice.said)", within: 6) { Notice.said.last == "Edit Tech: still updating Claude Code. The window comes by itself when that is done, and after ten minutes in any case…" }
+        await comes("the window after ten minutes: \(Notice.said)", within: 12) { has("Cancelled.") }
+        expect(EditJudge.updating == .claude && minds == [[.claude, .codex, .own], [.codex, .own]] && subjects.last?.remark == still && Date().timeIntervalSince(began) > 9.9, "the window after ten minutes: \(minds) \(String(describing: subjects.last?.remark))")
+        // The next edit does not wait for so long.
+        (answers, minds, subjects, Notice.said) = ([nil], [], [], [])
+        helper.edit()
+        await comes("the window after two minutes: \(Notice.said)", within: 5) { has("Cancelled.") }
+        expect(Notice.said.first { $0.contains("updating") } == "Edit Tech: updating Claude Code. This takes a minute or two, and then the window comes by itself…" && EditJudge.updating == .claude && minds == [[.codex, .own]] && subjects.map(\.remark) == [still], "the window after two minutes: \(minds) \(subjects.map(\.remark)) \(Notice.said)")
+        // With nobody else to ask there is no window, and it says what the matter is.
+        put("", "codex")
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: desk.appendingPathComponent("codex").path)
+        (answers, minds, subjects, Notice.said) = ([nil], [], [], [])
+        helper.edit("vlog")
+        await comes("a day out: \(Notice.said)", within: 5) { Notice.said.last == still.replacingOccurrences(of: "Edit Tech", with: "Edit Vlog") }
+        expect(minds.isEmpty, "a window with nobody in it: \(minds)")
+        // Once it is done, everything is as if nothing had been.
+        await comes("the update ends") { EditJudge.updating == nil }
+        try writeTools()
+        (answers, minds, subjects, Notice.said) = ([nil], [], [], [])
+        helper.edit()
+        await comes("after it: \(Notice.said)") { has("Cancelled.") }
+        expect(minds == [[.claude, .codex, .own]] && subjects.last?.remark == nil && EditJudge.standings[.claude]?.version == "2.1.358" && got("errands") == "update\n", "after it: \(minds) \(String(describing: subjects.last?.remark)) \(got("errands"))")
+
+        // One that was no use says why, also to an edit that only waited for it.
+        begin()
+        put("2.0.30", "version"); put("1", "takes")
+        (answers, minds, subjects) = ([EditOptions(mind: .claude, balance: false, review: false, errand: .update)], [], [])
+        helper.edit()
+        await comes("it updates: \(Notice.said)") { got("errands") == "update\n" }
+        helper.edit(); helper.edit()
+        await comes("stopped: \(Notice.said)", within: 2) { Notice.said.last == "Edit Tech stopped. The update of Claude Code goes on by itself." }
+        (answers, minds, subjects, Notice.said) = ([nil], [], [], [])
+        helper.edit()
+        await comes("no use: \(Notice.said)") { has("Cancelled.") }
+        expect(minds == [[.codex, .own]] && subjects.last?.remark == "Claude Code is still too old. It says: “Ask whoever brought the lamp.”" && got("errands") == "update\n", "no use: \(minds) \(String(describing: subjects.last?.remark)) \(got("errands"))")
     }
 
     // MARK: Commands
@@ -1037,6 +1168,9 @@ final class Host: NSObject, NSApplicationDelegate {
     /// For how long nobody has touched the keyboard, which is asked from other threads too.
     static var idle: Double { get { untouched.withLock { $0 } } set { untouched.withLock { $0 = newValue } } }
     private static let untouched = OSAllocatedUnfairLock(initialState: 3.0)
+    /// And for how long no key and no button was pressed, when that is something else.
+    static var still: Double? { get { unpressed.withLock { $0 } } set { unpressed.withLock { $0 = newValue } } }
+    private static let unpressed = OSAllocatedUnfairLock(initialState: Double?.none)
     /// Whether Final Cut is open, and how long it takes over an import.
     @MainActor static var isOpen = true
     @MainActor static var takes = 0.2
@@ -1062,7 +1196,7 @@ final class Host: NSObject, NSApplicationDelegate {
         init(_ change: @escaping (inout AIEdit) -> Void = { _ in }) {
             service.newEdit = { style in
                 var edit = AIEdit(style: style)
-                (edit.idle, edit.still) = ({ idle }, { idle })
+                (edit.idle, edit.still) = ({ idle }, { still ?? idle })
                 edit.ask = { _, subject, _ in
                     subjects.append(subject)
                     wasAwake = wasAwake || keepsAwake()
@@ -1397,9 +1531,26 @@ final class Host: NSObject, NSApplicationDelegate {
         let timeline = try open(), helper = Helper()
         defer { try? timeline.close() }
 
+        // An update of a tool goes on when nobody waits for it any more. The helper stays for as long as it does: another one would not know
+        // why the tool is not there.
+        begin()
+        CaptionService.linger = 0.2
+        put("2.1.329", "version"); put("3", "takes"); put("2.1.358", "newer")
+        Host.quits = 0
+        let update = Task { try await EditJudge.run(.update, .claude) }
+        await comes("it updates") { got("errands") == "update\n" }
+        helper.caption()
+        await comes("a caption meanwhile: \(Notice.said)") { has("Added") }
+        await sleep(1)
+        expect(EditJudge.updating == .claude && Host.quits == 0, "the helper left in the middle of an update")
+        _ = try await update.value
+        helper.caption()
+        await comes("it goes when there is nothing to do", within: 5) { Host.quits == 1 }
+
         // It goes a while after the last command. An edit can take longer than that, and is not left in the middle. Nor is the
         // message at its end, which stays on the screen until somebody is at the Mac.
         begin()
+        Host.quits = 0
         CaptionService.linger = 0.3
         put("1", "thinks")
         idle = 100
@@ -2133,7 +2284,7 @@ final class Host: NSObject, NSApplicationDelegate {
     @MainActor static func main() async throws {
         guard NSHomeDirectory().hasPrefix("/tmp") || NSHomeDirectory().hasPrefix("/private/tmp") else { print("Set HOME and CFFIXED_USER_HOME to a folder in /tmp first."); exit(2) }
         let parts: [(name: String, check: @MainActor () async throws -> Void)] = [
-            ("edits", edits), ("troubles", troubles), ("listening", listening), ("manners", manners), ("libraries", libraries), ("mistakes", mistakes), ("handing", handing), ("commands", commands), ("errands", errands), ("endings", endings), ("leaving", leaving), ("words", words), ("reviews", reviews),
+            ("edits", edits), ("troubles", troubles), ("listening", listening), ("manners", manners), ("libraries", libraries), ("mistakes", mistakes), ("handing", handing), ("commands", commands), ("errands", errands), ("overlap", overlap), ("slowly", slowly), ("endings", endings), ("leaving", leaving), ("words", words), ("reviews", reviews),
             ("anyway", reviewsAnyway), ("keeping", keeping), ("again", again),
         ]
         // The rules of the styles are read from beside the program, as from the app.
@@ -2152,7 +2303,7 @@ final class Host: NSObject, NSApplicationDelegate {
                 return run
             }
             for run in runs { run.waitUntilExit() }
-            let failed = zip(parts, runs).filter { $1.terminationStatus != 0 }.map(\.0.name)
+            let failed = zip(parts, runs).filter { $1.terminationStatus != 0 || !FileManager.default.fileExists(atPath: "\(NSHomeDirectory())/\($0.name)/done") }.map(\.0.name)
             print(failed.isEmpty ? "All checks of whole edits passed." : "Checks of whole edits failed: \(failed.joined(separator: ", ")).")
             exit(failed.isEmpty ? 0 : 1)
         }
@@ -2188,6 +2339,9 @@ final class Host: NSObject, NSApplicationDelegate {
         await comes("left behind: \(leftovers())", within: 8) { leftovers().isEmpty }
         pasteboard.releaseGlobally()
         board.releaseGlobally()
+        // One that was ended in the middle of its checks can have a status of 0 as well.
+        try Data().write(to: URL(fileURLWithPath: NSHomeDirectory() + "/done"))
+        print(failures == 0 ? "All checks of \(only) passed." : "\(failures) checks of \(only) failed.")
         exit(failures == 0 ? 0 : 1)
     }
 }

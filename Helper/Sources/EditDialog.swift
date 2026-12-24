@@ -38,7 +38,9 @@ struct EditOptions: Equatable, Codable {
     static func last(_ style: EditStyle, in defaults: UserDefaults = .standard) -> EditJudge.Agent? {
         func kept(_ name: String) -> String? { defaults.string(forKey: "edit.\(style.rawValue).\(name)") }
         guard let mind = kept("mind").flatMap(EditJudge.Mind.init) else { return nil }
-        return .init(mind: mind, model: mind == .own ? nil : kept("model"), effort: kept("effort").flatMap(EditJudge.Effort.init) ?? .standard)
+        // Whoever names somebody else for one run on the command line leaves the other one's model behind.
+        let model = kept("model").flatMap { id in EditJudge.models(mind == .claude ? .codex : .claude).contains { $0.id == id } ? nil : id }
+        return .init(mind: mind, model: mind == .own ? nil : model, effort: kept("effort").flatMap(EditJudge.Effort.init) ?? .standard)
     }
 
     /// The choices of the last edit of this kind. The levels and the note start afresh every time: the levels because the
@@ -67,8 +69,13 @@ struct EditOptions: Equatable, Codable {
         var options = self
         (options.errand, options.former) = (nil, nil)
         func can(_ agent: EditJudge.Agent) -> Bool { minds.contains(agent.mind) && agent.model.map { EditJudge.has($0, agent.mind, standings) } != false }
-        guard !can(agent) else { return options }
-        if let former, can(former) { options.agent = former } else if minds.contains(mind) { options.model = nil } else { options.agent = offered }
+        // A tool that seemed fine before seems fine after it too. Then it counts that it lacks the very thing it went for, and the other one
+        // goes on. Where the tool's own model was chosen before, that one only stood in for this one.
+        let isNoUse = errand != nil && former?.mind != mind && standings[mind]?.lacked == errand
+        guard !can(agent) || isNoUse else { return options }
+        // Whoever has just had it sign in wants that tool, also when it is too old for the model, and not somebody who stood in for it.
+        let isIn = errand == .signIn && minds.contains(mind) && !isNoUse
+        if let former, can(former), former.mind == mind || !isIn { options.agent = former } else if !minds.contains(mind) { options.agent = offered } else if !can(agent) { options.model = nil }
         return options
     }
 
@@ -82,7 +89,9 @@ struct EditOptions: Equatable, Codable {
     /// Whether somebody has chosen who decides, so that it stays that way. Nobody is asked about picks that are there already. One who
     /// only stands in goes on doing so with another effort. And whoever the window went away for, to sign in, was chosen with that.
     func isChosen(over offered: EditJudge.Agent, before: EditOptions?, _ style: EditStyle, standings: [EditJudge.Mind: EditJudge.Standing] = EditJudge.standings, in defaults: UserDefaults = .standard) -> Bool {
-        opens == nil && (!agent.isSame(as: offered) || before?.agent.isSame(as: agent) == true || !Self.isStandIn(offered, style, standings: standings, in: defaults))
+        // When the sign-in was no use, nobody was chosen by it.
+        let isWanted = before.map { $0.agent.isSame(as: agent) && standings[mind]?.lacked != $0.errand } == true
+        return opens == nil && (!agent.isSame(as: offered) || isWanted || !Self.isStandIn(offered, style, standings: standings, in: defaults))
     }
 
     /// `mind` is false when nobody has chosen who decides. A single evening on which Claude Code was signed out made “This Mac only” the
@@ -136,7 +145,7 @@ enum EditDialog {
             let screen = Screen(style, subject, options, minds: minds, offered: offered, message: message)
             NSApp.activate(ignoringOtherApps: true)
             // A browser is in front when it comes back, and macOS does not have to let a program that waited behind it take over.
-            if subject.before != nil { AIEdit.later { screen.alert.window.orderFrontRegardless() } }
+            if subject.before != nil || subject.remark != nil { AIEdit.later { screen.alert.window.orderFrontRegardless() } }
             let answer = screen.alert.answer(), isAgain = answer == screen.again
             guard answer != Screen.leaves else { return screen.read(options).0 }
             guard isAgain || answer == screen.edit else { return nil }
@@ -176,19 +185,23 @@ enum EditDialog {
         var agent = EditJudge.Agent(mind: .own)
     }
 
-    /// What to do about a tool that is on this Mac and cannot be asked. Said when it decided the last time, or when there is
+    /// What to do about a tool that is on this Mac and cannot be asked. Said when it is one of those that are `wanted`, or when there is
     /// no other to ask. Where there is none at all, one sentence says what they are called: it stands under the one about
     /// Claude and ChatGPT, and nothing else in the window tells how to get them. A tool can also be too old for the model that decided
     /// the last time, or take itself to be signed in when it is not.
-    static func advice(minds: [EditJudge.Mind], last: EditJudge.Agent?, standings: [EditJudge.Mind: EditJudge.Standing]) -> [Advice] {
+    ///
+    /// Wanted are the one that decided the last time and, before it, the one the window went away for.
+    static func advice(minds: [EditJudge.Mind], wanted: [EditJudge.Agent], standings: [EditJudge.Mind: EditJudge.Standing]) -> [Advice] {
         let isAlone = !minds.contains { $0 != .own }
         var told = [Advice]()
         for mind in [EditJudge.Mind.claude, .codex] {
-            let agent = last?.mind == mind ? last! : .init(mind: mind)
+            let its = wanted.first { $0.mind == mind }, agent = its ?? .init(mind: mind)
             if !minds.contains(mind) {
-                guard isAlone || mind == last?.mind, let trouble = standings[mind]?.trouble else { continue }
+                guard isAlone || its != nil, let trouble = standings[mind]?.trouble else { continue }
                 told.append(.init(text: trouble.localizedDescription, errand: EditJudge.errand(for: agent, standings), agent: agent))
             } else if let errand = standings[mind]?.lacked {
+                // Whoever has gone on with the other one, which can be asked, is not told so in every window from then on.
+                guard its != nil || !wanted.contains(where: { $0.mind != .own && minds.contains($0.mind) }) else { continue }
                 told.append(.init(text: "\(mind.program) was \(errand == .signIn ? "not signed in" : "too old") the last time.", errand: errand, agent: agent))
             } else if let model = agent.model, !EditJudge.has(model, mind, standings) {
                 told.append(.init(text: "\(mind.program) is too old for \(agent.title).", errand: EditJudge.errand(for: agent, standings), agent: agent))
@@ -254,8 +267,8 @@ enum EditDialog {
         let alert = NSAlert()
         /// Which of the picks are opened again, when there are several.
         let picks = NSPopUpButton()
-        /// Who was to decide when the window came up first, and who is chosen when it comes up now.
-        private let subject: Subject, began: EditJudge.Agent, shown: EditJudge.Agent
+        /// Who was to decide when the window came up first.
+        private let subject: Subject, began: EditJudge.Agent
         /// Who decides, with which model, and how long that one may think.
         let popup = NSPopUpButton(), efforts = NSPopUpButton()
         private var effort = [NSView]()
@@ -283,7 +296,9 @@ enum EditDialog {
         /// `offered` is who was to decide when the window came up first. It comes up again when a level is wrong.
         init(_ style: EditStyle, _ subject: Subject, _ options: EditOptions, minds: [EditJudge.Mind], offered: EditJudge.Agent? = nil, last: EditJudge.Agent? = nil, standings: [EditJudge.Mind: EditJudge.Standing] = EditJudge.standings,
              models: (EditJudge.Mind) -> [EditJudge.Model] = EditJudge.models, message: String?) {
-            (self.minds, self.standings, self.subject, began, shown) = (minds, standings, subject, offered ?? options.agent, options.agent)
+            (self.minds, self.standings, self.subject, began) = (minds, standings, subject, offered ?? options.agent)
+            // The window can be up again, because a level was wrong. An effort that was set by hand before that still is one.
+            hasEffort = options.agent.isSame(as: began) && options.agent.effort != began.effort
             self.models = Dictionary(uniqueKeysWithValues: minds.map { ($0, models($0)) })
             let kept = subject.picks.first
             example = "Optional, for example: keep the whole \(style == .vlog ? "talk at the bus stop" : "battery test")"
@@ -346,16 +361,17 @@ enum EditDialog {
                 if mind == options.mind, let own = options.model, !models.contains(where: { $0.id == own }) { offer(EditJudge.title(of: own, mind), .init(mind: mind, model: own)) }
             }
             // One that is on this Mac and cannot be asked is shown with the reason, or it would seem not to have been found. If it can help
-            // itself, that is offered. What it is wanted for is what the window went away for, as long as that has not come about, or what was
-            // chosen the last time.
-            let wanted = subject.before.map(\.agent).flatMap { EditJudge.errand(for: $0, standings) ?? standings[$0.mind]?.lacked == nil ? nil : $0 }
-            let before = last ?? wanted ?? EditOptions.last(style)
+            // itself, that is offered. What it is wanted for is what the window went away for, or what was chosen the last time: a sign-in to
+            // one of the two does not change what the other is for.
+            let wanted = [subject.before?.agent, last ?? EditOptions.last(style)].compactMap { $0 }
+            // One that is being brought up to date at this moment may not be there, or not start, and that says nothing about it.
+            let away = EditJudge.updating
             for mind in [EditJudge.Mind.claude, .codex] where !minds.contains(mind) && subject.missing == nil {
                 guard let trouble = standings[mind]?.trouble else { continue }
-                let agent = before?.mind == mind ? before! : .init(mind: mind)
+                let agent = wanted.first { $0.mind == mind } ?? .init(mind: mind)
                 part()
                 // It has to be the tool's own trouble that can be helped, and not only that the model is too new for it.
-                if let errand = EditJudge.errand(for: .init(mind: mind), standings) { offer(errand.title(mind), agent) } else { offer("\(mind.title), \(EditDialog.short(trouble))", nil) }
+                if let errand = EditJudge.errand(for: .init(mind: mind), standings) { offer(errand.title(mind), agent) } else { offer("\(mind.title), \(mind == away ? "being updated" : EditDialog.short(trouble))", nil) }
             }
             efforts.autoenablesItems = false
             efforts.addItems(withTitles: EditJudge.Effort.allCases.map(\.title))
@@ -400,7 +416,7 @@ enum EditDialog {
             // Without the footage nothing is decided.
             let isOpen = subject.missing == nil
             var rows: [NSView] = isOpen ? [row([label("Decided by"), popup] + effort), explanation] : []
-            advice = isOpen ? EditDialog.advice(minds: minds, last: before, standings: standings) : []
+            advice = isOpen ? EditDialog.advice(minds: minds, wanted: wanted, standings: standings).filter { $0.errand != nil || away == nil || ![away, .own].contains($0.agent.mind) } : []
             for (index, advice) in advice.enumerated() {
                 let line = NSTextField(wrappingLabelWithString: advice.text)
                 small(line)
@@ -497,8 +513,9 @@ enum EditDialog {
 
         @objc private func help(_ sender: NSButton) {
             var wanted = advice[sender.tag]
-            // Another of the tool's models that was chosen meanwhile is what it is wanted for now. A line about a model names that one, and it stays.
-            if mind == wanted.agent.mind, agent.model != shown.model, standings[mind]?.lacked != nil { wanted.agent.model = agent.model }
+            // What stands there now is what the tool is wanted for. Unless its own model only stands in for the one it is too old for. And a line
+            // about a model names that one, and it stays.
+            if mind == wanted.agent.mind, standings[mind]?.lacked != nil, agent.model != nil || wanted.agent.model.map({ EditJudge.has($0, mind, standings) }) != false { wanted.agent = agent }
             pressed = wanted
             makeRoom()
         }

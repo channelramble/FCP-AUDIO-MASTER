@@ -249,6 +249,7 @@ struct AIEdit {
             throw CaptionError("Final Cut is showing “\(fcp.projectName)”, not “\(onlyProject)”. Nothing was changed.")
         }
         status("\(style.title): reading “\(fcp.projectName)”…")
+        let begun = EditJudge.updating
         async let ready = EditJudge.ready()
         let project = fcp.projectName, process = fcp.process, playhead = fcp.playhead, chosen = try await copy(fcp)
         func look(_ copy: (data: Data, isWhole: Bool)) async throws -> Seen {
@@ -262,14 +263,20 @@ struct AIEdit {
             guard let all = try? await look(copied), all.picks.first?.found == .made else { throw error }
             seen = all
         }
-        var minds = await ready
-        // An update that an edit before this one did not wait for. Until it is done there may be no tool at all.
+        var minds = await ready, remark: String?
+        // An update that an edit before this one did not wait for. Until it is done there may be no tool at all. On a slow line that is a long
+        // time, and somebody else can decide meanwhile, or the last picks be opened: after a minute or two the window comes in any case.
         if let mind = EditJudge.updating {
             borrows(.errand)
             status("\(style.title): \(EditJudge.Errand.update.said(mind))")
-            _ = try await EditJudge.run(.update, mind)
+            let words = try await EditJudge.run(.update, mind, within: 120 * EditJudge.pace)
+            try await pause()
             minds = await EditJudge.ready()
+            remark = left(of: EditOptions.last(style).flatMap { $0.mind == mind ? $0 : nil } ?? .init(mind: mind), words)
             borrows(.reading)
+        } else if begun != nil {
+            // It has ended while the timeline was read, and the look at the tools can be older than that.
+            minds = await EditJudge.ready()
         }
         // Stopped meanwhile: no window comes up for something that is over.
         try Task.checkCancellation()
@@ -277,22 +284,19 @@ struct AIEdit {
         if style == .vlog { minds.removeAll { $0 == .own } }
         // The last picks can be opened again without asking anybody.
         let canHelp = seen.lost == nil && [.claude, .codex].contains { EditJudge.errand(for: .init(mind: $0), EditJudge.standings) != nil }
-        guard !minds.isEmpty || !seen.picks.isEmpty || canHelp else { throw CaptionError(Self.nobody(EditJudge.standings)) }
+        guard !minds.isEmpty || !seen.picks.isEmpty || canHelp else { throw CaptionError(EditJudge.updating.flatMap { _ in remark } ?? Self.nobody(EditJudge.standings)) }
         if seen.lost != nil { minds = [] }
         var job = seen.job
-        var subject = EditDialog.Subject(name: job.name, clips: job.shoot.recordings.count, seconds: job.shoot.seconds, isWhole: copied.isWhole, left: job.shoot.left, takes: seen.takes, picks: seen.picks, missing: seen.missing, editor: process.processIdentifier)
+        var subject = EditDialog.Subject(name: job.name, clips: job.shoot.recordings.count, seconds: job.shoot.seconds, isWhole: copied.isWhole, left: job.shoot.left, takes: seen.takes, picks: seen.picks, missing: seen.missing, remark: remark, editor: process.processIdentifier)
         guard var options = ask(style, subject, minds) else { throw Cancelled() }
         // Somebody has to sign in first, or a tool to be brought up to date. The window comes back after it.
         while let errand = options.errand {
             borrows(.errand)
             (minds, subject.remark) = try await getReady(options.agent, errand)
             subject.before = options
-            // It takes the keyboard. Not in the middle of a word somebody types elsewhere, for half a minute at most: Return begins the edit.
-            var patience = 60
-            while patience > 0, still() < 2 {
-                patience -= 1
-                try await Task.sleep(nanoseconds: 500_000_000)
-            }
+            // Whoever goes on in the browser would think that it has not come through.
+            if subject.remark == nil, still() < 2 { status("\(style.title): \(options.agent.mind.program) is ready. The window comes back when you pause for a moment…") }
+            try await pause()
             borrows(.reading)
             guard let more = ask(style, subject, minds.filter { style == .tech || $0 != .own }) else { throw Cancelled() }
             options = more
@@ -308,26 +312,50 @@ struct AIEdit {
         return Order(job: job, copied: copied.data, key: seen.key, picks: picks, spot: isAt ? Self.spot(in: chosen.data, playhead: chosen.isWhole ? playhead : nil) : nil, editor: process.processIdentifier)
     }
 
+    /// The window takes the keyboard. It does not come in the middle of a word somebody types elsewhere, for half a minute at most: Return
+    /// begins the edit.
+    private func pause() async throws {
+        var patience = 60
+        while patience > 0, still() < 2 {
+            patience -= 1
+            try await Task.sleep(nanoseconds: 500_000_000)
+        }
+    }
+
+    /// What there is to say when nobody waits for an update any more. Nil when it did what it was for.
+    private func left(of agent: EditJudge.Agent, _ words: String) -> String? {
+        let mind = agent.mind
+        if EditJudge.updating == mind { return "\(mind.program) is still being updated, and that goes on by itself. Choose somebody else for this one, or \(style.title) again in a few minutes." }
+        if EditJudge.tool(mind) == nil { return EditJudge.Trouble(mind: mind, kind: .gone).localizedDescription }
+        return EditJudge.errand(for: agent, EditJudge.standings) == .update ? Self.failed(.update, agent, words) : nil
+    }
+
+    /// Why something that a tool was to do by itself was no use, in its own words.
+    private static func failed(_ errand: EditJudge.Errand, _ agent: EditJudge.Agent, _ words: String) -> String {
+        errand.failed(agent) + (words.isEmpty ? "" : " It says: “\(brief(words, longest: 160))”")
+    }
+
     /// Has a tool sign in or bring itself up to date, or both, until the one the editor wants can be asked. Gives who can be asked now, and
     /// what to say when it was no use.
     @MainActor
     private func getReady(_ wanted: EditJudge.Agent, _ first: EditJudge.Errand) async throws -> (minds: [EditJudge.Mind], remark: String?) {
-        var agent = wanted, next: EditJudge.Errand? = first, done = Set<EditJudge.Errand>(), minds = [EditJudge.Mind](), words = "", remark: String?
+        var agent = wanted, next: EditJudge.Errand? = first, words = [EditJudge.Errand: String](), minds = [EditJudge.Mind](), remark: String?
         while let errand = next {
-            if done.insert(errand).inserted {
-                status("\(style.title): \(errand.said(agent.mind))")
-                words = try await EditJudge.run(errand, agent.mind)
+            guard let said = words[errand] else {
+                words[errand] = try await saying({ [mind = agent.mind] in errand.said(mind, isLong: $0 > 150 * EditJudge.pace) }) { try await EditJudge.run(errand, agent.mind) }
                 minds = await EditJudge.ready()
                 try Task.checkCancellation()
+                if errand == .update, EditJudge.updating == agent.mind { return (minds, left(of: agent, "")) }
                 // Nothing seemed to be wrong with it before either. Then it counts that this was no use.
-                next = EditJudge.errand(for: agent, EditJudge.standings) ?? EditJudge.standings[agent.mind]?.lacked.flatMap { done.contains($0) ? $0 : nil }
-            } else {
-                remark = errand.failed(agent) + (words.isEmpty ? "" : " It says: “\(Self.brief(words))”")
-                // Its own model may do, and that one only needs the sign-in.
-                guard errand == .update, agent.model != nil else { break }
-                agent.model = nil
-                next = EditJudge.errand(for: agent, EditJudge.standings)
+                next = EditJudge.errand(for: agent, EditJudge.standings) ?? EditJudge.standings[agent.mind]?.lacked.flatMap { words[$0] == nil ? nil : $0 }
+                continue
             }
+            // It has been done, and is wanted all the same. What it said then is the reason, and not what another one has said since.
+            remark = Self.failed(errand, agent, said)
+            // Its own model may do, and that one only needs the sign-in.
+            guard errand == .update, agent.model != nil else { break }
+            agent.model = nil
+            next = EditJudge.errand(for: agent, EditJudge.standings)
         }
         let left = EditJudge.standings[agent.mind]?.trouble ?? (EditJudge.tool(agent.mind) == nil ? .init(mind: agent.mind, kind: .gone) : nil)
         return (minds, remark ?? left?.localizedDescription)
@@ -505,7 +533,7 @@ struct AIEdit {
         if let kept = Self.kept(end, shown) { return undelivered(kept.why, kept.what) }
         let whole = Set(result.project.pieces.filter(\.isOn).map(\.recording)).filter { !job.shoot.recordings[$0].isMute && result.report.shoot.recordings[$0].isMute }.count
         return "“\(result.project.name)” is ready: \(length). It is in the event “\(home.event)”." + (whole > 0 ? " \(MixReport.count(whole, "clip")) could not be heard and \(whole == 1 ? "is" : "are") whole." : "")
-            + (result.isLookedOver ? " To change a pick, stop at it there and choose \(style.title)." : "")
+            + ((Self.another(than: job.options.agent, result.report.decision) ?? (result.isLookedOver ? "To change a pick, stop at it there and choose \(style.title)." : nil)).map { " \($0)" } ?? "")
     }
 
     /// What kept the project from coming in, and what helps. Nil when it is there. `folder` is where its file lies.
@@ -585,7 +613,7 @@ struct AIEdit {
         let status = status, title = style.title, began = ProcessInfo.processInfo.systemUptime
         // Once cancelled it says nothing any more, so that nothing old comes after something new.
         let clock = DispatchSource.makeTimerSource(queue: .main)
-        clock.schedule(deadline: .now(), repeating: 15)
+        clock.schedule(deadline: .now(), repeating: 15 * EditJudge.pace)
         clock.setEventHandler { MainActor.assumeIsolated { status("\(title): \(text(ProcessInfo.processInfo.systemUptime - began))") } }
         clock.activate()
         defer { clock.cancel() }
@@ -778,7 +806,18 @@ struct AIEdit {
             decision.opening = []
         }
         guard EditPlanner.pieces(shoot, phrases: phrases, decision: decision, rhythm: .of(style)).contains(where: \.isOn) else { throw CaptionError("Nothing would be left of these clips, so no project was made.") }
-        return Thought(shoot: shoot, heard: heard, phrases: phrases, decision: decision, mind: mind == .own ? Self.rules : agent.signature, notes: notes, unheard: unheard)
+        // The report names the model that has decided, and not the one that was asked.
+        var signer = agent
+        if let model = decision.model { signer.model = model }
+        if let why = Self.another(than: agent, decision) { notes.append(why) }
+        return Thought(shoot: shoot, heard: heard, phrases: phrases, decision: decision, mind: mind == .own ? Self.rules : signer.signature, notes: notes, unheard: unheard)
+    }
+
+    /// Said when another model has decided than the one that was chosen. The safeguards of a model can keep it from something that was said,
+    /// and the tool goes on with the next one by itself.
+    static func another(than agent: EditJudge.Agent, _ decision: EditDecision) -> String? {
+        guard agent.model != nil, let model = decision.model else { return nil }
+        return "\(agent.mind.program) switched from \(agent.title) to \(EditJudge.title(of: model, agent.mind)) for this one."
     }
 
     /// Who decided when nobody was asked, as the report names them.
@@ -791,7 +830,7 @@ struct AIEdit {
     func build(_ job: Job, _ thought: Thought, looked: EditReview? = nil) async throws -> Result {
         let shoot = thought.shoot, phrases = thought.phrases, heard = thought.heard, agent = job.options.agent, mind = agent.mind, decision = looked?.decision ?? thought.decision, rhythm = looked?.rhythm ?? .of(style)
         let text = EditTranscript(recordings: shoot.recordings.map { .init(name: $0.name, seconds: $0.seconds) }, phrases: phrases).text
-        var notes = thought.notes, sounds = [Int: EditSound](), hasTrouble = false
+        var notes = thought.notes, sounds = [Int: EditSound](), hasTrouble = Self.another(than: agent, thought.decision) != nil
         func complain(_ text: String) { notes.append(text); hasTrouble = true }
         // The first notes are about the clips that could not be judged, one about each. The editor may have taken some out.
         for (number, index) in thought.unheard.enumerated() where decision.dropped.contains(index) && notes.indices.contains(number) && notes[number].hasSuffix(Self.whole) {
