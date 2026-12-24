@@ -205,6 +205,11 @@ enum EditBleep {
         return slurs.contains { plain.hasPrefix($0) } || (inOpening && swearing.contains { plain.hasPrefix($0) })
     }
 
+    /// Those words in a text, as they stand there.
+    static func words(in text: String, inOpening: Bool) -> [Range<String.Index>] {
+        text.split(separator: " ").filter { hides(String($0), inOpening: inOpening) }.map { $0.startIndex..<$0.endIndex }
+    }
+
     /// Where the tone lies, in seconds: over the words, with a little on both sides, because recognizers place words loosely
     /// and most of the word has to be gone. Two that nearly touch are one.
     static func stretches(_ words: [SpokenWord], inOpening: Bool) -> [EditStretch] {

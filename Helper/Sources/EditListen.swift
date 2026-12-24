@@ -320,20 +320,13 @@ enum EditListener {
         }
     }
 
-    /// The file has a sound track, and nothing is on it.
-    struct NoSound: LocalizedError {
-        var name: String
-        var errorDescription: String? { "There is no sound in \(name)." }
-    }
-
     /// Hears one recording. `parts` is what of its file is in the project; the rest is not listened to.
     ///
     /// `pause` is asked after every window how long to leave the Mac to the editor before the next one.
     static func hear(_ media: URL, parts: [EditStretch], language: String, whisper: Bool, pause: @Sendable (_ took: Double) -> Double = { _ in 0 }) async throws -> EditHearing {
-        let takes = try await read(media, parts: parts), levels = levels(of: takes)
-        // The sound track of a screen recording without a microphone, or of a camera that was set to none.
-        guard levels.contains(where: { $0 > -96 }) else { throw NoSound(name: media.lastPathComponent) }
-        let sound = EditSound(levels: levels)
+        let takes = try await read(media, parts: parts), levels = levels(of: takes), sound = EditSound(levels: levels)
+        // Nor does anybody speak where the sound track is there and empty, as in a film of a few frames that was made by accident. The
+        // author had used none of eight such clips.
         guard !sound.runs(least: 0.06).isEmpty else { return EditHearing(levels: levels, words: [], by: "nobody", parts: parts, language: language) }
         let locale = try await Transcriber.locale(for: language)
         var words = [SpokenWord]()

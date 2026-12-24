@@ -560,8 +560,7 @@ struct AIEdit {
     }
 
     /// Hears every file once. What was heard is kept, so another edit of the same footage starts where this one stops.
-    /// The files with an empty sound track are named in `empty`.
-    private func listen(_ job: Job, empty: inout Set<String>) async throws -> [String: EditHearing] {
+    private func listen(_ job: Job) async throws -> [String: EditHearing] {
         let needed = Self.parts(job.shoot), whisper = Self.hasWhisper(for: language)
         typealias Item = (identifier: String, name: String, file: URL, key: String?, length: Double)
         var heard = [String: EditHearing](), waiting = [Item]()
@@ -626,7 +625,6 @@ struct AIEdit {
                 // The system hands out no more sound, and does not begin again in this program. Every file from here on would count as
                 // one that cannot be read, and would be in the video whole.
                 if SoundReader.isStuck { throw CaptionError("Listening came to a standstill at “\(item.name)”. Choose \(style.title) again: what was heard so far is kept.") }
-                if error is EditListener.NoSound { empty.insert(item.identifier) }
                 // One file that cannot be read does not stop the rest. It stays whole. So does one that is never done, but after a
                 // second one of that kind nothing in this program will be heard any more.
                 why = error.localizedDescription
@@ -653,14 +651,13 @@ struct AIEdit {
     func think(_ job: Job) async throws -> Thought {
         // Read first: without it nothing can be decided, and that is better known before the listening than after.
         let mind = job.options.mind, guide = mind == .own ? "" : try EditJudge.guide(style, note: job.options.note)
-        var empty = Set<String>()
-        let heard = try await listen(job, empty: &empty)
+        let heard = try await listen(job)
         try Task.checkCancellation()
         var shoot = job.shoot
         var phrases = [EditPhrase](), notes = [String](), unheard = [Int]()
         for index in shoot.recordings.indices where !shoot.recordings[index].isMute {
             guard let hearing = heard[shoot.recordings[index].asset.identifier] else {
-                notes.append("“\(shoot.recordings[index].name)” \(empty.contains(shoot.recordings[index].asset.identifier) ? "has a sound track with nothing on it" : "could not be listened to")\(Self.whole)")
+                notes.append("“\(shoot.recordings[index].name)” could not be listened to\(Self.whole)")
                 shoot.recordings[index].isMute = true
                 unheard.append(index)
                 continue

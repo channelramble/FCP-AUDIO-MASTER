@@ -607,7 +607,22 @@ final class Host: NSObject, NSApplicationDelegate {
             expect(isTold == isStuck, "\(name): the helper \(isTold ? "hears" : "does not hear") of it")
         }
         reset()
-        // Whoever takes such a clip out reads that, and not that it is in the video whole.
+        // One with nothing at all on its sound track was heard, and nobody speaks in it. It goes as any other shot of that kind does, and is
+        // not listened to again.
+        let empties = OSAllocatedUnfairLock(initialState: 0)
+        for times in 1...2 {
+            put("{\"structured_output\": {\"keep\": \"1-9\", \"once\": [], \"hold\": [], \"cold_open\": \"\", \"unsure\": \"\", \"careful\": []}}", "cut.json")
+            let (edit, job) = fresh("empty") { index in
+                guard index == 0 else { return hearing(footage[index]) }
+                empties.withLock { $0 += 1 }
+                return EditHearing(levels: [Float](repeating: -100, count: Int(seconds * 100)), words: [], by: "nobody", parts: [EditStretch(start: 0, end: seconds)])
+            }
+            let result = try await edit.make(job), text = result.report.text
+            expect(result.project.pieces.allSatisfy { $0.recording == 1 } && result.project.marks.map(\.text) == ["Cut: a shot in which nobody speaks – IMG_1 & \(mark), 0:30 long"], "an empty sound track, try \(times): \(result.project.pieces) \(result.project.marks)")
+            expect(text.contains("SHOTS IN WHICH NOBODY SPEAKS") && !text.contains("CLIPS WITHOUT SOUND") && !text.contains("in the video whole") && empties.withLock { $0 } == 1, "an empty sound track, try \(times): \(text)")
+        }
+        reset()
+        // Whoever takes a clip out that could not be listened to reads that, and not that it is in the video whole.
         let (taken, takenJob) = fresh("taken") { index in
             if index == 0 { throw CaptionError("It is damaged.") }
             return hearing(footage[index])

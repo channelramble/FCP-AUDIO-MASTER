@@ -499,6 +499,22 @@ import os
         expect(window.review.opening == [1, 3] && !window.review.isIn(2), "without it: \(window.review.opening)")
         window.leave(.later)
 
+        // A word that gets a bleep in the project is red, and named beside the list. In the teaser more of them do. (Turned by thirteen letters.)
+        func turned(_ word: String) -> String { String(String.UnicodeScalarView(word.unicodeScalars.map { UnicodeScalar(($0.value - 97 + 13) % 26 + 97)! })) }
+        let slur = turned("avttref"), oath = turned("shpxvat")
+        window = open(cut { _ in }.with(Self.said(["Nobody here says \(slur), and nobody should.", "This \(oath) lamp does not work."]), keep: [1, 2]), shelf)
+        func red(_ item: ReviewList.Item) -> [String] { let look = window.look(item), text = ReviewRowView.text(look); return look.bleeps.filter { text.attribute(.foregroundColor, at: $0.location, effectiveRange: nil) as? NSColor == .systemRed }.map { (look.words as NSString).substring(with: $0) } }
+        expect(red(.line(0)) == [slur + ","] && red(.line(1)).isEmpty && said(window, "Gets a bleep in the project: “\(slur)”"), "which word: \(red(.line(0))) \(text(window).count)")
+        window.select(.line(1))
+        expect(!text(window).contains { $0.hasPrefix("Gets a bleep") }, "none in the other line")
+        press(window, 17, "t")
+        window.select(.teaser)
+        expect(red(.teaser) == [oath] && said(window, "Gets a bleep in the project: “\(oath)”"), "in the teaser: \(red(.teaser))")
+        window.select(.line(0))
+        press(window, 9, "v")
+        expect(red(.line(0)).isEmpty && !text(window).contains { $0.hasPrefix("Gets a bleep") }, "a line that went needs none")
+        window.leave(.later)
+
         // A key that means something in Final Cut and nothing here makes no sound.
         window = open(cut(), shelf)
         let plain = class_getInstanceMethod(NSResponder.self, #selector(NSResponder.noResponder(for:)))!, before = method_getImplementation(plain)

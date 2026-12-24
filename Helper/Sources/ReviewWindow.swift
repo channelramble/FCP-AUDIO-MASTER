@@ -35,6 +35,8 @@ final class ReviewWindow: NSObject {
     private var sources = [Int: ReviewFilm.Source](), opening = 0
     private(set) var isOpen = false
     private let sounds: [Int: EditSound]
+    /// The phrases with a word that gets a bleep in the project, and those that have one in the teaser. More words do there: everybody hears it.
+    private let bleeped: (line: Set<Int>, teaser: Set<Int>)
     /// The film in the picture, which can hold a line that is not in the video, to hear how it would be.
     private var shown: (pieces: [EditPiece], run: EditReview.Run)?
     private var filming = 0
@@ -84,6 +86,8 @@ final class ReviewWindow: NSObject {
         var sounds = [Int: EditSound]()
         for (index, recording) in cut.thought.shoot.recordings.enumerated() where !recording.isMute { sounds[index] = cut.thought.heard[recording.asset.identifier]?.sound }
         self.sounds = sounds
+        func bleeped(_ inOpening: Bool) -> Set<Int> { Set(cut.review.phrases.filter { !EditBleep.words(in: $0.text, inOpening: inOpening).isEmpty }.map(\.id)) }
+        self.bleeped = (bleeped(false), bleeped(true))
         window = ReviewPane(contentRect: NSRect(origin: .zero, size: size), styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: true)
         super.init()
         window.title = cut.job.name
@@ -277,6 +281,7 @@ final class ReviewWindow: NSObject {
             let teasers = review.teasers, now = review.opening
             (look.kind, look.isOn, look.isChanged) = (.teaser, !now.isEmpty, now != review.picks.opening)
             look.words = review.words(now.isEmpty ? teasers.first ?? [] : now)
+            if !bleeped.teaser.isDisjoint(with: now) { look.bleeps = EditBleep.words(in: look.words, inOpening: true).map { NSRange($0, in: look.words) } }
             look.note = teasers.count > 1 ? now.isEmpty ? "\(teasers.count) to choose from" : "\((teasers.firstIndex(of: now) ?? 0) + 1) of \(teasers.count)" : ""
         case .gap(let first):
             let (head, words, why) = ReviewList.folded(review, gaps[first] ?? [first])
@@ -295,6 +300,7 @@ final class ReviewWindow: NSObject {
             look.isWorthALook = list.view != .looks && review.places.enumerated().contains { $0.element.rows.contains(row) && !isDone($0.offset) }
             // Of a line that is in, a few words may be out.
             if look.isOn, own.line.ids.contains(where: review.choices.without.contains) { look.words = review.words(own.line.takes[review.choices.takes[row]].filter { !review.choices.without.contains($0) }) }
+            if look.isOn, !bleeped.line.isDisjoint(with: own.line.ids) { look.bleeps = EditBleep.words(in: look.words, inOpening: false).map { NSRange($0, in: look.words) } }
             if list.view != .looks, row > 0, review.rows[row - 1].recording != own.recording { look.beginsClip = true }
         }
         return look
@@ -903,6 +909,7 @@ final class ReviewWindow: NSObject {
         case .teaser:
             head("TEASER, THE GLIMPSE AT THE VERY START")
             add(ReviewLook.text("Any other line can be it as well: select the line and press T.", ReviewLook.small, .tertiaryLabelColor, width: width), after: 3)
+            if let told = bleeps(.teaser) { add(ReviewLook.text(told, ReviewLook.small, .systemRed, width: width)) }
             let now = review.opening
             for ids in review.teasers {
                 let place = ids.first.flatMap(review.phrase).map { "\(review.shoot.recordings[$0.recording].name)" } ?? ""
@@ -921,6 +928,7 @@ final class ReviewWindow: NSObject {
         let own = review.rows[row], shoot = review.shoot
         func place(_ found: (recording: Int, stretch: EditStretch)) -> String { "\(shoot.recordings[found.recording].name) at \(ReviewList.clock(found.stretch.start))" }
         if let now = review.stretch(row, take: review.choices.takes.indices.contains(row) ? review.choices.takes[row] : 0) { add(ReviewLook.label("\(place(now)), \(String(format: "%.1f", now.stretch.length)) s"), 0) }
+        if let told = bleeps(.line(row)) { add(ReviewLook.text(told, ReviewLook.small, .systemRed, width: width), 4) }
         if let number = placeAtHand {
             let place = review.places[number], given = isDone(number) ? ReviewList.answer(review, place) : nil
             add(ReviewLook.text(ReviewList.reason(place, review.style), .systemFont(ofSize: 13, weight: .medium), .systemOrange, width: width), 10)
@@ -963,6 +971,12 @@ final class ReviewWindow: NSObject {
                 box.trailingAnchor.constraint(lessThanOrEqualTo: details.trailingAnchor, constant: -6).isActive = true
             }
         }
+    }
+
+    /// Which words of a row nobody will hear in the project. Here they are heard as they were said.
+    private func bleeps(_ item: ReviewList.Item) -> String? {
+        let look = look(item), words = look.bleeps.compactMap { Range($0, in: look.words).map { "“\(look.words[$0].trimmingCharacters(in: .punctuationCharacters))”" } }.reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
+        return words.isEmpty ? nil : "Gets a bleep in the project: \(words.joined(separator: ", "))"
     }
 
     @objc private func partClicked(_ sender: NSButton) { change("\(sender.state == .on ? "Back in" : "Out"): “\(EditDialog.shortened(sender.title, to: 50))”   ⌘Z") { $0.set(phrase: sender.tag, isOn: sender.state == .on) } }
@@ -1159,8 +1173,8 @@ extension ReviewWindow: NSTableViewDataSource, NSTableViewDelegate {
         let width = scroll.contentView.bounds.width
         if width != measured { (measured, heights) = (width, [:]) }
         var look = look(items[row])
-        // Neither the time nor the box changes how much room it needs.
-        (look.time, look.isChanged, look.isWorthALook, look.beginsClip, look.isOn, look.isStruck, look.isOpen) = ("", false, false, false, true, false, false)
+        // Neither the time nor the box nor a color changes how much room it needs.
+        (look.time, look.isChanged, look.isWorthALook, look.beginsClip, look.isOn, look.isStruck, look.isOpen, look.bleeps) = ("", false, false, false, true, false, false, [])
         if let known = heights[look] { return known }
         let height = ReviewRowView.height(look, width: width)
         heights[look] = height

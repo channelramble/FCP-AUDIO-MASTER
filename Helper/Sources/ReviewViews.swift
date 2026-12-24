@@ -65,6 +65,8 @@ struct ReviewRowLook: Hashable {
     var isWorthALook = false
     var time = ""
     var words = ""
+    /// The words among them that get a bleep in the project.
+    var bleeps = [NSRange]()
     /// Behind the words: "take 2 of 3".
     var note = ""
     /// Under the words, or behind them in a thin row.
@@ -116,6 +118,7 @@ final class ReviewRowView: NSTableCellView {
             var style: [NSAttributedString.Key: Any] = [.font: ReviewLook.words, .foregroundColor: look.isOn ? NSColor.labelColor : NSColor.tertiaryLabelColor, .paragraphStyle: paragraph]
             if look.isStruck { style[.strikethroughStyle] = NSUnderlineStyle.single.rawValue; style[.foregroundColor] = NSColor.secondaryLabelColor }
             let text = NSMutableAttributedString(string: look.words, attributes: style)
+            for range in look.bleeps { text.addAttribute(.foregroundColor, value: NSColor.systemRed, range: range) }
             if !look.why.isEmpty { text.append(NSAttributedString(string: "\n" + look.why, attributes: [.font: ReviewLook.small, .foregroundColor: NSColor.systemOrange, .paragraphStyle: paragraph])) }
             return text
         case .gap:

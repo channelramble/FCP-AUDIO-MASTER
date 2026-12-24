@@ -796,12 +796,12 @@ import AVFoundation
         // Such a file does not say how much silence the encoder put in front, and that can be a tenth of a second.
         expect(late241.count == 1 && near(late241[0].start, 241, 0.12) && near(late241[0].length, 0.5, 0.03), "a burst at 241 s in a file without a table: \(late241)")
 
-        // Films that nobody can be heard in. The first ones say so, and the recording stays whole.
+        // Films that nobody can be heard in. Those that cannot be read say so, and the recording stays whole. In those that can, nobody speaks.
         func hear(_ file: URL, _ seconds: Double = 6) async -> String {
             do { let hearing = try await EditListener.hear(file, parts: [EditStretch(start: 0, end: seconds)], language: "en-US", whisper: false); return "\(hearing.by), \(hearing.words.count) words" } catch { return error.localizedDescription }
         }
         try Data("This is no film.".utf8).write(to: folder.appendingPathComponent("letter.mov"))
-        for (file, wanted) in [(folder.appendingPathComponent("picture.mov"), "picture.mov has no audio"), (try wav("nothing.wav", seconds: 6, [[]]), "There is no sound in nothing.wav."), (folder.appendingPathComponent("letter.mov"), "Could not open letter.mov."),
+        for (file, wanted) in [(folder.appendingPathComponent("picture.mov"), "picture.mov has no audio"), (try wav("nothing.wav", seconds: 6, [[]]), "nobody, 0 words"), (folder.appendingPathComponent("letter.mov"), "Could not open letter.mov."),
                                (try wav("tone.wav", seconds: 6, [[(start: 0, end: 6)]]), "nobody, 0 words"), (folder.appendingPathComponent("gone.mov"), "Could not open gone.mov.")] {
             let answer = await hear(file)
             expect(answer.hasPrefix(wanted), "\(file.lastPathComponent): \(answer)")
