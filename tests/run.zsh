@@ -70,7 +70,7 @@ check() {
   else
     local code=$?
     print "$name: FAILED"; grep -E "FAILED|failed|rror" "$O/$name.log" | head -20; : > "$O/$name.failed"
-    # The system's sound reader ends a program about once in 650,000 reads (AGENTS.md). That says nothing about the change at hand.
+    # The system's sound decoder now and then ends the program (AGENTS.md). That says nothing about the change at hand.
     (( code > 128 )) && print "  It crashed. If the report in ~/Library/Logs/DiagnosticReports says “queue already owned by current thread”, run it again."
   fi
 }

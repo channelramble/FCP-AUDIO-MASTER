@@ -16,6 +16,7 @@ import os
         try await channels()
         try await tracks()
         try await added()
+        try await plain()
         try await places()
         try await unreadable()
         try pictures()
@@ -26,6 +27,8 @@ import os
         try speed()
         try await alike()
         try await standstill()
+        try await turns()
+        try await crowded()
         try? FileManager.default.removeItem(at: folder)
         print(failures == 0 ? "All reading checks passed." : "\(failures) reading checks failed.")
         exit(failures == 0 ? 0 : 1)
@@ -113,6 +116,12 @@ import os
         let turned = try wav("turned over.wav", [quiet, voice, voice.map { -$0 }, quiet])
         let straight = try await Transcriber.extract(turned, from: 1, to: 7)
         expect(near(peak(straight), peak(aloneSamples), 0.3), "the captions hear a voice whose second channel is turned over: \(text(peak(straight)))")
+        // So does the echo meter. Until 3.4.2 two channels out of phase were silence to it, and a room could not be measured.
+        for (name, sides, speakers, more) in [("in phase", [voice, voice], nil, 3.01), ("out of phase", [voice, voice.map { -$0 }], nil, 3.01), ("on the left", [voice, quiet], nil, -3.01), ("on the right", [quiet, voice], nil, -3.01),
+                                              ("on the first of two without a name", [voice, quiet], 0, -3.01), ("on the second of two without a name", [quiet, voice], 0, -3.01)] as [(String, [[Double]], UInt32?, Double)] {
+            let bands = await EchoMeter.levels(of: try wav("a voice \(name).wav", sides, speakers: speakers), from: 1, duration: 6) ?? []
+            expect(bands.count == aloneBands.count && zip(bands, aloneBands).allSatisfy { $1 < -60 || near($0, $1 + more, 0.05) }, "a voice \(name): the echo meter reads \(text(bands.max())), not \(text((aloneBands.max() ?? 0) + more))")
+        }
         // Files with one and two channels are read as they always were: the one-channel rule, and a side for each channel.
         let mono = await LevelMeter.levels(of: alone, from: 1, duration: 6)
         expect(mono?.oneChannel == true && near(mono?.loud, (oneSide?.loud ?? 0) - 3.01) && near(mono?.peak, (oneSide?.peak ?? 0) - 6.02), "one channel counts as Final Cut plays it: \(text(mono?.loud)), \(text(mono?.peak))")
@@ -155,13 +164,14 @@ import os
         let voice = talk(seconds: 3), guest = talk(0.05, seconds: 3, pitch: 700), third = talk(0.07, seconds: 3, pitch: 300)
         let from = 0.4, length = 2.1
         /// The stretch as one channel, added up in memory: each track turned down first, two channels joined the way the system does.
-        func sum(_ tracks: [Track], volume: Double) -> [Float] {
+        /// Several tracks come in `steps` of 16 bits again. The echo meter adds the two channels of one track up by itself, without them.
+        func sum(_ tracks: [Track], volume: Double, steps: Bool = true) -> [Float] {
             var total = [Double](repeating: 0, count: rate * 3)
             for track in tracks {
                 let sound = track.channels.map { $0.map { Double(Int16(max(-1, min(1, $0)) * 32767)) } }, first = Int(track.late * Double(rate))
                 for place in 0..<min(sound[0].count, total.count - first) { total[first + place] += (sound.count == 1 ? sound[0][place] : (sound[0][place] + sound[1][place]) * 0.5.squareRoot()) * volume }
             }
-            return total[Int(from * Double(rate))..<Int((from + length) * Double(rate))].map { Float(max(-32768, min(32767, $0.rounded(.toNearestOrAwayFromZero))) / 32768) }
+            return total[Int(from * Double(rate))..<Int((from + length) * Double(rate))].map { Float((steps ? max(-32768, min(32767, $0.rounded(.toNearestOrAwayFromZero))) : $0) / 32768) }
         }
         func part(_ channel: [Double]) -> [Float] { sum([([channel], 0)], volume: 1) }
         /// The largest difference between two measurements of the same thing.
@@ -185,7 +195,7 @@ import os
             let levels = await LevelMeter.levels(of: file, from: from, duration: length)
             expect(apart(figures(levels), figures(wanted)) < 0.01, "\(name): measured \(text(levels?.loud)) with peaks at \(text(levels?.peak)), not \(text(wanted?.loud)) and \(text(wanted?.peak)), \(apart(figures(levels), figures(wanted))) apart")
             let whole = sum(tracks, volume: 1), echo = await EchoMeter.levels(of: file, from: from, duration: length) ?? []
-            let difference = apart(echo, EchoMeter.levels(whole, rate: Double(rate)))
+            let difference = apart(echo, EchoMeter.levels(sum(tracks, volume: 1, steps: tracks.count > 1), rate: Double(rate)))
             expect(difference < 0.01, "\(name): the echo meter is \(difference) dB off")
             // Captions get one track of two channels in another way, half of both.
             guard name != "two channels" else { continue }
@@ -200,6 +210,78 @@ import os
         for other in [44_100, 32_000, 96_000] {
             let file = try await movie("48 and \(other).mov", [wide, try wav("at \(other).wav", [talk(seconds: 3, rate: other)], rate: other)]), levels = await LevelMeter.levels(of: file, from: from, duration: length)
             expect(near(levels?.loud, once?.loud, 0.05) && near(levels?.trimmedPeak, once?.trimmedPeak, 0.05) && near(levels?.floor, once?.floor, 0.05), "48 kHz beside \(other): \(text(levels?.loud)), not \(text(once?.loud))")
+        }
+    }
+
+    // MARK: Sound that is not compressed
+
+    /// Taken as it lies in the file, because the system's decoder now and then ends the program. It has to be what the decoder makes of
+    /// it, for every way the samples can lie there and wherever a stretch begins and ends.
+    static func plain() async throws {
+        /// The stretch as the system decodes it.
+        func decoded<Sample>(_ track: AVAssetTrack, _ asset: AVAsset, _ range: CMTimeRange?, channels: Int?, as type: Sample.Type) throws -> [Sample] {
+            var settings: [String: Any] = [AVFormatIDKey: kAudioFormatLinearPCM, AVLinearPCMBitDepthKey: MemoryLayout<Sample>.size * 8, AVLinearPCMIsFloatKey: type == Float.self, AVLinearPCMIsBigEndianKey: false, AVLinearPCMIsNonInterleaved: false]
+            settings[AVNumberOfChannelsKey] = channels
+            let reader = try AVAssetReader(asset: asset), output = AVAssetReaderTrackOutput(track: track, outputSettings: settings)
+            reader.add(output)
+            if let range { reader.timeRange = range }
+            reader.startReading()
+            var samples = [Sample]()
+            while let buffer = output.copyNextSampleBuffer() { try buffer.dataBuffer?.withUnsafeMutableBytes { samples += $0.bindMemory(to: Sample.self) } }
+            return samples
+        }
+        let voice = talk(seconds: 3), guest = talk(0.05, seconds: 3, pitch: 700)
+        var files = [(name: String, url: URL, isPlain: Bool)]()
+        for (name, kind, rate, channels, bits, isFloat) in [("16 bits", "wav", 48_000, 1, 16, false), ("24 bits", "wav", 44_100, 2, 24, false), ("32 bits", "wav", 96_000, 2, 32, false), ("floats", "wav", 48_000, 2, 32, true),
+                                                            ("16 bits, the last first", "aiff", 48_000, 2, 16, false), ("24 bits, the last first", "aiff", 44_100, 1, 24, false), ("four channels", "caf", 48_000, 4, 24, false)] as [(String, String, Int, Int, Int, Bool)] {
+            let url = folder.appendingPathComponent("plain \(name).\(kind)")
+            let file = try AVAudioFile(forWriting: url, settings: [AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: rate, AVNumberOfChannelsKey: channels, AVLinearPCMBitDepthKey: bits, AVLinearPCMIsFloatKey: isFloat, AVLinearPCMIsBigEndianKey: kind == "aiff"])
+            let sounds = (0..<channels).map { talk(0.1 / Double($0 + 1), seconds: 3, pitch: 440 + 130 * Double($0), rate: rate) }, buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: AVAudioFrameCount(rate * 3))!
+            buffer.frameLength = buffer.frameCapacity
+            for (channel, sound) in sounds.enumerated() { for (place, sample) in sound.enumerated() { buffer.floatChannelData![channel][place] = Float(sample) } }
+            try file.write(from: buffer)
+            file.close()
+            files.append((name, url, true))
+        }
+        // Films: the whole sound, sound that begins late, a film that was trimmed, one put together from two pieces, and one that plays faster.
+        let one = try wav("plain one.wav", [voice, guest]), asset = AVURLAsset(url: one), source = try await asset.loadTracks(withMediaType: .audio)[0]
+        func film(_ name: String, isPlain: Bool, _ pieces: [(from: Double, to: Double, at: Double)], faster: Bool = false) async throws {
+            let movie = AVMutableComposition(), track = movie.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid)!
+            func time(_ seconds: Double) -> CMTime { CMTime(seconds: seconds, preferredTimescale: 48_000) }
+            for piece in pieces { try track.insertTimeRange(CMTimeRange(start: time(piece.from), end: time(piece.to)), of: source, at: time(piece.at)) }
+            if faster { track.scaleTimeRange(track.timeRange, toDuration: time(track.timeRange.duration.seconds / 2)) }
+            let url = folder.appendingPathComponent("plain \(name).mov")
+            try await AVAssetExportSession(asset: movie, presetName: AVAssetExportPresetPassthrough)!.export(to: url, as: .mov)
+            files.append((name, url, isPlain))
+        }
+        try await film("film", isPlain: true, [(0, 3, 0)])
+        try await film("sound that begins late", isPlain: true, [(0, 1.8, 1.21)])
+        try await film("trimmed film", isPlain: true, [(1.303, 2.9, 0)])
+        try await film("two pieces", isPlain: false, [(0, 1, 0), (1.5, 2.5, 1.7)])
+        // Not longer than 2 s: the system writes a sound at another speed in pieces of that length.
+        try await film("sped up", isPlain: false, [(0, 1.8, 0)], faster: true)
+
+        let usual = SoundReader.next, taken = OSAllocatedUnfairLock(initialState: Set<Bool>())
+        SoundReader.next = { output in taken.withLock { _ = $0.insert(output.outputSettings == nil) }; return usual(output) }
+        defer { SoundReader.next = usual }
+        for (name, url, isPlain) in files {
+            let asset = SoundReader.open(url), track = try await asset.loadTracks(withMediaType: .audio)[0], channels = await SoundReader.channels(of: [track]) ?? 1
+            // Everything, the beginning, a stretch between two samples, one before the late sound, one past the end, and one behind it.
+            for (from, length) in [(nil, 0), (0, 0.9), (0.30297, 1.9), (0.1, 0.4), (1.9, 3), (5, 1)] as [(Double?, Double)] {
+                let range = from.map { CMTimeRange(start: CMTime(seconds: $0, preferredTimescale: 48_000), duration: CMTime(seconds: length, preferredTimescale: 48_000)) }
+                func all<Sample>(_ sound: SoundTrack<Sample>?) -> [Sample] { var samples = [Sample](); while let piece = sound?.next() { samples += piece }; return samples }
+                taken.withLock { $0 = [] }
+                let whole = all(try? SoundTrack<Int16>(track, of: asset, in: range)), wanted = try decoded(track, asset, range, channels: nil, as: Int16.self)
+                expect(taken.withLock { $0 } == [isPlain], "\(name): \(isPlain ? "is decoded" : "is taken as it lies")")
+                // The system's decoder does not make the same of a film at another speed each time.
+                guard isPlain else { continue }
+                let off = whole.count == wanted.count ? zip(whole, wanted).map { abs(Int($0) - Int($1)) }.max() ?? 0 : -1
+                expect(off == 0 || off == 1, "\(name), from \(from.map { "\($0) s" } ?? "the beginning"): \(whole.count) samples, not \(wanted.count), up to \(off) steps apart")
+                guard channels < 3 else { continue }
+                let joined = all(try? SoundTrack<Float>(track, of: asset, in: range, channels: 1)), mix = try decoded(track, asset, range, channels: 1, as: Float.self)
+                let apart = joined.count == mix.count ? zip(joined, mix).map { abs($0 - $1) }.max() ?? 0 : 1
+                expect(apart < 1e-6, "\(name) as one channel, from \(from.map { "\($0) s" } ?? "the beginning"): \(joined.count) samples, not \(mix.count), up to \(apart) apart")
+            }
         }
     }
 
@@ -666,7 +748,7 @@ import os
         // A read that breaks off is no shorter sound: what is missing would count as silence. Of several tracks one is enough.
         for file in files {
             let last = try await AVURLAsset(url: file).loadTracks(withMediaType: .audio).last!.trackID, pieces = OSAllocatedUnfairLock(initialState: 0)
-            SoundReader.next = { output in output.track.trackID == last && pieces.withLock { $0 += 1; return $0 > 5 } ? nil : usual(output) }
+            SoundReader.next = { output in output.track.trackID == last && pieces.withLock { $0 += 1; return $0 > 2 } ? nil : usual(output) }
             var isUnreadable = false
             if case .unreadable = await LevelMeter.read(file, from: 1, duration: 6) { isUnreadable = true }
             pieces.withLock { $0 = 0 }
@@ -705,7 +787,7 @@ import os
 
         // Each of them alone, standing still at its beginning and in the middle.
         for (name, answer) in readers {
-            for pieces in [0, 8] {
+            for pieces in [0, 3] {
                 reader = Stopping(after: pieces)
                 (SoundReader.next, SoundReader.patience) = (reader.next, 0.3)
                 let answer = await answer()
@@ -715,15 +797,15 @@ import os
         }
 
         // A slow drive is not a standstill. This read takes longer than a piece may, and no piece does.
-        SoundReader.patience = 2
-        SoundReader.next = { Thread.sleep(forTimeInterval: 0.1); return usual($0) }
+        SoundReader.patience = 1.6
+        SoundReader.next = { Thread.sleep(forTimeInterval: 0.5); return usual($0) }
         var slow: ClipLevels?
         let long = await seconds { slow = await LevelMeter.levels(of: one, from: 1, duration: 6) }
-        expect(slow != nil && long > 2.5 && !SoundReader.isStuck, "a slow read is given up on after \(long) s")
+        expect(slow != nil && long > 2 && !SoundReader.isStuck, "a slow read is given up on after \(long) s")
 
         // A run that is stopped does not wait for the minute to be over.
         for (name, answer) in readers {
-            reader = Stopping(after: 5)
+            reader = Stopping(after: 2)
             (SoundReader.next, SoundReader.patience) = (reader.next, patience)
             let run = Task { await answer() }
             try await waits { reader.waiting > 0 }
@@ -737,7 +819,7 @@ import os
             expect(reader.asked <= asked + 2, "\(name) reads \(reader.asked - asked) more pieces after it was stopped")
         }
         // The read it left behind stays under the clock, so that the next command finds out.
-        reader = Stopping(after: 5)
+        reader = Stopping(after: 2)
         (SoundReader.next, SoundReader.patience) = (reader.next, 1.5)
         let run = Task { await LevelMeter.levels(of: one, from: 1, duration: 6) }
         try await waits { reader.waiting > 0 }
@@ -747,5 +829,149 @@ import os
         let late = try await seconds { try await waits { SoundReader.isStuck } }
         expect(late < 10, "nobody hears of a read that a stopped run left behind, only after \(late) s")
         try await anew(reader)
+    }
+
+    // MARK: Films with many tracks
+
+    /// Takes the place of reads: each is under way until it is let go.
+    final class Held: @unchecked Sendable {
+        private let gate = NSCondition()
+        private var begun = [String](), over = Set<String>()
+
+        func read(_ name: String, _ goesOn: () -> Bool, standsStill: Bool) -> String {
+            gate.withLock {
+                begun.append(name)
+                while !over.contains(name), standsStill || goesOn() { gate.wait(until: Date() + 0.02) }
+            }
+            return name
+        }
+        var order: [String] { gate.withLock { begun } }
+        func letGo(_ names: String...) { gate.withLock { over.formUnion(names); gate.broadcast() } }
+    }
+
+    /// Every track that is open takes one of the 64 threads the system gives a program, so there are places for 32. A read that finds
+    /// none waits for its turn.
+    @MainActor static func turns() async throws {
+        let patience = SoundReader.patience
+        let limit = Task.detached {
+            try await Task.sleep(for: .seconds(60))
+            print("FAILED: a read that waits for its places never gets them")
+            try? FileManager.default.removeItem(at: folder)
+            exit(1)
+        }
+        defer { limit.cancel() }
+        func waits(_ condition: () -> Bool) async throws { while !condition() { try await Task.sleep(for: .milliseconds(5)) } }
+        /// Reads that come one after the other, each with so many tracks.
+        func come(_ held: Held, _ reads: [(String, Int)], standsStill: Bool = false) async throws -> [String: Task<String?, Never>] {
+            var runs = [String: Task<String?, Never>]()
+            for (name, tracks) in reads {
+                let before = SoundReader.underWay
+                runs[name] = Task.detached { await SoundReader.apart(tracks: tracks) { held.read(name, $0, standsStill: standsStill) } }
+                try await waits { SoundReader.underWay > before }
+            }
+            try await Task.sleep(for: .milliseconds(100))
+            return runs
+        }
+
+        // First come, first served. The lone track would fit in beside the first film, but the second was there before it.
+        var held = Held(), runs = try await come(held, [("a", 20), ("b", 12), ("c", 1), ("d", 1), ("many", 40), ("e", 1)])
+        expect(held.order.sorted() == ["a", "b"], "32 tracks are open and no more: \(held.order)")
+        held.letGo("b")
+        try await waits { held.order.count > 3 }
+        expect(Set(held.order) == ["a", "b", "c", "d"], "those that fit in begin as soon as there are places, and nobody passes another: \(held.order)")
+        held.letGo("a", "c")
+        try await Task.sleep(for: .milliseconds(100))
+        expect(!held.order.contains("many"), "a film with more tracks than there are places waits until nothing else is read: \(held.order)")
+        held.letGo("d")
+        try await waits { held.order.contains("many") }
+        try await Task.sleep(for: .milliseconds(100))
+        expect(held.order.last == "many", "and is then read by itself: \(held.order)")
+        held.letGo("many", "e")
+        for (name, run) in runs { let answer = await run.value; expect(answer == name, "\(name) is answered with \(answer ?? "nothing")") }
+
+        // A stop does not wait for a place, and lets those go on who came after.
+        held = Held()
+        runs = try await come(held, [("a", 20), ("b", 20), ("c", 1)])
+        expect(held.order == ["a"], "the second film waits, and what came after it too: \(held.order)")
+        runs["b"]!.cancel()
+        let stopped = await runs["b"]!.value
+        try await waits { held.order.count > 1 }
+        expect(stopped == nil && held.order == ["a", "c"], "a read that was stopped while it waited never begins: \(held.order)")
+        held.letGo("a", "b", "c")
+        for name in ["a", "c"] { let answer = await runs[name]!.value; expect(answer == name, "\(name) is answered with \(answer ?? "nothing") after a stop") }
+        try await waits { SoundReader.underWay == 0 }
+
+        // Waiting is no standstill, however long it takes.
+        SoundReader.patience = 0.3
+        held = Held()
+        runs = try await come(held, [("a", 32), ("b", 1)])
+        try await Task.sleep(for: .seconds(1))
+        expect(!SoundReader.isStuck && held.order == ["a"], "a read that waits for its place for longer than a piece may take is given up on")
+        held.letGo("a", "b")
+        for (name, run) in runs { let answer = await run.value; expect(answer == name, "\(name) is answered with \(answer ?? "nothing") after a long wait") }
+        try await waits { SoundReader.underWay == 0 }
+        // Behind one that stands still nobody waits for good.
+        held = Held()
+        runs = try await come(held, [("a", 32), ("b", 1)], standsStill: true)
+        for (name, run) in runs { let answer = await run.value; expect(answer == nil, "\(name) is answered with \(answer ?? "nothing") when nothing comes any more") }
+        expect(SoundReader.isStuck && held.order == ["a"], "the one that waits is told too, and does not begin: \(held.order)")
+        held.letGo("a", "b")
+        (SoundReader.isStuck, SoundReader.patience) = (false, patience)
+    }
+
+    /// A film with many tracks, a small piece of each in turn, as cameras write them.
+    static func camera(_ name: String, _ sound: [Double], tracks: Int) async throws -> URL {
+        let url = folder.appendingPathComponent(name), writer = try AVAssetWriter(outputURL: url, fileType: .mov), piece = rate / 25
+        let format = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: Double(rate), channels: 1, interleaved: true)!
+        let inputs = (0..<tracks).map { _ in AVAssetWriterInput(mediaType: .audio, outputSettings: format.settings) }
+        for input in inputs { input.preferredMediaChunkDuration = CMTime(value: 1, timescale: 25); writer.add(input) }
+        writer.startWriting()
+        writer.startSession(atSourceTime: .zero)
+        for start in stride(from: 0, through: sound.count - piece, by: piece) {
+            let block = try CMBlockBuffer(length: piece * 2)
+            try sound[start..<(start + piece)].map { Int16($0 * 32767) }.withUnsafeBytes { try block.replaceDataBytes(with: $0) }
+            let buffer = try CMSampleBuffer(dataBuffer: block, formatDescription: format.formatDescription, numSamples: piece, presentationTimeStamp: CMTime(value: CMTimeValue(start), timescale: CMTimeScale(rate)), packetDescriptions: [])
+            for input in inputs {
+                while !input.isReadyForMoreMediaData { try await Task.sleep(for: .milliseconds(1)) }
+                input.append(buffer)
+            }
+        }
+        for input in inputs { input.markAsFinished() }
+        await writer.finishWriting()
+        return url
+    }
+
+    /// Eight clips at once of a film with seven tracks or more took every thread there is, and the balance ended with "macOS stopped
+    /// handing out sound" each time it was chosen.
+    static func crowded() async throws {
+        guard !SoundReader.isStuck else { expect(false, "the system stopped handing out sound on the way. That happens on macOS 27.2: run these checks again."); return }
+        let patience = SoundReader.patience
+        SoundReader.patience = 5
+        defer { SoundReader.patience = patience }
+        let voice = talk(seconds: 10), film = try await camera("sixteen tracks.mov", voice, tracks: 16)
+        let single = await LevelMeter.levels(of: try wav("one track.wav", [voice]), from: 1, duration: 8)
+        var timeline = MixTimeline(frame: RationalTime(1, 25))
+        timeline.clips = try (0..<24).map { number in
+            var clip = MixClip(id: "\(number)", name: "Clip \(number)", row: .main, start: 0, frames: 200)
+            clip.media = MediaReference(relativePath: film.lastPathComponent, fileSize: 1, bookmark: try film.bookmarkData())
+            clip.sourceStart = 1
+            return clip
+        }
+        do {
+            let found = try await AudioBalance().measure(timeline, editor: 0).levels
+            expect(found.count == 24 && found.values.allSatisfy { near($0.loud, (single?.loud ?? 0) + 3.01) }, "24 clips of a film with sixteen tracks: \(found.count) measured, at \(text(found.values.map(\.loud).min())), not \(text((single?.loud ?? 0) + 3.01))")
+        } catch { expect(false, "24 clips of a film with sixteen tracks: \(error.localizedDescription)"); return }
+        // The echo meter beside it, and a film with more tracks than there are places.
+        let forty = try await camera("forty tracks.mov", talk(seconds: 4), tracks: 40)
+        let read = await withTaskGroup(of: Bool.self) { group in
+            for number in 0..<12 { group.addTask { number % 3 == 0 ? await LevelMeter.levels(of: forty, from: 0.5, duration: 3) != nil : await EchoMeter.levels(of: film, from: 1, duration: 8)?.count == 800 } }
+            return await group.reduce(0) { $0 + ($1 ? 1 : 0) }
+        }
+        expect(read == 12 && !SoundReader.isStuck, "films with sixteen and with forty tracks side by side: \(read) of 12 read")
+        // Nothing could be written any more either, and the next step would wait for good.
+        guard !SoundReader.isStuck else { return }
+        // From some 60 tracks on the system stands still over a single read. Such a film is one that cannot be read, and the rest goes on.
+        let fifty = try await camera("fifty tracks.mov", talk(seconds: 1), tracks: 50)
+        guard case .unreadable = await LevelMeter.read(fifty, from: 0, duration: 1), !SoundReader.isStuck else { expect(false, "a film with fifty tracks is opened"); return }
     }
 }

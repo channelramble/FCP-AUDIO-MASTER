@@ -52,27 +52,40 @@ enum EchoMeter {
     static func levels(of url: URL, from start: Double = 0, duration: Double = .infinity) async -> [Double]? {
         let asset = SoundReader.open(url)
         guard let tracks = try? await asset.loadTracks(withMediaType: .audio), !tracks.isEmpty else { return nil }
-        // One track with more than two channels: the system's mix would drop all but the first (see `LevelMeter.read`),
-        // so the channels are read as they are and added up here.
-        let many = (await SoundReader.channels(of: tracks) ?? 1) > 2
+        // The channels of one track are read as they are and added up here. Asked for a single channel, the system drops all but the
+        // first when there are more than two (see `LevelMeter.read`), or when the file does not say which is left and which is right.
+        let count = await SoundReader.channels(of: tracks) ?? 1
         let range = start > 0 || duration.isFinite ? CMTimeRange(start: CMTime(seconds: max(0, start), preferredTimescale: 48_000),
                                                                  duration: duration.isFinite ? CMTime(seconds: max(duration, 0.01), preferredTimescale: 48_000) : .positiveInfinity) : nil
         nonisolated(unsafe) let sources = tracks
-        return await SoundReader.apart { goesOn -> [Double]? in
-            guard let sound = try? SoundReader.sound(of: sources, in: asset, range: range, channels: many ? nil : 1) else { return nil }
-            var band: EchoBand?
+        return await SoundReader.apart(tracks: tracks.count) { goesOn -> [Double]? in
+            guard let sound = try? SoundReader.sound(of: sources, in: asset, range: range, channels: count > 2 ? nil : count) else { return nil }
+            // Two channels that are out of phase cancel when they are added. So one is also taken from the other, which counts when it
+            // is much the louder of the two. At 0.7071 each, as the system mixes them.
+            var band: EchoBand?, against: EchoBand?
             while goesOn(), let samples = sound.next() {
                 let channels = sound.channels
-                if band == nil, sound.rate > 0 { band = EchoBand(rate: sound.rate) }
+                if band == nil, sound.rate > 0 {
+                    band = EchoBand(rate: sound.rate)
+                    if channels == 2 { against = band }
+                }
                 samples.withUnsafeBufferPointer { samples in
                     for frame in stride(from: 0, through: samples.count - channels, by: channels) {
-                        var sum = 0.0
-                        for index in frame..<(frame + channels) { sum += Double(samples[index]) }
-                        band?.add(sum / 32768)
+                        if channels == 2 {
+                            let left = Double(samples[frame]) / 32768 * 0.5.squareRoot(), right = Double(samples[frame + 1]) / 32768 * 0.5.squareRoot()
+                            band?.add(left + right)
+                            against?.add(left - right)
+                        } else {
+                            var sum = 0.0
+                            for index in frame..<(frame + channels) { sum += Double(samples[index]) }
+                            band?.add(sum / 32768)
+                        }
                     }
                 }
             }
-            return sound.isComplete ? band?.levels : nil
+            guard sound.isComplete else { return nil }
+            if let against, let band, against.power > 2 * band.power { return against.levels }
+            return band?.levels
         } ?? nil
     }
 
@@ -130,6 +143,8 @@ struct EchoBand {
     private let frame: Int
     private var sum = 0.0, count = 0
     private(set) var levels = [Double]()
+    /// The power of all of it together.
+    private(set) var power = 0.0
 
     init(rate: Double) {
         frame = max(1, Int((rate * EchoMeter.hop).rounded()))
@@ -160,6 +175,7 @@ struct EchoBand {
         count += 1
         if count == frame {
             levels.append(10 * log10(sum / Double(frame) + 1e-12))
+            power += sum
             sum = 0; count = 0
         }
     }

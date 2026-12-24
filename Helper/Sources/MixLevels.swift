@@ -292,7 +292,7 @@ enum LevelMeter {
         // so each is turned down by the number of tracks first.
         let volume = 1 / Float(tracks.count), chosen = used
         nonisolated(unsafe) let sources = tracks
-        return await SoundReader.apart { goesOn in
+        return await SoundReader.apart(tracks: tracks.count) { goesOn in
             guard let sound = try? SoundReader.sound(of: sources, in: asset, range: range, channels: (channels ?? 1) > 2 ? nil : channels ?? 1, volume: volume) else { return .unreadable }
             var meter: LevelAccumulator?
             while goesOn(), let samples = sound.next() {
