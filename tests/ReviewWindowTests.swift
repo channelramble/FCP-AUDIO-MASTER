@@ -486,7 +486,7 @@ import os
         expect(window.review.changes == 0 && window.current == .line(0) && said(window, "A teaser is a glimpse of 12 seconds at most. This is longer."), "too long: \(text(window))")
         window.leave(.later)
 
-        // A line that was put back and is taken out again goes back into its gap, and that is at hand then, not the line after it.
+        // A line that was put back and is taken out again stays where it is, as every line does that somebody takes out. V and V again are for it.
         window = open(cut { $0.keep = [2, 7, 9] }, shelf)
         window.select(.gap(1))
         press(window, right)
@@ -497,7 +497,47 @@ import os
         expect(told(window.items) == "T 0 (1) 4 5 6 7", "one of four came back: \(told(window.items))")
         window.select(.line(4))
         press(window, 9, "v")
-        expect(told(window.items) == "T 0 (1) 5 6 7" && window.current == .gap(1), "back in its gap: \(told(window.items)) \(String(describing: window.current))")
+        expect(told(window.items) == "T 0 (1) 4 5 6 7" && window.current == .line(4) && window.look(.line(4)).isStruck && window.review.changes == 0, "it stays: \(told(window.items)) \(String(describing: window.current))")
+        press(window, 9, "v")
+        expect(window.review.choices.on == [true, false, false, false, true, true, true, true] && said(window, "Back in: “My uncle had one just like it.”   ⌘Z"), "and only that one comes back: \(window.review.choices.on)")
+        // V on a gap brings back what is worth something in it, and V again takes the same out.
+        window.select(.gap(1))
+        press(window, 9, "v")
+        expect(window.review.choices.on == [true, true, true, false, true, true, true, true], "a gap: \(window.review.choices.on)")
+        press(window, 9, "v")
+        expect(window.review.choices.on == [true, false, false, false, true, true, true, true] && said(window, "Out: 2 lines   ⌘Z"), "and again: \(window.review.choices.on)")
+        // Where nothing was changed, nothing stays.
+        window.startOver(nil)
+        expect(told(window.items) == "T 0 (1) 5 6 7" && window.review.changes == 0 && window.current == .gap(1), "as it was picked: \(told(window.items)) \(String(describing: window.current))")
+        window.leave(.later)
+
+        // A story that went lies in two clips. V puts back all of it.
+        window = open(cut { ($0.keep, $0.once, $0.unsure) = ([2, 3, 4, 9], [.init(ids: [6, 7], why: "a story.")], []) }, shelf)
+        expect(window.review.places.map(\.rows) == [[4, 5]], "one place in two clips: \(window.review.places)")
+        press(window, tab)
+        press(window, 9, "v")
+        expect(window.review.isOn(4) && window.review.isOn(5) && said(window, "Back in: 2 lines   ⌘Z"), "both lines: \(window.review.choices.on) \(text(window))")
+        window.leave(.later)
+
+        // What is said when the teaser goes along: by undoing, by a button, and by a take that is too long.
+        window = open(cut { $0.unsure = [9] }, shelf)
+        window.select(.line(6))
+        press(window, 9, "v")
+        window.undoChange(nil)
+        expect(window.review.opening == [9] && said(window, "The video opens with “Now we turn it on and look at the light.”"), "both are back: \(text(window))")
+        window.redoChange(nil)
+        expect(window.review.opening.isEmpty && said(window, "No teaser") && !text(window).contains { $0.contains("too long") }, "and gone again: \(text(window))")
+        window.undoChange(nil)
+        window.select(.line(6))
+        find(NSButton.self, in: window.window.contentView!) { $0.title == "Take It Out" }?.performClick(nil)
+        expect(window.review.opening.isEmpty && said(window, "Out: “Now we turn it on and look at the light.”, and the teaser with it   ⌘Z"), "by the button: \(text(window))")
+        window.leave(.later)
+        let long = "This is the first lamp I ever bought " + String(repeating: "and it is a very good lamp ", count: 6)
+        window = open(cut { _ in }.with(Self.said(["This is the first lamp I ever bought and it is a very good lamp.", long + "too.", "And the battery is fine."]), keep: [1, 3]), shelf)
+        expect(window.review.rows.first?.usable.count == 2, "two takes of a line: \(window.review.rows.map(\.line.takes))")
+        press(window, 17, "t")
+        press(window, right)
+        expect(window.review.opening.isEmpty && said(window, "This take is too long for a teaser, so there is none now   ⌘Z"), "too long: \(window.review.opening) \(text(window))")
         window.leave(.later)
 
         // Two lines that say the same: V is for the one that is heard, and not for both.
@@ -772,6 +812,7 @@ import os
         expect(ReviewApp.spot(in: ReviewApp.call(spot)) == spot && ReviewApp.call(nil) == "show\n" && ReviewApp.spot(in: "show\n") == nil && ReviewApp.spot(in: "") == nil, "a call: \(ReviewApp.call(spot))")
         expect(ReviewApp.closes(ReviewApp.close) && ReviewApp.closes("show\nclose\n") && !ReviewApp.closes("show 1 close\n") && !ReviewApp.closes("show\n") && !ReviewApp.closes(""), "when it is to close")
         expect(ReviewApp.spot(in: "show 1 one\nshow 2.5 two\n") == .init(media: "two", second: 2.5) && ReviewApp.spot(in: "show x y\n") == nil, "two of them at once")
+        expect(ReviewApp.spot(in: "show 1 one\nshow\n") == .init(media: "one", second: 1), "the second one without a place")
     }
 
     /// Keys that are held down, keyboards with other letters, the search field, and clicks.
@@ -779,6 +820,13 @@ import os
         let window = open(cut()), table = find(ReviewTable.self, in: window.window.contentView!)!, search = find(NSSearchField.self, in: window.window.contentView!)!
         // Tab held down ticks off nothing, and V held down is one V.
         press(window, tab)
+        // The keys for whole pages are the list's own, however long they are held.
+        for code in [115, 116, 119, 121] as [UInt16] {
+            for isHeld in [false, true] {
+                let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.window.windowNumber, context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: isHeld, keyCode: code)!
+                expect(find(ReviewTable.self, in: window.window.contentView!)?.pressed(event) == false, "a page: \(code) \(isHeld)")
+            }
+        }
         for _ in 0..<12 { press(window, tab, isHeld: true); press(window, enter, isHeld: true) }
         expect(window.looked.isEmpty && window.current == .line(4), "Tab held down: \(window.looked) \(String(describing: window.current))")
         window.select(.line(1))
@@ -883,9 +931,11 @@ import os
             while !condition(), ProcessInfo.processInfo.systemUptime < end { try? await Task.sleep(nanoseconds: 15_000_000) }
             expect(condition(), "\(what)", line: line)
         }
-        func ready(_ change: (inout EditDecision) -> Void = { _ in }) async -> ReviewWindow {
+        func ready(_ change: (inout EditDecision) -> Void = { _ in }, with lines: [EditPhrase]? = nil) async -> ReviewWindow {
             var cut = cut(change)
-            cut.job.files = files
+            if let lines { cut = cut.with(lines, keep: Set(lines.map(\.id)), in: [30]) }
+            cut.job.files = Array(files.prefix(cut.job.shoot.recordings.count))
+            if lines != nil { cut.job.files = [files[0]] }
             let window = open(cut)
             window.open()
             await until("the footage opens") { window.isOpen && !window.screen.isWaiting }
@@ -1026,7 +1076,7 @@ import os
             window.leave(.later)
         }
 
-        // A line that was put back and is taken out again is in no row any more. V and V are for it all the same.
+        // A line that was put back and is taken out again. V and V are for it, and so is an arrow, though the next line has begun.
         func folded() async {
             let window = await ready { $0.keep = [2, 7, 9] }
             window.select(.gap(1))
@@ -1040,7 +1090,7 @@ import os
                 window.playOrPause(nil)
                 await until("the line is heard") { window.screen.isPlaying && window.screen.seconds > begin(4, window) + 0.7 }
                 press(window, 9, "v")
-                expect(!window.review.isOn(4) && !window.items.contains(.line(4)), "it folds away: \(told(window.items))")
+                expect(!window.review.isOn(4) && window.items.contains(.line(4)), "it stays where it was: \(told(window.items))")
                 let pressed = ProcessInfo.processInfo.systemUptime
                 try? await Task.sleep(nanoseconds: 260_000_000)
                 press(window, 9, "v")
@@ -1049,6 +1099,191 @@ import os
                 expect(window.review.choices.on == [true, false, false, false, true, true, true, true], "and comes back: \(window.review.choices.on)")
                 break
             }
+            window.leave(.later)
+            let other = await ready { $0.keep = [3, 4, 7, 9] }
+            for attempt in 0..<5 {
+                other.select(.gap(0))
+                if !other.review.isOn(0) { press(other, 9, "v") }
+                other.select(.line(0))
+                other.playOrPause(nil)
+                await until("the line is heard") { other.screen.isPlaying && other.screen.seconds > begin(0, other) + 0.7 }
+                press(other, 9, "v")
+                let take = other.review.choices.takes[0]
+                await until("the next line has begun") { other.screen.isPlaying && !other.screen.isWaiting && other.current == .line(1) }
+                let began = ProcessInfo.processInfo.systemUptime
+                press(other, right)
+                other.quiet()
+                if ProcessInfo.processInfo.systemUptime - began > 0.3, attempt < 4 { other.startOver(nil); continue }
+                expect(other.review.isOn(0) && other.review.choices.takes[0] != take && other.current == .line(0) && other.review.choices.takes[1] == 0, "the arrow is for the line that went: \(other.review.choices.takes) \(String(describing: other.current))")
+                break
+            }
+            other.leave(.later)
+        }
+
+        // Two lines that say the same: the keys are for the one that is heard, and that one is lit up.
+        func similar() async {
+            let window = await ready(with: said(["This is the best screen I have ever seen on a phone.", "And the battery is fine.", "This is the best screen I have ever seen."]))
+            press(window, tab)
+            expect(window.review.places.map(\.kind) == [.twice] && window.current == .line(0), "the first one: \(window.review.places)")
+            await until("the second one is heard: \(String(describing: window.current))", within: 16) { window.screen.isPlaying && window.current == .line(2) }
+            expect(window.screen.seconds > begin(2, window) + 0.4, "it has begun: \(window.screen.seconds)")
+            press(window, 9, "v")
+            expect(window.review.choices.on == [true, true, false] && window.review.changes == 1, "V is for the second: \(window.review.choices.on)")
+            press(window, 9, "v")
+            expect(window.review.changes == 0, "and V again: \(window.review.choices.on)")
+            // Once more from the first.
+            press(window, 44, "/")
+            await until("the first one is heard: \(String(describing: window.current))") { window.screen.isPlaying && window.screen.seconds > begin(0, window) + 0.8 && window.screen.seconds < end(0, window) }
+            press(window, 17, "t")
+            expect(window.review.opening == [1] && window.current == .line(0), "T is for the first: \(window.review.opening)")
+            window.leave(.later)
+        }
+
+        // What was taken out is not heard again, also not backwards, and nobody hears it when it goes while it plays backwards.
+        func backwardsAfter() async {
+            let window = await ready(), table = find(ReviewTable.self, in: window.window.contentView!)!
+            func tick(_ row: Int) { (window.tableView(table, viewFor: nil, row: window.items.firstIndex(of: .line(row))!) as? ReviewRowView)?.checked() }
+            var heard = [ReviewList.Item]()
+            func note() { if let now = window.current, heard.last != now { heard.append(now) } }
+            window.select(.line(2))
+            window.playOrPause(nil)
+            await until("it plays") { window.screen.isPlaying && !window.screen.isWaiting && window.screen.seconds > begin(2, window) + 0.4 }
+            // The box of the line before. It is over, so nobody hears a break.
+            tick(1)
+            press(window, 38, "j")
+            await until("back over the join: \(heard)") { note(); return heard.last == .line(0) }
+            expect(heard == [.line(2), .line(0)] && window.screen.rate == -1, "without the line that went: \(heard) at \(window.screen.rate)")
+            press(window, 37, "l")
+            await until("and forwards: \(heard)") { note(); return heard.last == .line(2) }
+            expect(heard == [.line(2), .line(0), .line(2)] && !window.review.isOn(1), "nor forwards: \(heard)")
+            window.quiet()
+            window.startOver(nil)
+            heard = []
+            window.select(.line(2))
+            window.playOrPause(nil)
+            await until("it plays again") { window.screen.isPlaying && !window.screen.isWaiting && window.screen.seconds > begin(2, window) + 0.6 }
+            press(window, 38, "j")
+            tick(1)
+            await until("back over the line that went meanwhile: \(heard)") { note(); return heard.last == .line(0) }
+            expect(heard == [.line(2), .line(0)] && window.screen.rate == -1, "it is not heard: \(heard) at \(window.screen.rate)")
+            window.leave(.later)
+        }
+
+        // Somebody presses Tab while the footage is still being opened: the place plays as soon as it is there, and nothing is ticked off before.
+        func early() async {
+            func opening() -> ReviewWindow { var cut = cut(); cut.job.files = files; let window = open(cut); window.open(); return window }
+            var window = opening()
+            press(window, tab); press(window, tab); press(window, tab)
+            expect(window.looked.isEmpty && window.current == .line(4) && !window.screen.isPlaying, "nobody has heard it: \(window.looked) \(String(describing: window.current))")
+            await until("it plays by itself") { window.screen.isPlaying && !window.screen.isWaiting }
+            expect(window.current == .line(4) && window.looked.isEmpty && window.screen.stop != nil, "the first place: \(String(describing: window.current))")
+            press(window, tab)
+            expect(window.looked == [0] && window.current == .line(5), "heard, and on to the next one: \(window.looked)")
+            window.leave(.later)
+            // Not when somebody has gone on to another line meanwhile, or does not want to hear it any more.
+            for work in [{ press($0, up) }, { press($0, 40, "k") }, { press($0, escape) }] as [(ReviewWindow) -> Void] {
+                window = opening()
+                press(window, space)
+                work(window)
+                await until("the footage opens") { window.isOpen }
+                try? await Task.sleep(nanoseconds: 300_000_000)
+                expect(!window.screen.isPlaying, "it stays quiet")
+                window.leave(.later)
+            }
+        }
+
+        // Tab and Return that are pressed as a line ends are for the place that line belongs to, and the next one is heard from its beginning.
+        func ticking() async {
+            for (code, named, next) in [(tab, [3, 4], .line(2)), (enter, [3], .line(4))] as [(UInt16, [Int], ReviewList.Item)] {
+                let window = await ready { $0.careful = named.map { .init(ids: [$0], why: "a name \($0)") } }, own = window.review.places.firstIndex { $0.rows == [1] } ?? -1
+                for attempt in 0..<5 {
+                    window.select(.line(1))
+                    window.playOrPause(nil)
+                    await until("the next line has begun") { window.screen.isPlaying && window.current == .line(2) }
+                    let began = ProcessInfo.processInfo.systemUptime
+                    press(window, code)
+                    if ProcessInfo.processInfo.systemUptime - began > 0.3, attempt < 4 { window.quiet(); continue }
+                    expect(window.looked == [own] && window.current == next, "key \(code): \(window.looked), at \(String(describing: window.current))")
+                    await until("the next place") { window.screen.isPlaying && !window.screen.isWaiting }
+                    let first = window.review.run(with: [2, 4]).begins[next == .line(2) ? 2 : 4]!
+                    expect(window.screen.seconds < first, "from a little before it: \(window.screen.seconds), it begins at \(first)")
+                    break
+                }
+                window.leave(.later)
+            }
+        }
+
+        // V and Delete while the glimpse is heard that somebody has just chosen are for that, and not for the line it comes from.
+        func glimpse() async {
+            let window = await ready()
+            for (code, letter) in [(9, "v"), (delete, "")] as [(UInt16, String)] {
+                window.select(.line(1))
+                press(window, 17, "t")
+                await until("the glimpse is heard") { window.screen.isPlaying && !window.screen.isWaiting && window.screen.seconds > 0.4 }
+                press(window, code, letter)
+                expect(window.review.opening.isEmpty && window.review.isOn(1) && !window.screen.isPlaying && text(window).contains("No teaser   ⌘Z"), "no teaser: \(window.review.opening) \(window.review.choices.on)")
+            }
+            // Without one, the video begins with a breath that belongs to the first line.
+            for attempt in 0..<5 {
+                window.select(.teaser)
+                window.playOrPause(nil)
+                await until("the video begins") { window.screen.isPlaying && window.current == .line(0) }
+                let began = ProcessInfo.processInfo.systemUptime
+                press(window, 9, "v")
+                window.quiet()
+                if ProcessInfo.processInfo.systemUptime - began > 0.3, attempt < 4 { window.undoChange(nil); continue }
+                expect(!window.review.isOn(0) && window.review.opening.isEmpty, "V is for the first line: \(window.review.opening) \(window.review.choices.on)")
+                break
+            }
+            window.startOver(nil)
+            window.select(.teaser)
+            press(window, 44, "/")
+            await until("the teaser once more") { window.screen.isPlaying && !window.screen.isWaiting }
+            expect(abs((window.screen.stop ?? 0) - begin(0, window) - 2) < 0.01 && window.current == .teaser, "it stops after it: \(String(describing: window.screen.stop))")
+            window.leave(.later)
+        }
+
+        // The pace that was set with L stays until somebody stops.
+        func pace() async {
+            let window = await ready(), button = find(NSButton.self, in: window.window.contentView!) { $0.title == "1×" }
+            window.select(.line(0))
+            window.playOrPause(nil)
+            press(window, 37, "l"); press(window, 37, "l")
+            await until("it plays") { window.screen.isPlaying && !window.screen.isWaiting && window.screen.seconds > 0.5 }
+            expect(window.screen.rate == 2 && button?.title == "2×", "twice as fast: \(window.screen.rate)")
+            for (name, work) in [("V", { press(window, 9, "v") }), ("a line further on", { press(window, down) }), ("another take", { window.select(.line(0)); press(window, right) }), ("a place", { press(window, tab) }), ("a teaser", { window.select(.line(1)); press(window, 17, "t") })] as [(String, () -> Void)] {
+                work()
+                expect(button?.title == "2×", "\(name): \(button?.title ?? "")")
+                // The film before that one goes on until the new one is there.
+                try? await Task.sleep(nanoseconds: 400_000_000)
+                await until("\(name): it plays on") { window.screen.isPlaying && !window.screen.isWaiting }
+                expect(window.screen.rate == 2 && button?.title == "2×", "\(name): \(window.screen.rate), \(button?.title ?? "")")
+            }
+            button?.performClick(nil)
+            expect(window.screen.rate == 1 && button?.title == "1×", "the button goes on from what it shows: \(window.screen.rate) \(button?.title ?? "")")
+            press(window, 37, "l")
+            press(window, 40, "k")
+            window.playOrPause(nil)
+            await until("it plays again") { window.screen.isPlaying && !window.screen.isWaiting }
+            expect(window.screen.rate == 1, "after a stop: \(window.screen.rate)")
+            window.leave(.later)
+        }
+
+        // The last line of the video goes while it is heard: there is nothing to wait for, and V brings it back.
+        func nothing() async {
+            let window = await ready { ($0.keep, $0.opening, $0.openings) = ([3], [], []) }
+            window.select(.line(7))
+            press(window, 9, "v")
+            window.select(.line(1))
+            window.playOrPause(nil)
+            await until("it plays") { window.screen.isPlaying && !window.screen.isWaiting && window.screen.seconds > 0.6 }
+            press(window, 9, "v")
+            expect(window.run.seconds == 0 && !window.screen.isPlaying, "nothing is left, and nothing plays")
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            expect(!text(window).contains("Waiting for the drive…") && !window.screen.isWaiting, "and nothing is waited for: \(text(window))")
+            press(window, 9, "v")
+            window.playOrPause(nil)
+            await until("and it plays again: \(window.review.choices.on)") { window.screen.isPlaying && !window.screen.isWaiting && window.screen.seconds > 0.3 }
             window.leave(.later)
         }
 
@@ -1172,7 +1407,9 @@ import os
         }
         ReviewWindow.ejects = 2
         async let parts: [Void] = [place(), twice(), unseen()], others: [Void] = [teaser(), late()], more: [Void] = [onwards(), folded()], rest: [Void] = [back(), eject()], last: [Void] = [quick(), again(), meanwhile()]
+        async let new: [Void] = [similar(), glimpse()], newer: [Void] = [backwardsAfter(), early()], newest: [Void] = [ticking(), pace(), nothing()]
         _ = await (parts, others, more, rest, last)
+        _ = await (new, newer, newest)
     }
 
     /// Nothing that was changed is lost on the way out.

@@ -87,7 +87,7 @@ enum EditDialog {
         var options = EditOptions.remembered(style, minds: minds, picks: subject.picks.first), message: String?
         let offered = options.mind
         while true {
-            let screen = Screen(style, subject, options, minds: minds, message: message)
+            let screen = Screen(style, subject, options, minds: minds, offered: offered, message: message)
             NSApp.activate(ignoringOtherApps: true)
             let answer = screen.alert.answer(), isAgain = answer == screen.again
             guard isAgain || answer == screen.edit else { return nil }
@@ -188,8 +188,9 @@ enum EditDialog {
         private let example: String
         private static let width: CGFloat = 430
 
-        init(_ style: EditStyle, _ subject: Subject, _ options: EditOptions, minds: [EditJudge.Mind], last: EditJudge.Mind? = nil, standings: [EditJudge.Mind: EditJudge.Standing] = EditJudge.standings, message: String?) {
-            (self.minds, self.standings, self.subject, began) = (minds, standings, subject, options.mind)
+        /// `offered` is who was to decide when the window came up first. It comes up again when a level is wrong.
+        init(_ style: EditStyle, _ subject: Subject, _ options: EditOptions, minds: [EditJudge.Mind], offered: EditJudge.Mind? = nil, last: EditJudge.Mind? = nil, standings: [EditJudge.Mind: EditJudge.Standing] = EditJudge.standings, message: String?) {
+            (self.minds, self.standings, self.subject, began) = (minds, standings, subject, offered ?? options.mind)
             let kept = subject.picks.first
             example = "Optional, for example: keep the whole \(style == .vlog ? "talk at the bus stop" : "battery test")"
             func box(_ title: String, _ on: Bool) -> NSButton {

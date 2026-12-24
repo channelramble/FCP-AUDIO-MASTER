@@ -99,9 +99,12 @@ final class ReviewApp: NSObject, NSApplicationDelegate {
     nonisolated static func closes(_ call: String) -> Bool { call.split(separator: "\n").contains("close") }
 
     nonisolated static func spot(in call: String) -> EditReview.Spot? {
-        let words = call.split(separator: "\n").last?.split(separator: " ", maxSplits: 2) ?? []
-        guard words.count == 3, let second = Double(words[1]) else { return nil }
-        return .init(media: String(words[2]), second: second)
+        // Of several calls that are read in one go, the last one that names a place.
+        for line in call.split(separator: "\n").reversed() {
+            let words = line.split(separator: " ", maxSplits: 2)
+            if words.count == 3, let second = Double(words[1]) { return .init(media: String(words[2]), second: second) }
+        }
+        return nil
     }
 
     private func show() {

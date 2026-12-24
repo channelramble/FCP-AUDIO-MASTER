@@ -28,6 +28,8 @@ struct ReviewList: Equatable {
     var search = ""
     /// The lines of the gaps that are open. All of them, so that what is left of a gap stays open when a line in its middle comes back.
     var open = Set<Int>()
+    /// The lines that came back out of a gap and were taken out again.
+    var kept = Set<Int>()
 
     // MARK: Rows
 
@@ -39,7 +41,7 @@ struct ReviewList: Equatable {
             var out = Self.hasTeaser(review) ? [Item.teaser] : []
             let gaps = gaps(review)
             for row in review.rows.indices {
-                if let gap = gaps[row] { out.append(.gap(row)); if open.contains(row) { out += gap.map(Item.line) } } else if Self.isListed(review, row) { out.append(.line(row)) }
+                if let gap = gaps[row] { out.append(.gap(row)); if open.contains(row) { out += gap.map(Item.line) } } else if isListed(review, row) { out.append(.line(row)) }
             }
             return out
         case .looks: return review.places.indices.flatMap { [Item.reason($0)] + review.places[$0].rows.map(Item.line) }
@@ -49,7 +51,7 @@ struct ReviewList: Equatable {
     }
 
     /// What is in the video has a row of its own. So has what the editor has taken out: it stays where it was, so that it can be put back.
-    private static func isListed(_ review: EditReview, _ row: Int) -> Bool { review.isOn(row) || review.picks.on[row] }
+    private func isListed(_ review: EditReview, _ row: Int) -> Bool { review.isOn(row) || review.picks.on[row] || kept.contains(row) }
 
     /// The lines that went between two that are listed, clip by clip, under the first of them. A gap with nothing in it that somebody may
     /// want back is not there at all, unless it was opened before.
@@ -57,7 +59,7 @@ struct ReviewList: Equatable {
         var out = [Int: [Int]](), gone = [Int](), isShown = false
         func fold() { if isShown, let first = gone.first { out[first] = gone }; (gone, isShown) = ([], false) }
         for row in review.rows.indices {
-            guard !Self.isListed(review, row) else { fold(); continue }
+            guard !isListed(review, row) else { fold(); continue }
             if isShown, let last = gone.last, review.rows[last].recording != review.rows[row].recording { fold() }
             gone.append(row)
             if review.matters[row] || open.contains(row) { isShown = true }

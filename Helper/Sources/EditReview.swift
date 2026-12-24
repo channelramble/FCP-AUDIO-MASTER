@@ -466,11 +466,11 @@ struct EditReview {
             return own.first.map { $0.recording == first.recording && $0.end == first.end && $0.first <= first.first } == true && zip(own, rest).dropFirst().allSatisfy { ($0.recording, $0.first, $0.end) == $1 }
         }
 
-        /// The row that is heard at a moment. Before the first line it is none.
+        /// The row that is heard at a moment. In the teaser it is none. Without one, the breath before the first line belongs to that line.
         func row(at moment: Double) -> Int? {
             var low = 0, high = order.count
             while low < high { let middle = (low + high) / 2; if order[middle].begin <= moment { low = middle + 1 } else { high = middle } }
-            return low == 0 ? nil : order[low - 1].row
+            return low > 0 ? order[low - 1].row : pieces.contains(where: \.isOpening) ? nil : order.first?.row
         }
     }
 

@@ -676,6 +676,11 @@ import AppKit
             let told = EditDialog.Screen(.tech, own, kept, minds: [.claude, .own], message: why)
             expect(told.alert.informativeText.hasPrefix(why ?? "-") && told.note.stringValue == "Keep the test" && told.alert.window.initialFirstResponder === told.note && returns(told) == new, "asked once more, at the note: \(returns(told))")
             expect(last.read(EditOptions()).1 == nil, "and a new cut takes it")
+            // Somebody else is to decide, and a level was wrong: the window that comes up once more still knows that this means a new cut.
+            for (mind, button) in [(EditJudge.Mind.own, new), (.claude, titles[0])] {
+                let twice = EditDialog.Screen(.tech, own, EditOptions(mind: mind), minds: [.claude, .own], offered: .claude, message: "The speech level cannot be more than 8 dB under the limiter.")
+                expect(returns(twice) == button, "\(found), once more with \(mind): \(returns(twice))")
+            }
             // The rules on this Mac read no note, so there is none for them.
             let local = EditDialog.Screen(.tech, own, EditOptions(mind: .own, note: "Keep the test"), minds: [.claude, .own], message: nil)
             expect(returns(local) == titles[0] && local.read(EditOptions(), opens: true).1 == nil, "a note nobody reads: \(returns(local))")

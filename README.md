@@ -77,11 +77,11 @@ Choosing the command again while it runs says how far it is, and choosing it onc
 
 The window comes up by itself and leaves the keyboard with whatever you are doing. It has a place in the Dock while it is open. Nothing in it has to be touched, and nothing waits for it: captions and balances work meanwhile, and Final Cut is not needed for playing.
 
-- **The Video** is the script of the video as it is now, with its length at the top left. What went lies folded where it was: open it to have a line back. **Worth a Look** lists only the places where the decision was close: lines that went though they were said only once, close calls that stayed, two lines that say nearly the same, and private things said aloud. **Other Takes** lists only what was said more than once. **Everything** has every line and every shot in it. The search finds words in any take.
+- **The Video** is the script of the video as it is now, with its length at the top left. What went lies folded where it was: open it to have a line back. **Worth a Look** lists only the places where the decision was close: lines that went though they were said only once, close calls that stayed, two lines that say nearly the same, and private things said aloud. Its number is how many are still open. **Other Takes** lists only what was said more than once. **Everything** has every line and every shot in it. The search finds words in any take.
 - **Takes** of the line you are at stand beside the list in the order they were said, false starts below them. Click one, or press ← or →, and it is in the video and plays with what comes before and after it.
 - **The teaser** is the first row. Choose another one, none, or any line of the video.
 - **Pauses** at the bottom sets the pace of the whole video: shorter ones make it tighter, longer ones let it breathe.
-- **Everything plays as it will be cut**, across all clips and at one loudness. The project makes it better still: bleeps, captions, the fade out of the teaser and the exact voice level come with it.
+- **Everything plays as it will be cut**, across all clips and at one loudness. A few things come only with the project: bleeps, captions, the look and the fade of the teaser, the exact voice level, Voice Isolation and the channels you had chosen.
 - **Every change is kept at once.** Close the window with **Later** whenever you like. Choose Edit Tech on the same clips again, and the window at the start offers **Open Last Picks**. Picks are kept for a month after you last touched them.
 - **Changed your mind in Final Cut?** Stop at the line in the finished project, or select its clip, also one that is switched off, and choose Edit Tech there. **Open Last Picks** opens the picks as that project was made from them, at that line. Change it and press Make Project once more: the new project lies beside the first one, and nobody is asked again.
 
@@ -90,14 +90,18 @@ The window comes up by itself and leaves the keyboard with whatever you are doin
 | Space | Play or stop |
 | J K L | Backwards, stop, play and faster |
 | ↑ ↓ | The line before, the next line |
-| V | Take the line out, or put it back |
-| ← → | The take before, the next take |
-| ⇥ or ↩ | This place is fine, on to the next one worth a look (⇧⇥ goes back) |
+| V | Take the line out, or put it back. ⌫ only takes out |
+| ← → | The take before, the next take. With ⇧ also the false starts |
+| ⇥ | This place is fine, on to the next one worth a look. One you have just come to in the list is played first. ⇧⇥ goes back |
+| ↩ | At a place worth a look the same as ⇥ |
 | T | Use the line as the teaser |
-| / | Hear only this line, with a little around it |
+| / | Hear this line, with a little of what comes before and after it |
 | ⌘Z ⇧⌘Z | Undo and redo |
 | ⌘F | Find words |
+| ⌘1 to ⌘4 | The four lists |
 | ⌘↩ | Make Project |
+
+While it plays, the keys are for the line you hear, or have just heard. Everything is in the menus as well, also the parts of a long line and the pauses.
 
 You would rather have the project straight away? Take the check mark off **Show me the picks before the project is made** in the window at the start. The picks are kept then too.
 
@@ -123,7 +127,7 @@ Only what is installed and signed in can be chosen; one that is not signed in or
 
 ### How good is it
 
-The two styles are the author's own, learned from the raw footage of thirteen desk videos and four vlogs laid beside what became of them. Four of the desk videos were kept back until the rules were written. Laid over the author's own cuts of those four, 87 to 92 % of the cut that Claude or ChatGPT makes is the same. ChatGPT takes two or three times as long for it. The rules on this Mac reach 88 % when each video is left out of what they learn from, but they understand nothing of what is said. Vlogs are far more a matter of taste: about 74 %, and there the window with the picks is worth the time.
+The two styles are the author's own, learned from the raw footage of thirteen desk videos and four vlogs laid beside what became of them. Four of the desk videos were kept back until the rules were written. Laid over the author's own cuts of those four, 87 to 92 % of Claude's cut is the same, and 84 to 90 % of ChatGPT's, which takes two or three times as long for it. Over eleven desk videos that ChatGPT cut from beginning to end it was 76 to 94 %, and 88 in the middle. The rules on this Mac reach 88 % when each video is left out of what they learn from, but they understand nothing of what is said. Vlogs are far more a matter of taste: 64 to 77 %, and there the window with the picks is worth the time.
 
 So it is a first cut, not a finished video. What it mostly gets wrong are lines that could go either way: where it calls a decision close, the author had decided otherwise nearly every second time. Those are the places the window lists under **Worth a Look**.
 

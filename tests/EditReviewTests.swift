@@ -511,7 +511,13 @@ import AppKit
         expect(review.pieces().last.map { $0.recording == 1 && $0.frames == 300 && $0.phrases.isEmpty } == true, "a whole shot without a word: \(review.pieces().map { "\($0.recording): \($0.first)-\($0.end)" })")
         let run = review.run()
         expect(run.begins.map { $0 != nil } == [true, false, true, false, true, false] && run.order.map(\.row) == [0, 2, 4] && abs(run.seconds - review.seconds) < 0.001, "where they begin: \(run.begins)")
-        expect(run.row(at: 0) == nil && run.row(at: (run.begins[2] ?? 0) + 0.1) == 2 && run.row(at: 1000) == 4, "what is heard: \(run.order)")
+        expect(run.row(at: 0) == 0 && run.row(at: (run.begins[2] ?? 0) + 0.1) == 2 && run.row(at: 1000) == 4, "what is heard, and the breath before the first line belongs to it: \(run.order)")
+        var glimpse = review
+        glimpse.open(with: [2])
+        let begin = glimpse.run().order.first?.begin ?? 0
+        expect(begin > 1 && glimpse.run().row(at: 0) == nil && glimpse.run().row(at: begin - 0.01) == nil && glimpse.run().row(at: begin) == 0, "in the teaser it is no line: \(begin)")
+        for row in review.rows.indices { glimpse.set([row], isOn: false) }
+        expect(glimpse.run().row(at: 0) == nil && glimpse.run().seconds == 0, "nothing at all: \(glimpse.run().order)")
         // One that went, as if it was back. The review stays as it is.
         expect(review.run(with: [5]).begins[5] != nil && !review.isOn(5) && review.run(with: [0]).begins == run.begins, "with one that went")
         expect(review.pieces(of: 1).first.map { $0.frames >= 240 } == true && review.pieces(of: 5).first?.recording == 2 && review.pieces(of: 0).first?.phrases == [1], "each by itself")
