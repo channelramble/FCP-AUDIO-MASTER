@@ -1,7 +1,7 @@
 import AppKit
 
 /// Where the new project goes: a library, and an event in it.
-struct EditHome: Equatable {
+struct EditHome: Equatable, Codable {
     var library: URL
     /// The event's name, which is that of its folder too.
     var event: String

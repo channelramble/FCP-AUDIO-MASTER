@@ -13,7 +13,7 @@ import os
 /// names of the clips and the editor's note. No sound, no picture. Without such a tool, or when the editor wants nothing to
 /// leave the Mac, `EditModel` decides.
 enum EditJudge {
-    enum Mind: String, CaseIterable {
+    enum Mind: String, CaseIterable, Codable {
         case claude, codex, own
 
         /// As the window names it.

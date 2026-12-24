@@ -156,7 +156,7 @@ struct EditSound {
 }
 
 /// A run of sound between two pauses, with what is said in it. The unit in which a cut is decided.
-struct EditPhrase: Equatable {
+struct EditPhrase: Equatable, Codable {
     /// Counted over the whole shoot, from 1. This is the number the transcript shows.
     var id: Int
     /// The recording it is in, counted from 0.

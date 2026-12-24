@@ -1,7 +1,7 @@
 import AppKit
 
 /// The two levels a voices balance works to, as Final Cut's meters show them.
-struct BalanceLevels: Equatable {
+struct BalanceLevels: Equatable, Codable {
     /// Where the main speech of every clip should sit, in dB.
     var speech = -5.5
     /// The limiter: nothing may go above this, in dB.

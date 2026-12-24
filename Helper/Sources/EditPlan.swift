@@ -1,7 +1,7 @@
 import Foundation
 
 /// The two ways the author cuts, learned from their raw footage laid beside their finished videos.
-enum EditStyle: String, CaseIterable {
+enum EditStyle: String, CaseIterable, Codable {
     /// Alone at the desk with a device: every line said until it is right, and only the last good one stays.
     case tech
     /// Out with friends: nothing is said twice, and whole moments stay or go.
@@ -11,7 +11,7 @@ enum EditStyle: String, CaseIterable {
 }
 
 /// What was decided about a shoot, in phrase numbers.
-struct EditDecision: Equatable {
+struct EditDecision: Equatable, Codable {
     /// The phrases that are in the video. Numbers of wordless sounds may be among them.
     var keep = Set<Int>()
     /// Finished lines that were said only once and are cut all the same, with the reason. These are the ones worth a second look.
@@ -27,10 +27,26 @@ struct EditDecision: Equatable {
     var unsure = Set<Int>()
     /// What stays and says something in public that may be meant for nobody: an address, a phone number, a full name.
     var careful = [Cut]()
+    /// Takes that were chosen by hand: the phrase, and the one in whose place it stands. Everything else is in the order it was
+    /// shot in.
+    var moved = [Int: Int]()
+    /// Stretches of the footage in which nobody speaks and that were put into the video by hand.
+    var shots = [Shot]()
+    /// Clips without sound that were taken out by hand. The others are in the video as a whole.
+    var dropped = Set<Int>()
+    /// The phrases the editor has decided about in person. Nobody has to be told that they went.
+    var byHand = Set<Int>()
+    /// Other takes of lines that are in the video (`EditTakes.lines`). They were said more than once, whatever a look at the words nearby
+    /// says.
+    var retakes = Set<Int>()
 
-    struct Cut: Equatable {
+    struct Cut: Equatable, Codable {
         var ids: [Int]
         var why: String
+    }
+    struct Shot: Equatable, Codable {
+        var recording: Int
+        var stretch: EditStretch
     }
 
     /// Takes out what the reports would only be longer for. An answer once called half of all lines a close call, and listed
@@ -53,7 +69,7 @@ struct EditDecision: Equatable {
     /// passes over one in four. Of the lines Claude and Codex had named in 34 answers the author had kept 28 in 100, of these 16,
     /// and of everything else that went 5.
     func unnamed(_ phrases: [EditPhrase]) -> [Int] {
-        let spoken = phrases.filter { !$0.isSilent }, again = EditWords.again(spoken.map { EditWords.plain($0.text) }), named = Set(once.flatMap(\.ids))
+        let spoken = phrases.filter { !$0.isSilent }, again = EditWords.again(spoken.map { EditWords.plain($0.text) }), named = byHand.union(retakes).union(once.flatMap(\.ids))
         return spoken.enumerated().filter { index, phrase in
             // One that breaks off is a false start, whatever comes after it.
             !keep.contains(phrase.id) && !named.contains(phrase.id) && phrase.words.count >= 4 && (again[index]?.share ?? 0) < 0.5 && !["-", "–", "...", "…"].contains(where: phrase.text.hasSuffix)
@@ -104,6 +120,15 @@ struct EditRhythm: Equatable {
     static func of(_ style: EditStyle) -> EditRhythm {
         style == .tech ? EditRhythm(pause: 0.85) : EditRhythm(pause: 1.8, lead: 0.1, tail: 0.2, ending: 1, shot: 4)
     }
+
+    /// The same for whoever wants it tighter or looser than usual.
+    static func of(_ style: EditStyle, _ pauses: EditReview.Pauses) -> EditRhythm {
+        var rhythm = of(style)
+        let share = pauses == .usual ? 1 : pauses == .short ? 0.5 : 1.7
+        rhythm.pause *= share
+        (rhythm.held, rhythm.filled) = (max(rhythm.pause, rhythm.held * min(1, share)), max(rhythm.pause, rhythm.filled * share))
+        return rhythm
+    }
 }
 
 /// A stretch of a recording as it goes into the new project.
@@ -121,8 +146,20 @@ struct EditPiece: Equatable {
     var isOpening = false
     /// A word that is not to be heard: the piece is silent, with a tone over it.
     var isBleeped = false
+    /// Where in the footage the line was that it stands in for, when somebody chose another take of it.
+    var stands: Spot?
 
     var frames: Int { end - first }
+    /// Its place in the video, as a place in the footage. The pieces are in this order.
+    var spot: Spot { stands ?? Spot(recording: recording, frame: Double(first)) }
+
+    /// A moment of the footage: a recording, and a frame of it counted like those of a piece.
+    struct Spot: Comparable {
+        var recording: Int
+        var frame: Double
+
+        static func < (one: Spot, other: Spot) -> Bool { (one.recording, one.frame) < (other.recording, other.frame) }
+    }
 }
 
 /// Words that get a tone, as the author does it: slurs wherever they are said, and the F-word in the teaser only, where
@@ -190,25 +227,78 @@ enum EditPlanner {
     /// Lines that follow each other stay joined over a short pause, and are parted where something that was said between
     /// them goes. With `leaveCuts`, what goes stays in the timeline switched off, line by line, without the silence, and so do
     /// longer stretches in which nobody speaks (`EditRhythm.shot`).
+    ///
+    /// A take that was chosen by hand stands where the one it replaces was (`EditDecision.moved`), whatever was shot in between.
     static func pieces(_ shoot: EditShoot, phrases: [EditPhrase], decision: EditDecision, rhythm: EditRhythm, leaveCuts: Bool = false) -> [EditPiece] {
-        let said = Dictionary(grouping: phrases, by: \.recording), last = phrases.last { decision.keep.contains($0.id) && !$0.isSilent }?.id
+        let (moved, last) = moved(phrases, decision)
+        var rest = decision
+        rest.keep.subtract(moved.joined())
+        var out = cut(shoot, phrases, rest, rhythm, leaveCuts: leaveCuts, last: last, elsewhere: Set(moved.joined()))
+        guard !moved.isEmpty else { return out }
+        let known = Dictionary(phrases.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        for lines in moved {
+            var only = decision
+            only.keep = Set(lines)
+            // The clips without sound come whole every time, and are there already.
+            for var piece in cut(shoot, phrases, only, rhythm, last: last, isMoved: true) where !piece.phrases.isEmpty {
+                guard let place = piece.phrases.lazy.compactMap({ decision.moved[$0].flatMap { known[$0] } }).first else { continue }
+                piece.stands = .init(recording: place.recording, frame: shoot.place(of: place.stretch.start, in: place.recording))
+                out.insert(piece, at: out.firstIndex { $0.spot > piece.spot } ?? out.count)
+            }
+        }
+        return out
+    }
+
+    /// The lines that are not in the order they were shot in, as rows that follow each other in the video as they do in the
+    /// footage, and the last line that is spoken in the video.
+    private static func moved(_ phrases: [EditPhrase], _ decision: EditDecision) -> (rows: [[Int]], last: Int?) {
+        let kept = phrases.filter { decision.keep.contains($0.id) }
+        guard kept.contains(where: { decision.moved[$0.id] != nil }) else { return ([], kept.last { !$0.isSilent }?.id) }
+        func place(_ id: Int) -> Int { decision.moved[id] ?? id }
+        let order = kept.map(\.id).sorted { (place($0), $0) < (place($1), $1) }, spoken = Set(kept.filter { !$0.isSilent }.map(\.id))
+        func comes(_ one: Int, before id: Int) -> Bool { (place(one), one) < (place(id), id) }
+        // One for which nothing that stays was shot in between is where it belongs as it is.
+        var away = Set(order.filter { id in decision.moved[id] != nil && order.contains { $0 != id && spoken.contains($0) && ($0 < id) != comes($0, before: id) } })
+        // Unless one that stands elsewhere would come between: of two lines in a row that both have an earlier take, either both are
+        // moved or none.
+        while let next = order.first(where: { id in decision.moved[id] != nil && !away.contains(id) && away.contains { spoken.contains($0) && ((place($0), $0) < (id, id)) != comes($0, before: id) } }) { away.insert(next) }
+        var rows = [[Int]](), before: Int?
+        for id in order {
+            defer { before = id }
+            guard away.contains(id) else { continue }
+            if let before, before < id, rows.last?.last == before { rows[rows.count - 1].append(id) } else { rows.append([id]) }
+        }
+        return (rows, order.last(where: spoken.contains))
+    }
+
+    /// The pieces of the lines that stay, in the order of the recordings. `last` ends the video. Lines in `elsewhere` are in it too,
+    /// at another place, so they part what is around them and are not left here a second time. For lines that are `isMoved` themselves
+    /// the shots without words do the same.
+    private static func cut(_ shoot: EditShoot, _ phrases: [EditPhrase], _ decision: EditDecision, _ rhythm: EditRhythm, leaveCuts: Bool = false, last: Int?, elsewhere: Set<Int> = [], isMoved: Bool = false) -> [EditPiece] {
+        let said = Dictionary(grouping: phrases, by: \.recording)
         var out = [EditPiece]()
         for (index, recording) in shoot.recordings.enumerated() {
             let own = said[index] ?? [], parts = shoot.parts(of: index).filter { !$0.isEmpty }
             func whole(isOn: Bool) -> [EditPiece] { parts.map { EditPiece(recording: index, first: $0.lowerBound, end: $0.upperBound, isOn: isOn, phrases: []) } }
             // Nothing to go by. It stays whole.
-            if recording.isMute { out += whole(isOn: true); continue }
+            if recording.isMute {
+                if !decision.dropped.contains(index) { out += whole(isOn: true) } else if leaveCuts { out += whole(isOn: false) }
+                continue
+            }
             var found = [EditPiece]()
             for part in parts {
-                let lines = lines(own, in: part, of: shoot, decision), kept = runs(lines, in: part, rhythm, fps: shoot.fps, last: last)
-                func piece(_ run: Run, isOn: Bool) -> EditPiece { EditPiece(recording: index, first: run.first, end: run.end, isOn: isOn, phrases: run.lines.map(\.id), begins: run.lines.map { Int($0.start) }) }
+                let lines = lines(own, of: index, in: part, of: shoot, decision, withShots: !isMoved), kept = runs(lines, in: part, rhythm, fps: shoot.fps, last: last)
+                func piece(_ run: Run, isOn: Bool) -> EditPiece {
+                    let said = run.lines.filter { $0.id > 0 }
+                    return EditPiece(recording: index, first: run.first, end: run.end, isOn: isOn, phrases: said.map(\.id), begins: said.map { Int($0.start) })
+                }
                 found += kept.map { piece($0, isOn: true) }
                 guard leaveCuts else { continue }
                 // What goes, in the room the kept pieces leave. So nothing said is missing, and nothing is there twice.
                 for (low, high) in zip([part.lowerBound] + kept.map(\.end), kept.map(\.first) + [part.upperBound]) where high > low {
                     let gone = lines.filter { !$0.stays }.compactMap { line -> Line? in
                         var line = line
-                        (line.start, line.end, line.stays) = (max(line.start, Double(low)), min(line.end, Double(high)), true)
+                        (line.start, line.end, line.stays) = (max(line.start, Double(low)), min(line.end, Double(high)), !elsewhere.contains(line.id))
                         return line.end - line.start < 0.5 ? nil : line
                     }
                     let apart = EditRhythm(pause: 0.8, lead: 0.08, tail: 0.12, shortest: rhythm.shortest, ending: 0)
@@ -218,8 +308,9 @@ enum EditPlanner {
             found.sort { $0.first < $1.first }
             // A shot in which nobody speaks has no lines to leave. Without it nothing in the timeline would say that there was one.
             if leaveCuts, found.isEmpty, own.allSatisfy(\.isSilent) { found = whole(isOn: false) } else if leaveCuts, rhythm.shot < .infinity {
+                let away = own.filter { elsewhere.contains($0.id) }.map { (first: Int(shoot.place(of: $0.stretch.start, in: index)), end: Int(shoot.place(of: $0.stretch.end, in: index).rounded(.up))) }
                 for part in parts {
-                    let there = found.filter { part.contains($0.first) }
+                    let there = (found.map { (first: $0.first, end: $0.end) } + away.filter { place in part.contains(place.first) }).filter { part.contains($0.first) }.sorted { $0.first < $1.first }
                     for (low, high) in zip([part.lowerBound] + there.map(\.end), there.map(\.first) + [part.upperBound]) where Double(high - low) >= rhythm.shot * shoot.fps {
                         found.append(EditPiece(recording: index, first: low, end: high, isOn: false, phrases: []))
                     }
@@ -232,8 +323,8 @@ enum EditPlanner {
     }
 
     /// The phrases of a recording that lie in a part of it: what is said, and the noises that stay. Words that go part the lines
-    /// around them. Any other noise goes or stays with the pause it is in.
-    private static func lines(_ own: [EditPhrase], in part: Range<Int>, of shoot: EditShoot, _ decision: EditDecision) -> [Line] {
+    /// around them. Any other noise goes or stays with the pause it is in. A shot that was put in is a line without a number.
+    private static func lines(_ own: [EditPhrase], of recording: Int, in part: Range<Int>, of shoot: EditShoot, _ decision: EditDecision, withShots: Bool) -> [Line] {
         let low = Double(part.lowerBound), high = Double(part.upperBound), fps = shoot.fps
         var out = [Line](), silence = 0.0, reached: Double?
         for phrase in own {
@@ -247,7 +338,11 @@ enum EditPlanner {
             silence = 0
             out.append(line)
         }
-        return out
+        let shots = decision.shots.filter { $0.recording == recording }.compactMap { shot -> Line? in
+            let start = max(low, shoot.place(of: shot.stretch.start, in: recording)), end = min(high, shoot.place(of: shot.stretch.end, in: recording))
+            return end - start >= 1 ? Line(id: 0, start: start, end: end, stays: withShots) : nil
+        }
+        return shots.isEmpty ? out : (out + shots).sorted { $0.start < $1.start }
     }
 
     /// The lines that stay, as pieces with a little air on both sides: whole frames, inside `room`, none over another.
@@ -323,6 +418,9 @@ enum EditPlanner {
         guard !opening.isEmpty, let first = pieces.firstIndex(where: \.isOn) else { return opening + pieces }
         return Array(pieces[..<first]) + opening + Array(pieces[first...])
     }
+
+    /// Whether a teaser is as short as one has to be: twelve seconds at most.
+    static func isGlimpse(_ opening: [EditPiece], _ shoot: EditShoot) -> Bool { Double(opening.reduce(0) { $0 + $1.frames }) / shoot.fps <= 12 }
 
     /// The teaser: a copy of the chosen lines, to stand before everything else. Lines from one recording that follow each
     /// other are one piece.

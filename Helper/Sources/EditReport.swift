@@ -58,7 +58,7 @@ struct EditReport {
             // A line with a gap in the footage is in two pieces. It begins in the first.
             if own == nil, isIn(piece) { own = starts[index] + min(max(0, Int(frame.rounded()) - piece.first), piece.frames - 1) }
             // Not rounded: a scrap can be over within the frame in which the line after it begins.
-            if (piece.recording, Double(piece.first)) < (recording, frame) { cut = starts[index] + piece.frames }
+            if piece.spot < EditPiece.Spot(recording: recording, frame: frame) { cut = starts[index] + piece.frames }
         }
         return shown(own ?? cut)
     }

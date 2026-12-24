@@ -1,7 +1,7 @@
 import AppKit
 
 /// What the editor chose in the window an edit starts with.
-struct EditOptions: Equatable {
+struct EditOptions: Equatable, Codable {
     var mind = EditJudge.Mind.own
     /// A copy of the best moment at the very start.
     var opening = true
@@ -12,8 +12,12 @@ struct EditOptions: Equatable {
     var leaveCuts = false
     /// Captions for voices that are hard to hear.
     var captions = false
+    /// Show the picks in a window before the project is made (`ReviewWindow`).
+    var review = true
     /// A word to whoever decides, about this one video.
     var note = ""
+    /// Not a new cut but the last one of this footage once more, with what the editor had made of it.
+    var again = false
 
     /// Who decided in the last edit of this kind. Each kind has its own answer: an Edit Vlog has to ask somebody, and until this
     /// was kept apart, whoever keeps their tech videos on this Mac found Claude chosen the next time.
@@ -54,6 +58,8 @@ enum EditDialog {
         var left: [(what: String, count: Int)]
         /// A guess at how long it will take, in seconds.
         var takes: Double
+        /// The last cut of the same footage, if it is still there.
+        var last: EditReviews.Last?
     }
 
     /// Asks. Nil when the editor cancels.

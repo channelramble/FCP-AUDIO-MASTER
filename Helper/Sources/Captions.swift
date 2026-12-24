@@ -1,7 +1,7 @@
 import Foundation
 
 /// One recognized word with its position in the media file, in seconds.
-struct SpokenWord: Equatable {
+struct SpokenWord: Equatable, Codable {
     var text: String
     var start: Double
     var end: Double

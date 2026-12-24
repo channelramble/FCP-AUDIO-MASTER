@@ -128,7 +128,10 @@ final class CaptionService: NSObject, NSApplicationDelegate {
         sawEditor = FinalCut.running != nil
         watchEditor()
         // What an edit heard is kept for a month, also when no other edit follows.
-        DispatchQueue.global(qos: .utility).async { EditListener.tidy() }
+        DispatchQueue.global(qos: .utility).async {
+            EditListener.tidy()
+            EditReviews().tidy()
+        }
         var arguments = Array(CommandLine.arguments.dropFirst())
         if let index = arguments.firstIndex(of: "--status"), index + 1 < arguments.count {
             statusFile = URL(fileURLWithPath: arguments[index + 1])

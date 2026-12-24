@@ -6,6 +6,9 @@ import os
 /// Final Cut is needed twice, for a few seconds each: to copy the clips at the beginning, and to take in the new project at
 /// the end. In between the footage is listened to, the transcript goes to whoever decides, and the editor works on.
 ///
+/// When the picks are there, the editor may look them over (`ReviewWindow`). That can take a minute or a week, and no edit waits for
+/// it: this one puts everything down (`EditReviews`), opens the window and is over. The project is made by a second, short one.
+///
 /// So only those two turns and the window after the first are on the main thread. Final Cut waits for the helper whenever a
 /// command is chosen, and the captions and balances made meanwhile need that thread. For three hours of footage the steps
 /// around the question take up to half a second each, and a drive that was asleep takes seconds to say whether a file is there.
@@ -26,6 +29,11 @@ struct AIEdit {
     /// Whether something else still needs Whisper when the listening is over.
     var keepsWhisper: @MainActor () -> Bool = { false }
     var ask: @MainActor (EditStyle, EditDialog.Subject, [EditJudge.Mind]) -> EditOptions? = { EditDialog.ask($0, $1, minds: $2) }
+    /// Opens the window in which a cut that was put down is looked over. Nil where there is none: then the project is made at once.
+    var opensReview: (@MainActor (URL) -> Void)?
+    /// A cut that was looked over. The project is made of it, and nothing is read, asked or listened to.
+    var making: URL?
+    var reviews = EditReviews()
     /// Final Cut at the end of the edit.
     var editor = EditLibrary.Editor()
     /// For how many seconds nobody has touched the keyboard or the mouse.
@@ -73,6 +81,22 @@ struct AIEdit {
         var document: String
         /// What is wrong with the document, if anything is. Final Cut does not get it then.
         var mistake: String?
+        /// The editor has been through all of it before it was made.
+        var isLookedOver = false
+    }
+
+    /// What an edit knows once it is decided what stays. All that is left to do from here takes a minute or two.
+    struct Thought {
+        /// The shoot. A clip that could not be listened to counts as one without sound, and is among the `unheard`.
+        var shoot: EditShoot
+        /// What was heard, by the file's identifier.
+        var heard: [String: EditHearing]
+        var phrases: [EditPhrase]
+        var decision: EditDecision
+        /// Who decided, as the report names it.
+        var mind: String
+        var notes = [String]()
+        var unheard = [Int]()
     }
 
     @Sendable static func sinceInput() -> Double { CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: ~0)!) }
@@ -84,9 +108,31 @@ struct AIEdit {
         // Nobody may be at the Mac for most of it. One that goes to sleep stops listening, and loses the answer on its way.
         let awake = ProcessInfo.processInfo.beginActivity(options: .userInitiated, reason: style.title)
         defer { ProcessInfo.processInfo.endActivity(awake) }
-        let job: Job, copied: Data, result: Result
-        do { (job, copied) = try await prepare() } catch let error as CaptionError { throw CaptionError(Self.adapted(error.message)) }
-        do { result = try await make(job) } catch is CancellationError { throw CaptionError("\(style.title) stopped. Nothing was changed, and what was heard so far is kept.") }
+        if let making { return try await deliver(from: making) }
+        let job: Job, copied: Data, key: String?, last: EditReviews.Last?, result: Result
+        do { (job, copied, key, last) = try await prepare() } catch let error as CaptionError { throw CaptionError(Self.adapted(error.message)) }
+        do {
+            if job.options.again, let last {
+                try reviews.renew(last.folder, for: job, timeline: copied)
+                return try await look(over: last.folder, seconds: last.seconds)
+            }
+            var thought = try await think(job)
+            // Kept also when nobody wants to look now: after a look at the project in Final Cut there may be a take to change. A cut is
+            // not lost over a full disk, only that possibility.
+            if rehearsal == nil {
+                let (reviews, style, job) = (reviews, style, job), kept = thought
+                do {
+                    let (place, seconds) = try await Task.detached {
+                        let review = EditReview(kept.shoot, phrases: kept.phrases, decided: kept.decision, style: style)
+                        return (try reviews.keep(job, kept, review, style: style, timeline: copied, key: key), review.seconds)
+                    }.value
+                    if job.options.review, opensReview != nil { return try await look(over: place, seconds: seconds) }
+                } catch where !(error is CancellationError) {
+                    if job.options.review { thought.notes.append("The picks could not be saved, so there was no window to look them over: \(error.localizedDescription)") }
+                }
+            }
+            result = try await build(job, thought)
+        } catch is CancellationError { throw CaptionError("\(style.title) stopped. Nothing was changed, and what was heard so far is kept.") }
         guard let rehearsal else { return try await deliver(result, of: job) }
         try FileManager.default.createDirectory(at: rehearsal, withIntermediateDirectories: true)
         try copied.write(to: rehearsal.appendingPathComponent("timeline.archive"))
@@ -103,9 +149,35 @@ struct AIEdit {
             .reduce(said) { $0.replacingOccurrences(of: $1.0, with: $1.1) }
     }
 
-    /// Final Cut's first turn: what is selected, where it belongs, and what the editor wants done with it.
+    /// Opens the window in which the picks are looked over, and says so. Its first moment is not in the middle of a word somebody types,
+    /// nor over what another command is at: for half a minute it waits for a pause.
     @MainActor
-    private func prepare() async throws -> (job: Job, copied: Data) {
+    private func look(over place: URL, seconds: Double) async throws -> String {
+        var patience = 60
+        while isBusy() || (patience > 0 && idle() < 2) {
+            if !isBusy() { patience -= 1 }
+            try await Task.sleep(nanoseconds: 500_000_000)
+        }
+        try Task.checkCancellation()
+        opensReview?(place)
+        return "\(style.title): \(EditReport.clock(seconds)) picked. Look it over, or press Make Project."
+    }
+
+    /// Makes the project of a cut that was looked over, and hands it to Final Cut.
+    @MainActor
+    private func deliver(from place: URL) async throws -> String {
+        status("\(style.title): making the project from your picks…")
+        let reviews = reviews
+        let cut = try await Task.detached { try reviews.open(place) }.value
+        var result = try await build(cut.job, cut.thought, looked: cut.review)
+        result.isLookedOver = true
+        return try await deliver(result, of: cut.job)
+    }
+
+    /// Final Cut's first turn: what is selected, where it belongs, and what the editor wants done with it. `key` is the name cuts of
+    /// this footage are kept under, and `last` the newest of them.
+    @MainActor
+    private func prepare() async throws -> (job: Job, copied: Data, key: String?, last: EditReviews.Last?) {
         borrows(.reading)
         defer { borrows(nil) }
         let fcp = try FinalCut()
@@ -116,17 +188,17 @@ struct AIEdit {
         status("\(style.title): reading “\(fcp.projectName)”…")
         async let ready = EditJudge.ready()
         let (copied, isWhole) = try await copy(fcp)
-        var (job, takes) = try await look(at: copied, isWhole: isWhole, project: fcp.projectName, editor: fcp.process.processIdentifier, application: fcp.process.bundleURL, edition: fcp.process.bundleIdentifier)
+        var (job, takes, key, last) = try await look(at: copied, isWhole: isWhole, project: fcp.projectName, editor: fcp.process.processIdentifier, application: fcp.process.bundleURL, edition: fcp.process.bundleIdentifier)
         var minds = await ready
         // Stopped meanwhile: no window comes up for something that is over.
         try Task.checkCancellation()
         // What is decided on this Mac alone was learned from videos made at the desk. For a day out it would be a guess.
         if style == .vlog { minds.removeAll { $0 == .own } }
         guard !minds.isEmpty else { throw CaptionError(Self.nobody(EditJudge.standings)) }
-        let subject = EditDialog.Subject(name: job.name, clips: job.shoot.recordings.count, seconds: job.shoot.seconds, isWhole: isWhole, left: job.shoot.left, takes: takes)
+        let subject = EditDialog.Subject(name: job.name, clips: job.shoot.recordings.count, seconds: job.shoot.seconds, isWhole: isWhole, left: job.shoot.left, takes: takes, last: last)
         guard let options = ask(style, subject, minds) else { throw Cancelled() }
         job.options = options
-        return (job, copied)
+        return (job, copied, key, last)
     }
 
     /// Why Edit Vlog does not begin when there is nobody to ask, and what to do about it.
@@ -165,7 +237,7 @@ struct AIEdit {
 
     /// Reads the copy, finds the files and the place for the new project, and says how long the rest will take. Nothing in here
     /// needs the main thread.
-    private func look(at copied: Data, isWhole: Bool, project: String, editor: pid_t, application: URL?, edition: String?) async throws -> (job: Job, takes: Double) {
+    private func look(at copied: Data, isWhole: Bool, project: String, editor: pid_t, application: URL?, edition: String?) async throws -> (job: Job, takes: Double, key: String?, last: EditReviews.Last?) {
         let shoot = try EditShoot(clipboard: copied)
         guard !shoot.recordings.isEmpty || shoot.left.isEmpty else {
             throw CaptionError("There is nothing to cut in \(isWhole ? "this timeline" : "the selection"), only \(shoot.left.map { EditShoot.count($0.count, $0.what) }.joined(separator: ", ")). \(style.title) cuts video clips with sound in the main storyline.")
@@ -190,7 +262,9 @@ struct AIEdit {
         }
         let job = Job(project: project, shoot: shoot, files: files, home: home, name: EditLibrary.freeName(project, style, taken: EditLibrary.projects(in: home.folder)), options: EditOptions(),
                       form: EditLibrary.description(in: application), hasTitle: EditLibrary.hasTitle(for: edition))
-        return (job, Self.estimate(shoot, files: files, language: language))
+        // Without a window for it nobody could open the last cut again.
+        let key = EditReviews.key(style, shoot, files: files, language: language)
+        return (job, Self.estimate(shoot, files: files, language: language), key, opensReview == nil ? nil : reviews.last(key))
     }
 
     /// "the file of IMG_1", "the files of IMG_1, IMG_2, IMG_3 and 4 more clips".
@@ -234,12 +308,15 @@ struct AIEdit {
         }
         let place = try await Self.keep(result)
         let file = place.appendingPathExtension("fcpxml"), report = place.appendingPathExtension("txt")
-        defer { AudioBalance.open(report) }
+        // Somebody who has just been through every line does not need the list of them. When the project is not there it says why.
+        var isNews = !result.isLookedOver
+        defer { if isNews { AudioBalance.open(report) } }
         let length = "\(EditReport.clock(result.report.seconds)) from \(EditReport.clock(job.shoot.seconds))"
         let folder = place.deletingLastPathComponent(), shown = folder == EditReport.folder ? "Movies › AI Edits" : (folder.path as NSString).abbreviatingWithTildeInPath
 
         /// The project is not there. The report opens all the same, and says so at its top.
         func undelivered(_ why: String, _ what: String) -> String {
+            isNews = true
             let note = "NOT IN FINAL CUT YET: \(why) \(what)\nThe file: \(file.path)\n\(result.mistake.map { "The mistake: \($0)\n" } ?? "")\n"
             try? (note + result.report.text).write(to: report, atomically: true, encoding: .utf8)
             return "The cut is done (\(length)), but \(why) \(what)"
@@ -420,6 +497,7 @@ struct AIEdit {
         }
         // What was heard a month ago goes, also when there is nothing new to hear.
         EditListener.tidy()
+        reviews.tidy()
         guard !waiting.isEmpty else { return heard }
         /// The drive can be unplugged at any time. Without it every clip that is still to come would be in the video whole.
         func checkDrive(_ item: Item) throws {
@@ -489,23 +567,25 @@ struct AIEdit {
 
     // MARK: Making the cut
 
-    /// Everything between Final Cut's two turns. None of it holds up the main thread.
-    func make(_ job: Job) async throws -> Result {
+    /// Everything between Final Cut's two turns, when nobody looks the picks over. None of it holds up the main thread.
+    func make(_ job: Job) async throws -> Result { try await build(job, think(job)) }
+
+    /// Listens, asks, and knows what stays.
+    func think(_ job: Job) async throws -> Thought {
         // Read first: without it nothing can be decided, and that is better known before the listening than after.
         let mind = job.options.mind, guide = mind == .own ? "" : try EditJudge.guide(style, note: job.options.note)
         let heard = try await listen(job)
         try Task.checkCancellation()
         var shoot = job.shoot
-        var phrases = [EditPhrase](), sounds = [Int: EditSound](), notes = [String]()
+        var phrases = [EditPhrase](), notes = [String](), unheard = [Int]()
         for index in shoot.recordings.indices where !shoot.recordings[index].isMute {
             guard let hearing = heard[shoot.recordings[index].asset.identifier] else {
                 notes.append("“\(shoot.recordings[index].name)” could not be listened to and is in the video whole.")
                 shoot.recordings[index].isMute = true
+                unheard.append(index)
                 continue
             }
-            let sound = hearing.sound
-            sounds[index] = sound
-            phrases += EditPhrase.phrases(of: sound, words: hearing.spoken, recording: index, within: shoot.recordings[index].parts, ends: EditPhrase.ends(style), from: phrases.count + 1)
+            phrases += EditPhrase.phrases(of: hearing.sound, words: hearing.spoken, recording: index, within: shoot.recordings[index].parts, ends: EditPhrase.ends(style), from: phrases.count + 1)
         }
         guard phrases.contains(where: { !$0.isSilent }) else { throw CaptionError("No speech was found in these clips, so there is nothing to cut by.") }
 
@@ -513,12 +593,26 @@ struct AIEdit {
         var decision = try await decide(mind, guide: guide, transcript: transcript, text: text)
         try Task.checkCancellation()
         decision.tidy(phrases)
+        // Not with its lines named by the rules on this Mac: those were found the way this corrects.
+        if style == .tech { decision.retakes = EditTakes.retakes(phrases, decision, once: mind == .own ? [] : decision.once.map(\.ids)) }
+        // A teaser is a glimpse. One that runs on is a beginning told twice. It is only suggested then, as is one nobody asked for.
+        if !job.options.opening || !EditPlanner.isGlimpse(EditPlanner.opening(shoot, phrases: phrases, decision: decision, rhythm: .of(style)), shoot) {
+            decision.openings = (decision.opening + decision.openings).filter { decision.keep.contains($0) }
+            decision.opening = []
+        }
+        guard EditPlanner.pieces(shoot, phrases: phrases, decision: decision, rhythm: .of(style)).contains(where: \.isOn) else { throw CaptionError("Nothing would be left of these clips, so no project was made.") }
+        return Thought(shoot: shoot, heard: heard, phrases: phrases, decision: decision, mind: mind == .own ? "the rules on this Mac" : mind.title, notes: notes, unheard: unheard)
+    }
 
-        let rhythm = EditRhythm.of(style)
-        var opening = job.options.opening ? EditPlanner.opening(shoot, phrases: phrases, decision: decision, rhythm: rhythm) : []
-        // A teaser is a glimpse. One that runs on is a beginning told twice.
-        if Double(opening.reduce(0) { $0 + $1.frames }) / shoot.fps > 12 { opening = [] }
-        if job.options.opening, opening.isEmpty { notes.append(mind == .own ? "There is no teaser: the rules on this Mac cannot choose one." : "There is no teaser: no short moment stood out for one.") }
+    /// Makes the project of what stays: as it was decided, or as the editor has left it after looking it over.
+    func build(_ job: Job, _ thought: Thought, looked: EditReview? = nil) async throws -> Result {
+        let shoot = thought.shoot, phrases = thought.phrases, heard = thought.heard, mind = job.options.mind, decision = looked?.decision ?? thought.decision, rhythm = looked?.rhythm ?? .of(style)
+        let text = EditTranscript(recordings: shoot.recordings.map { .init(name: $0.name, seconds: $0.seconds) }, phrases: phrases).text
+        var notes = thought.notes, sounds = [Int: EditSound]()
+        for index in shoot.recordings.indices where !shoot.recordings[index].isMute { sounds[index] = heard[shoot.recordings[index].asset.identifier]?.sound }
+        let opening = EditPlanner.opening(shoot, phrases: phrases, decision: decision, rhythm: rhythm)
+        // Whoever has looked it over knows why there is none.
+        if job.options.opening, opening.isEmpty, looked == nil { notes.append(mind == .own ? "There is no teaser: the rules on this Mac cannot choose one." : "There is no teaser: no short moment stood out for one.") }
         let pieces = EditPlanner.joined(opening, EditPlanner.pieces(shoot, phrases: phrases, decision: decision, rhythm: rhythm, leaveCuts: job.options.leaveCuts))
         guard pieces.contains(where: { $0.isOn && !$0.isOpening }) else { throw CaptionError("Nothing would be left of these clips, so no project was made.") }
 
@@ -573,7 +667,7 @@ struct AIEdit {
         // One with a mistake stays here. The cut is not lost over it: the report still says what goes and what stays.
         var mistake: String?
         do { try EditLibrary.check(document, against: job.form) } catch { mistake = error.localizedDescription }
-        let report = EditReport(project: job.project, name: job.name, event: job.home.event, style: style, mind: mind == .own ? "the rules on this Mac" : mind.title, shoot: shoot, phrases: phrases, decision: decision, pieces: project.pieces, leaveCuts: job.options.leaveCuts, notes: notes)
+        let report = EditReport(project: job.project, name: job.name, event: job.home.event, style: style, mind: thought.mind, shoot: shoot, phrases: phrases, decision: decision, pieces: project.pieces, leaveCuts: job.options.leaveCuts, notes: notes)
         return Result(project: project, report: report, document: document, mistake: mistake)
     }
 
@@ -590,6 +684,7 @@ struct AIEdit {
         guard mind != .own else {
             say("deciding what stays…")
             var decision = try EditModel.decision(transcript.phrases, recordings: transcript.recordings)
+            decision.retakes = EditTakes.retakes(transcript.phrases, decision, once: [])
             decision.nameOnce(transcript.phrases)
             return decision
         }
@@ -676,7 +771,7 @@ struct AIEdit {
             } else { gone.append((first.recording, start, "Cut: “\(words(cut.ids, 14))”" + (cut.why.isEmpty ? "" : " – \(cut.why)"))) }
         }
         /// The piece that comes after such a place. The marker stands at its beginning.
-        func next(_ recording: Int, _ frame: Double) -> Int? { project.pieces.firstIndex { !$0.isOpening && ($0.recording, Double($0.first)) >= (recording, frame) } }
+        func next(_ recording: Int, _ frame: Double) -> Int? { project.pieces.firstIndex { !$0.isOpening && $0.spot >= EditPiece.Spot(recording: recording, frame: frame) } }
         // The shots the report names, unless they are there switched off. Thirty of them can come in a row, and with a marker for each the
         // last one would stand a second further on, over the next line. So those with one place have one marker.
         let shots = EditReport.wordless(project.shoot, phrases, project.pieces).named.filter { index in !project.pieces.contains { $0.recording == index } }
