@@ -6,7 +6,9 @@ import CoreImage
 /// how it plays across cuts, faster and backwards, what a change while it plays costs, and whether it lets go of the drive. For test
 /// copies only (`build-review-live.zsh`): their sound is off, and they take no focus.
 ///
-///     open -Wngj Live.app --args --live "<folder in …/FCP Audio Master/reviews>" /tmp/live.txt [front]
+///     open -Wngj Live.app --args --live "<folder in …/FCP Audio Master/reviews>" /tmp/live.txt [front] [hurry]
+///
+/// With `hurry` it only plays faster and faster, five times over, and says how long the film ever stood still.
 @MainActor
 final class LiveTest {
     private let folder: URL, out: URL, isFront: Bool
@@ -78,6 +80,7 @@ final class LiveTest {
         _ = await until(120) { window.isOpen }
         note(String(format: "all %d clips open after %.2f s, %d of them there, %d MB", Set(window.cut.job.files).count, now - opened, Set(window.sources.keys.map { window.cut.job.files[$0] }).count, memory))
         note("rows \(window.review.rows.count), places \(window.review.places.count), pieces \(window.run.pieces.filter(\.isOn).count), kinds of picture \(Set(window.sources.values.map(\.look)).count)")
+        if CommandLine.arguments.contains("hurry") { await hurry(); note("done, \(memory) MB"); return }
         await frames()
         await arrows()
         await playing()
@@ -161,6 +164,31 @@ final class LiveTest {
         }
     }
     private var dropped: Int { player.currentItem?.accessLog()?.events.reduce(0) { $0 + max(0, $1.numberOfDroppedVideoFrames) } ?? -1 }
+
+    private func hurry() async {
+        let on = window.review.rows.indices.filter(window.review.isOn).filter { window.items.contains(.line($0)) }
+        for round in 0..<5 {
+            window.quiet()
+            window.select(.line(on[on.count * (round + 1) / 7]))
+            _ = await settled()
+            window.playOrPause(nil)
+            _ = await until(5) { self.player.timeControlStatus == .playing }
+            var said = [String]()
+            for step in 0..<5 {
+                if step > 0 { window.faster(nil) }
+                let from = (now, player.currentTime().seconds)
+                var last = from, still = 0.0
+                while now - from.0 < 3 {
+                    await wait(0.01)
+                    let at = player.currentTime().seconds
+                    if at != last.1 { last = (now, at) } else { still = max(still, now - last.0) }
+                }
+                said.append(String(format: "%.1f×: %.2f×, still %.2f s", player.rate, (last.1 - from.1) / (now - from.0), still))
+            }
+            note("round \(round + 1): " + said.joined(separator: "; "))
+        }
+        window.quiet()
+    }
 
     private func speeds() async {
         let on = window.review.rows.indices.filter(window.review.isOn)
