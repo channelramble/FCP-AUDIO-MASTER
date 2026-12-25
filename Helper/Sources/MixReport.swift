@@ -33,7 +33,7 @@ enum MixReport {
         }
         if !unreadable.isEmpty {
             lines.append("Could not read the sound of: " + unreadable.prefix(10).joined(separator: ", ") + (unreadable.count > 10 ? " and \(unreadable.count - 10) more" : "")
-                         + ". The files are there. Either FCP Audio Master may not open their folder (System Settings › Privacy & Security › Files & Folders), or macOS cannot play them.")
+                         + ". The files are there. Either FCP Toolkit may not open their folder (System Settings › Privacy & Security › Files & Folders), or macOS cannot play them.")
         }
         return lines
     }

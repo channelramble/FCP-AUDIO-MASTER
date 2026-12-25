@@ -1,9 +1,8 @@
 import Foundation
 
 /// A plain record of when each caption was asked for and how long each step took, in
-/// ~/Library/Logs/FCP Audio Master.log. When captions are slow or do not start, this says where the time went.
+/// ~/Library/Logs/FCP Toolkit.log. When captions are slow or do not start, this says where the time went.
 enum CaptionLog {
-    private static let file = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask)[0].appendingPathComponent("Logs/FCP Audio Master.log")
     private static let stamp: DateFormatter = {
         let formatter = DateFormatter()
         formatter.dateFormat = "yyyy-MM-dd HH:mm:ss.SSS"
@@ -12,7 +11,7 @@ enum CaptionLog {
     private static var last = Date()
 
     static func note(_ text: String) {
-        let now = Date()
+        let now = Date(), file = Toolkit.log
         let line = "\(stamp.string(from: now))  +\(String(format: "%5.2f", now.timeIntervalSince(last))) s  \(text)\n"
         last = now
         // Kept small: past 300 KB the older half goes.

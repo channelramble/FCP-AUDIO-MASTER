@@ -63,5 +63,5 @@ for index, (name, tag, base, media_frames, fmt, tc, start_frames) in enumerate(p
         body.append(f'          <asset-clip ref="a{tag}{source}" offset="{t(position)}" start="{t(round(first * scale))}" duration="{t(frames)}" name="QA {clip} {tag}">{inner}</asset-clip>')
         position += frames
     body += ['        </spine>', '      </sequence>', '    </project>']
-out += ['  </resources>', f'  <event name="FCPAM {prefix}">'] + body + ['  </event>', '</fcpxml>']
+out += ['  </resources>', f'  <event name="Toolkit {prefix}">'] + body + ['  </event>', '</fcpxml>']
 print("\n".join(out))

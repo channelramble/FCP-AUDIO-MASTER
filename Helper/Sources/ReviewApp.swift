@@ -87,7 +87,7 @@ final class ReviewApp: NSObject, NSApplicationDelegate {
     /// last seconds is kept as well.
     private func goAlone() {
         guard let window else { Self.end(0) }
-        window.goSoon("FCP Audio Master had to start again, so this window closes. Your picks are kept: choose \(window.review.style.title) on the same clips to go on.")
+        window.goSoon("FCP Toolkit had to start again, so this window closes. Your picks are kept: choose \(window.review.style.title) on the same clips to go on.")
         DispatchQueue.main.asyncAfter(deadline: .now() + 7) { Self.end(0) }
     }
 
@@ -177,7 +177,7 @@ final class ReviewApp: NSObject, NSApplicationDelegate {
         parts.submenu = NSMenu(title: parts.title)
         parts.submenu?.delegate = window
         typealias Window = ReviewWindow
-        add("", [item("Hide FCP Audio Master", #selector(NSApplication.hide(_:)), "h"), item("Hide Others", #selector(NSApplication.hideOtherApplications(_:)), "h", [.command, .option]), .separator(),
+        add("", [item("Hide FCP Toolkit", #selector(NSApplication.hide(_:)), "h"), item("Hide Others", #selector(NSApplication.hideOtherApplications(_:)), "h", [.command, .option]), .separator(),
                  item("Close and Keep the Picks", #selector(Window.leaveForLater(_:)), "q")])
         add("Edit", [item("Undo", #selector(Window.undoChange(_:)), "z"), item("Redo", #selector(Window.redoChange(_:)), "z", [.command, .shift]), .separator(),
                      item("Cut", #selector(NSText.cut(_:)), "x"), item("Copy", #selector(NSText.copy(_:)), "c"), item("Paste", #selector(NSText.paste(_:)), "v"), item("Select All", #selector(NSText.selectAll(_:)), "a"), .separator(),

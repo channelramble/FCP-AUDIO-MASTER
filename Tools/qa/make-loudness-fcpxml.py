@@ -59,6 +59,6 @@ for name, amount, uniformity in plan:
         rows.append(f"{label}\t{position / 30:.3f}\t{frames / 30:.3f}\tcal-{name}.mov\t0.000\t{setting[0]}\t{setting[1]}\t")
     position += frames
 body += ['        </spine>', '      </sequence>', '    </project>']
-out += ['  </resources>', '  <event name="FCPAM Loudness">'] + body + ['  </event>', '</fcpxml>']
+out += ['  </resources>', '  <event name="Toolkit Loudness">'] + body + ['  </event>', '</fcpxml>']
 open(listing, "w").write("\n".join(rows) + "\n")
 print("\n".join(out))

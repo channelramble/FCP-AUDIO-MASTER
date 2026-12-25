@@ -4,7 +4,7 @@ import AppKit
 /// keyboard, how wide the timeline is drawn, and which menu commands it takes then. The whole runs (tests/RunTests.swift) bring a driver
 /// of their own, so until 3.5.2 nothing here ever zoomed, and a balance ended at "Final Cut would not run “Zoom In”". No window, no
 /// clipboard and no permission is needed. tests/run.zsh puts it together.
-enum Board { static let general = NSPasteboard(name: NSPasteboard.Name("fcp-audio-master-driver-\(ProcessInfo.processInfo.processIdentifier)")) }
+enum Board { static let general = NSPasteboard(name: NSPasteboard.Name("fcp-toolkit-driver-\(ProcessInfo.processInfo.processIdentifier)")) }
 
 /// Final Cut Pro as the driver sees it.
 final class Editor {

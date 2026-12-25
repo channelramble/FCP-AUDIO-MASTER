@@ -568,7 +568,7 @@ struct AIEdit {
     /// Where the files of an edit go. When Movies cannot be written to, the helper's own folder will do: a quarter of an hour of
     /// work is not lost for want of a place.
     private static var folders: [URL] {
-        [EditReport.folder, FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("FCP Audio Master/AI Edits", isDirectory: true)]
+        [EditReport.folder, Toolkit.support.appendingPathComponent("AI Edits", isDirectory: true)]
     }
 
     /// Keeps the project file and the report, and gives their place without the ending.

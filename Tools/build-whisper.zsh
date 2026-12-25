@@ -8,7 +8,7 @@ output=${1:A}
 # The version the caption measurements were made with. Change it only together with a new run of Tools/WavLab.swift.
 tag='v1.9.6'
 commit='96ec4d9'
-work=$(/usr/bin/mktemp -d -t FCPAudioMasterWhisper)
+work=$(/usr/bin/mktemp -d -t FCPToolkitWhisper)
 trap '/bin/rm -rf -- "$work"' EXIT
 /usr/bin/git clone -q --depth 1 --branch "$tag" https://github.com/ggml-org/whisper.cpp.git "$work/whisper.cpp"
 got=$(/usr/bin/git -C "$work/whisper.cpp" rev-parse --short=7 HEAD)

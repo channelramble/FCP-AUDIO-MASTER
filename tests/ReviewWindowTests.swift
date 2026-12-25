@@ -777,7 +777,7 @@ import os
             for (words, seconds) in [("Your last changes could not be saved. Press Later again to close anyway. You don’t have permission to save the file “changes.json” in the folder “tech-2aa91c07d3-20261224-022352-480”.", 60.0),
                                      ("Connect the drive with the library “Everything of this summer” first. If you have moved it, close this window and choose Edit Tech on the same clips again.", 15),
                                      ("Connect the drive with the files of A001_12200213_C001, A001_12200220_C004, A001_12200231_C012 and 14 more clips first, or take out what is from there.", 15),
-                                     ("FCP Audio Master had to start again, so this window closes. Your picks are kept: choose Edit Tech on the same clips to go on.", 60),
+                                     ("FCP Toolkit had to start again, so this window closes. Your picks are kept: choose Edit Tech on the same clips to go on.", 60),
                                      ("Back in for the teaser: “And it has the best battery I… ever seen on one of these”   ⌘Z", 6), ("The lines of these teasers are not in the video. A click on one brings its line back.", 6)] {
                 window.say(words, for: seconds)
                 window.window.contentView?.layoutSubtreeIfNeeded()

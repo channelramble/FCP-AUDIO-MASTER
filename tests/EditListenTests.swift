@@ -581,8 +581,8 @@ import AVFoundation
         // It is kept for a month. What was put down for a moment and stayed behind goes after a day: sound for the recognizers, what
         // the Whisper tool wrote, the folder with a transcript in it.
         func age(_ file: URL, days: Double) throws { try files.setAttributes([.modificationDate: Date().addingTimeInterval(-days * 86_400)], ofItemAtPath: file.path) }
-        func ours(_ ending: String = "") -> String { "fcp-audio-master-\(UUID().uuidString)\(ending)" }
-        let left = [ours(".wav"): 2.0, ours(".json"): 2, ours(): 2], stay = [ours(".wav"): 0.5, ours(): 0.5, "holiday.wav": 90, "fcp-audio-master-notes": 90, "\(UUID().uuidString).wav": 90]
+        func ours(_ ending: String = "") -> String { "fcp-toolkit-\(UUID().uuidString)\(ending)" }
+        let left = [ours(".wav"): 2.0, ours(".json"): 2, ours(): 2], stay = [ours(".wav"): 0.5, ours(): 0.5, "holiday.wav": 90, "fcp-toolkit-notes": 90, "\(UUID().uuidString).wav": 90]
         for (name, days) in left.merging(stay, uniquingKeysWith: { $1 }) {
             let place = Transcriber.folder.appendingPathComponent(name)
             if name.contains(".") { try Data("x".utf8).write(to: place) } else {

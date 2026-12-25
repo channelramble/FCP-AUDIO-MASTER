@@ -43,6 +43,6 @@ for r in rows:
     lines.append(f'{r["number"]} {name}\t{position / 60:.4f}\t{frames / 60:.4f}\t{r["number"]}\t{r["amount"]}\t{r["volume"]}\t{r["treat"]}')
     position += frames
 body += [f'      <sequence format="r1" duration="{t(position)}" tcStart="0s" tcFormat="NDF">', '        <spine>'] + spine + ['        </spine>', '      </sequence>', '    </project>']
-out += ['  </resources>', f'  <event name="FCPAM {project}">'] + body + ['  </event>', '</fcpxml>']
+out += ['  </resources>', f'  <event name="Toolkit {project}">'] + body + ['  </event>', '</fcpxml>']
 open(listing, 'w').write("\n".join(lines) + "\n")
 print("\n".join(out))

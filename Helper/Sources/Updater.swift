@@ -14,10 +14,14 @@ import Security
 /// the download is run before that check, and no script from it is run at all. A build that is signed ad hoc, as one
 /// made without a certificate is, can therefore never be updated or be an update. The request to GitHub carries
 /// nothing about the user or their Mac.
+///
+/// Until 3.5.2 the helper was called FCP Audio Master, and what is installed looks for an update by that name: in the archive, the app and
+/// the program. So every release has a second archive with the same app under the former name (Tools/make-release.zsh). An app that came that
+/// way stands under the former name in Applications, and gives itself its new one (`takeName`).
 enum Updater {
     static let feed = "https://api.github.com/repos/channelramble/FCP-TOOLKIT/releases/latest"
-    static let identifier = "com.channelramble.sf-outline-captions.quotes"
-    static let appName = "FCP Audio Master.app"
+    static let identifier = Toolkit.identifier
+    static let appName = "\(Toolkit.name).app", formerAppName = "\(Toolkit.formerName).app"
 
     struct Release: Equatable {
         var version: String
@@ -60,7 +64,7 @@ enum Updater {
               object["draft"] as? Bool != true, object["prerelease"] as? Bool != true,
               let assets = object["assets"] as? [[String: Any]] else { return nil }
         for asset in assets {
-            guard let name = asset["name"] as? String, name.hasPrefix("FCP-Audio-Master-"), name.hasSuffix(".zip"),
+            guard let name = asset["name"] as? String, name.hasPrefix("FCP-Toolkit-"), name.hasSuffix(".zip"),
                   let address = asset["browser_download_url"] as? String, let url = URL(string: address),
                   url.scheme == "https" || (lenient && (url.isFileURL || url.host == "127.0.0.1")) else { continue }
             var digest = asset["digest"] as? String
@@ -85,7 +89,7 @@ enum Updater {
         let running = Bundle.main.bundleURL
         guard running.path.contains("/AppTranslocation/") else { return running }
         return choice(among: FileManager.default.urls(for: .applicationDirectory, in: [.localDomainMask, .userDomainMask])
-            .map { $0.appendingPathComponent(appName) }.filter(isRunningBuild))
+            .flatMap { [$0.appendingPathComponent(appName), $0.appendingPathComponent(formerAppName)] }.filter(isRunningBuild))
     }
 
     /// Two accounts of one Mac can each have installed the same build. The copy this account may change is its own.
@@ -168,12 +172,12 @@ enum Updater {
     // MARK: Where things are kept
 
     static var folder: URL {
-        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("FCP Audio Master/update", isDirectory: true)
+        Toolkit.support.appendingPathComponent("update", isDirectory: true)
     }
 
     /// The name an update waits under. Not ".app": an app lying about with the helper's identifier and Services
     /// commands could be found by the system and listed, or started, beside the real one.
-    static let waitingName = "FCP Audio Master.waiting"
+    static let waitingName = "\(Toolkit.name).waiting"
 
     /// The update that is fetched and waiting, if there is one.
     static func staged() -> (version: String, app: URL)? {
@@ -233,7 +237,7 @@ enum Updater {
         configuration.timeoutIntervalForRequest = 30
         configuration.timeoutIntervalForResource = 600
         // Nothing of the user's: not even the languages their Mac is set to, which the system would add.
-        configuration.httpAdditionalHeaders = ["User-Agent": "FCP-Audio-Master-Updater", "Accept": "application/vnd.github+json", "Accept-Language": "en"]
+        configuration.httpAdditionalHeaders = ["User-Agent": "FCP-Toolkit-Updater", "Accept": "application/vnd.github+json", "Accept-Language": "en"]
         configuration.httpCookieStorage = nil
         configuration.urlCache = nil
         return URLSession(configuration: configuration)
@@ -310,7 +314,7 @@ enum Updater {
         guard listing.status == 0, safe(listing: listing.output) else { return .failed("what was fetched is not laid out as a release is") }
         let unpacked = work.appendingPathComponent("unpacked", isDirectory: true)
         guard run("/usr/bin/ditto", ["-x", "-k", archive.path, unpacked.path], seconds: 120).status == 0 else { return .failed("the release could not be unpacked") }
-        // The app is where the release keeps it: <folder>/Helper/FCP Audio Master.app. And really there: not somewhere
+        // The app is where the release keeps it: <folder>/Helper/FCP Toolkit.app. And really there: not somewhere
         // else that a link points to.
         let tops = (try? FileManager.default.contentsOfDirectory(at: unpacked, includingPropertiesForKeys: nil)) ?? []
         guard let app = tops.map({ $0.appendingPathComponent("Helper").appendingPathComponent(appName) }).first(where: { FileManager.default.fileExists(atPath: $0.path) }),
@@ -320,8 +324,8 @@ enum Updater {
         if let fault = fault(in: app, version: release.version, wanted: wanted) { return .failed("version \(release.version) was not used: \(fault)") }
         // Signed as this helper is: now it may be run. It must start and say which version it is, or putting it in
         // place would leave a helper that does not work, with no way to update again.
-        let said = run(app.appendingPathComponent("Contents/MacOS/FCPAudioMaster").path, ["--check"], seconds: 20)
-        guard said.status == 0, said.output.contains("FCP Audio Master \(release.version).") else { return .failed("version \(release.version) did not start") }
+        let said = run(app.appendingPathComponent("Contents/MacOS/FCPToolkit").path, ["--check"], seconds: 20)
+        guard said.status == 0, said.output.contains("\(Toolkit.name) \(release.version).") else { return .failed("version \(release.version) did not start") }
         let home = folder.appendingPathComponent("ready", isDirectory: true).appendingPathComponent(release.version, isDirectory: true)
         do {
             try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
@@ -347,7 +351,7 @@ enum Updater {
         let was = current
         guard let wanted = requirement() else { return nil }
         guard let target = installed else { return nil }
-        let beside = target.deletingLastPathComponent().appendingPathComponent(".FCP Audio Master.update-\(waiting.version)")
+        let beside = target.deletingLastPathComponent().appendingPathComponent(".\(Toolkit.name).update-\(waiting.version)")
         try? FileManager.default.removeItem(at: beside)
         defer { try? FileManager.default.removeItem(at: beside) }
         do { try FileManager.default.moveItem(at: waiting.app, to: beside) } catch {
@@ -370,7 +374,7 @@ enum Updater {
             let back = renamex_np(beside.path, target.path, UInt32(RENAME_SWAP)) == 0
             CaptionLog.note("update: version \(waiting.version) failed its check in place (\(fault)). \(back ? "The helper is as it was." : "It could not be changed back.")")
             // If it could not be changed back, the old helper stays where it is, beside the app, for a person to find.
-            if !back { _ = try? FileManager.default.moveItem(at: beside, to: target.deletingLastPathComponent().appendingPathComponent("FCP Audio Master (previous).app")) }
+            if !back { _ = try? FileManager.default.moveItem(at: beside, to: target.deletingLastPathComponent().appendingPathComponent("\(Toolkit.name) (previous).app")) }
             clear()
             return nil
         }

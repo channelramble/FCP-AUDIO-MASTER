@@ -13,7 +13,7 @@
 #   reading     sound files and timelines of every shape, read for real
 #   run         whole balances, echo runs and Undo against a stand-in for Final Cut Pro
 #   driver      what really drives Final Cut Pro, against a stand-in for its window: the keyboard and the zoom
-#   updater     version numbers, the release feed, what an archive may hold
+#   updater     version numbers, the release feed, what an archive may hold, and what was kept under the helper's former name
 #   window      commands that arrive while a window of the helper is open (nothing is shown)
 #   phrases     Edit Tech and Edit Vlog: the sound as numbered phrases, what was heard, the windows for Whisper
 #   cut         the same: what is read from the timeline, pieces, captions, the project file for Final Cut
@@ -29,11 +29,11 @@
 # The installer has a test of its own, tests/test-installer.zsh, and the caption title has tests/test_style.py.
 cd "${0:A:h}/.." || exit 1
 S=Helper/Sources
-O=$(mktemp -d /tmp/fcp-audio-master-tests.XXXXXX) || exit 1
+O=$(mktemp -d /tmp/fcp-toolkit-tests.XXXXXX) || exit 1
 trap 'rm -rf "$O"' EXIT
 
 caption=($S/{BinaryPlist,KeyedArchive,ClipArchive,MediaLocator,TitleArchive,Captions}.swift)
-common=($S/{Accessibility,BinaryPlist,KeyedArchive,ClipArchive,MediaLocator,TitleArchive,Captions,MixTimeline,SoundReader,MixLevels,MixPlan,MixReport,MixUndo,MixCurve,MixRides,MixLoudness,MixEcho,MixWorkflow,EchoWorkflow,Speech,SecondOpinion,LevelsDialog,CaptionStyleDialog}.swift)
+common=($S/{Toolkit,CaptionLog,Accessibility,BinaryPlist,KeyedArchive,ClipArchive,MediaLocator,TitleArchive,Captions,MixTimeline,SoundReader,MixLevels,MixPlan,MixReport,MixUndo,MixCurve,MixRides,MixLoudness,MixEcho,MixWorkflow,EchoWorkflow,Speech,SecondOpinion,LevelsDialog,CaptionStyleDialog}.swift)
 # The run checks bring a stand-in for these three.
 mix=($common $S/{FinalCut,MixDriver,Clipboard}.swift)
 # Everything but the part that starts the helper, for the checks of the edits.
@@ -98,14 +98,14 @@ for name in $wanted; do
   case $name in
     caption)   check caption Helper/Resources/ConnectedTitle.plist $caption tests/{ClipFixture,CaptionTests}.swift & ;;
     captioning) caption_run & ;;
-    listening) check listening "" $caption $S/{SoundReader,Speech,SecondOpinion,Clipboard}.swift tests/ListeningTests.swift & ;;
+    listening) check listening "" $caption $S/{Toolkit,CaptionLog,SoundReader,Speech,SecondOpinion,Clipboard}.swift tests/ListeningTests.swift & ;;
     service)   check service "" -swift-version 5 ${whole:#*/(Notice|Workflow).swift} "$O/App.swift" tests/CaptionServiceTests.swift & ;;
     balance)   check balance "" $mix tests/{ClipFixture,MixTests}.swift & ;;
     plan)      check plan "" $mix tests/PlanTests.swift & ;;
     reading)   check reading "" $mix tests/{ClipFixture,ReadingTests}.swift & ;;
     run)       check run "" -O $common tests/{ClipFixture,StandIn,RunTests}.swift & ;;
     driver)    driver_run & ;;
-    updater)   check updater "" $S/{Updater,CaptionLog}.swift tests/UpdaterTests.swift & ;;
+    updater)   check updater "" $S/{Updater,CaptionLog,Toolkit}.swift tests/UpdaterTests.swift & ;;
     window)    check window "" $S/LevelsDialog.swift tests/WindowTests.swift & ;;
     phrases)   check phrases "" -swift-version 5 $whole tests/EditListenTests.swift & ;;
     cut)       check cut "" -swift-version 5 $whole tests/{ClipFixture,EditProjectTests}.swift & ;;

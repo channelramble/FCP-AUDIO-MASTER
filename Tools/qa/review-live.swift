@@ -6,7 +6,7 @@ import CoreImage
 /// how it plays across cuts, faster and backwards, what a change while it plays costs, and whether it lets go of the drive. For test
 /// copies only (`build-review-live.zsh`): their sound is off, and they take no focus.
 ///
-///     open -Wngj Live.app --args --live "<folder in …/FCP Audio Master/reviews>" /tmp/live.txt [front] [hurry]
+///     open -Wngj Live.app --args --live "<folder in …/FCP Toolkit/reviews>" /tmp/live.txt [front] [hurry]
 ///
 /// With `hurry` it only plays faster and faster, five times over, and says how long the film ever stood still.
 @MainActor

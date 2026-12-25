@@ -118,7 +118,7 @@ enum EditModel {
 
     // MARK: What was learned
 
-    private static let incomplete = CaptionError("FCP Audio Master is incomplete. Reinstall it.")
+    private static let incomplete = CaptionError("FCP Toolkit is incomplete. Reinstall it.")
 
     /// A question with two ways on, or the answer at the end of a way.
     indirect enum Row {

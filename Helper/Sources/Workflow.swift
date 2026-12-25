@@ -114,7 +114,7 @@ struct CaptionWorkflow {
         }
 
         guard let template = Bundle.main.url(forResource: "ConnectedTitle", withExtension: "plist").flatMap({ try? Data(contentsOf: $0) }) else {
-            throw CaptionError("FCP Audio Master is incomplete. Reinstall it.")
+            throw CaptionError("FCP Toolkit is incomplete. Reinstall it.")
         }
         // The font and size chosen with Customize Captions. A font that has gone from this Mac would leave Final Cut to
         // pick one of its own, so the title's own font is used then, and the message says so.

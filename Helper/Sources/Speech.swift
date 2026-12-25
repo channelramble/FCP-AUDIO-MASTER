@@ -300,7 +300,7 @@ enum Transcriber {
         var header = Data("RIFF".utf8) + little(UInt32(36 + samples.count)) + Data("WAVEfmt ".utf8)
         header += little(UInt32(16)) + little(UInt16(1)) + little(UInt16(1)) + little(UInt32(rate)) + little(UInt32(rate * 2))
         header += little(UInt16(2)) + little(UInt16(16)) + Data("data".utf8) + little(UInt32(samples.count))
-        let file = folder.appendingPathComponent("fcp-audio-master-\(UUID().uuidString).wav")
+        let file = folder.appendingPathComponent("fcp-toolkit-\(UUID().uuidString).wav")
         do {
             try header.write(to: file)
             let handle = try FileHandle(forWritingTo: file)

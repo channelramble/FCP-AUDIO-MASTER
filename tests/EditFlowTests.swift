@@ -275,7 +275,7 @@ final class Host: NSObject, NSApplicationDelegate {
     /// What of this run is in the folder for passing things, by name or by what is written in it.
     static func leftovers() -> [String] {
         let folder = FileManager.default.temporaryDirectory
-        return ((try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []).filter { $0.lastPathComponent.hasPrefix("fcp-audio-master-") }.flatMap { item -> [String] in
+        return ((try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []).filter { $0.lastPathComponent.hasPrefix("fcp-toolkit-") }.flatMap { item -> [String] in
             let inside = FileManager.default.enumerator(at: item, includingPropertiesForKeys: nil)?.allObjects as? [URL] ?? []
             return inside.filter { ["txt", "json"].contains($0.pathExtension) && ((try? String(contentsOf: $0, encoding: .utf8))?.contains(mark) ?? false) }.map(\.path)
         }
@@ -1586,7 +1586,7 @@ final class Host: NSObject, NSApplicationDelegate {
     @MainActor static func makesWay(_ helper: Helper, line: Int = #line) async {
         (Notice.said, Host.quits) = ([], 0)
         helper.edit(); helper.caption(); helper.balance(); helper.customize()
-        expect(Notice.said == Array(repeating: "FCP Audio Master has to restart. Choose the command again in a few seconds.", count: 4), "commands after that: \(Notice.said)", line: line)
+        expect(Notice.said == Array(repeating: "FCP Toolkit has to restart. Choose the command again in a few seconds.", count: 4), "commands after that: \(Notice.said)", line: line)
         // A command that was let through opens its window as soon as this turn is over. No check shows one.
         if Notice.said.count != 4 { print("Stopped, or a window would open."); exit(1) }
         await comes("the helper stays", within: 5, line: line) { Host.quits == 1 }
@@ -1757,7 +1757,7 @@ final class Host: NSObject, NSApplicationDelegate {
         SoundReader.isStuck = true
         Notice.said = []
         fifth.ends(.make)
-        await comes("the project has to wait: \(Notice.said)", within: 3) { Notice.said.last?.hasPrefix("FCP Audio Master has to restart first. Your picks are kept") == true }
+        await comes("the project has to wait: \(Notice.said)", within: 3) { Notice.said.last?.hasPrefix("FCP Toolkit has to restart first. Your picks are kept") == true }
         expect(projects().isEmpty, "and is not made")
         SoundReader.isStuck = false
         begin()
@@ -1765,7 +1765,7 @@ final class Host: NSObject, NSApplicationDelegate {
         SoundReader.isStuck = true
         (Host.quits, Notice.said) = (0, [])
         helper.caption()
-        expect(sixth.isStopped && Notice.said.last == "FCP Audio Master has to restart. Choose the command again in a few seconds. Your picks are kept: choose Edit Tech on the same clips to open them again.", "another command: \(Notice.said)")
+        expect(sixth.isStopped && Notice.said.last == "FCP Toolkit has to restart. Choose the command again in a few seconds. Your picks are kept: choose Edit Tech on the same clips to open them again.", "another command: \(Notice.said)")
         await comes("the helper stays", within: 9) { Host.quits == 1 }
         SoundReader.isStuck = false
     }
@@ -2266,7 +2266,7 @@ final class Host: NSObject, NSApplicationDelegate {
         // A picture of a window, or how the helper is: the answer is in the file that was named for it, and nothing is on the screen.
         let given = CommandLine.arguments
         for (flag, answer) in [("--ask-edit-tech", "Saved a picture of the window."), ("--ask-edit-vlog", "Saved a picture of the window."), ("--customize-captions", "Saved a picture of the window."),
-                               ("--ask", "Saved a picture of the screen."), ("--ask-echo", "Saved a picture of the screen."), ("--check", "FCP Audio Master ")] {
+                               ("--ask", "Saved a picture of the screen."), ("--ask-echo", "Saved a picture of the screen."), ("--check", "FCP Toolkit ")] {
             let picture = room.appendingPathComponent("picture\(flag).png"), status = room.appendingPathComponent("status\(flag).txt")
             (Notice.said, Host.quits) = ([], 0)
             CommandLine.arguments = [given[0], "--status", status.path, flag, picture.path]

@@ -26,7 +26,7 @@ import AppKit
     }
 
     static func main() {
-        let targets = MixTargets(defaults: UserDefaults(suiteName: "fcp-audio-master-tests-\(UUID().uuidString)")!)
+        let targets = MixTargets(defaults: UserDefaults(suiteName: "fcp-toolkit-tests-\(UUID().uuidString)")!)
 
         // Quiet speech is raised to the target.
         var decision = MixPlanner.decide(clip(), levels: levels(peak: -14, trimmed: -16, loud: -23.8, floor: -50), seconds: 5, targets: targets)
@@ -390,7 +390,7 @@ import AppKit
         expect(voiceReport.hasPrefix("AUDIO BALANCE: Test") && voiceReport.contains("Music: 1 clip, left exactly as it is") && voiceReport.contains("EVERY CHANGE (2)"), "the audio report says music was left alone")
 
         // Undo records: one per project, and the single record of earlier versions is still honoured.
-        let records = FileManager.default.temporaryDirectory.appendingPathComponent("fcp-audio-master-undo-\(UUID().uuidString)", isDirectory: true)
+        let records = FileManager.default.temporaryDirectory.appendingPathComponent("fcp-toolkit-undo-\(UUID().uuidString)", isDirectory: true)
         try? FileManager.default.createDirectory(at: records, withIntermediateDirectories: true)
         let entry = MixUndoEntry(id: "A", name: "Clip", volume: -3.5, gain: nil, loudness: false)
         let earlier = MixUndoRecord(project: "First", date: Date(), entries: [entry, entry])

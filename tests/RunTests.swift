@@ -21,7 +21,7 @@ import AVFoundation
     /// record into Application Support, and neither may be the real one.
     static func moveIn() -> URL {
         if let home = ProcessInfo.processInfo.environment["RUN_TESTS_HOME"] { return URL(fileURLWithPath: home, isDirectory: true) }
-        let home = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("fcp-audio-master-run-tests-\(getpid())", isDirectory: true)
+        let home = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("fcp-toolkit-run-tests-\(getpid())", isDirectory: true)
         try! FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
         for name in ["RUN_TESTS_HOME", "CFFIXED_USER_HOME", "HOME"] { setenv(name, home.path, 1) }
         var arguments = CommandLine.arguments.map { strdup($0) } + [nil]
@@ -2283,7 +2283,7 @@ import AVFoundation
         ] { expect(said == wanted, "“\(said)” should be “\(wanted)”") }
 
         // The report's file. A project can have a longer name than a file, and one with a slash or a dot in front.
-        let movies = FileManager.default.temporaryDirectory.appendingPathComponent("fcp-audio-master-reports-\(ProcessInfo.processInfo.processIdentifier)")
+        let movies = FileManager.default.temporaryDirectory.appendingPathComponent("fcp-toolkit-reports-\(ProcessInfo.processInfo.processIdentifier)")
         defer { try? FileManager.default.removeItem(at: movies) }
         let moment = DateComponents(calendar: Calendar(identifier: .gregorian), year: 2026, month: 12, day: 22, hour: 15, minute: 7).date!
         for (project, kind, name) in [("Tour", "", "Tour 2026-12-22 1507.txt"), ("A/B", "music", "A-B 2026-12-22 1507 music.txt"), (".Draft", "echo", "-Draft 2026-12-22 1507 echo.txt"),

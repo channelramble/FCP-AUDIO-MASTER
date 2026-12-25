@@ -454,7 +454,7 @@ enum EditListener {
 
     /// Where hearings are kept, so that a second run on the same footage takes no time. On this Mac only, a month at most.
     static var cache: URL {
-        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("FCP Audio Master/heard", isDirectory: true)
+        Toolkit.caches.appendingPathComponent("heard", isDirectory: true)
     }
 
     /// What was heard before, unless it was in another language or another way.
@@ -480,8 +480,9 @@ enum EditListener {
             }
         }
         clean(folder, days: days) { _ in true }
-        // The helper names all of these alike. Nothing else in there is its own to remove.
-        let ours = "fcp-audio-master-"
-        clean(temporary, days: 1) { $0.hasPrefix(ours) && UUID(uuidString: String($0.dropFirst(ours.count).prefix(36))) != nil }
+        // The helper names all of these alike, and did so under its former name. Nothing else in there is its own to remove.
+        clean(temporary, days: 1) { file in
+            ["fcp-toolkit-", "fcp-audio-master-"].contains { file.hasPrefix($0) && UUID(uuidString: String(file.dropFirst($0.count).prefix(36))) != nil }
+        }
     }
 }

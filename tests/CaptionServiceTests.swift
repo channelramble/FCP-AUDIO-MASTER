@@ -133,7 +133,7 @@ final class Host: NSObject, NSApplicationDelegate {
         let begun = CaptionWorkflow.runs
         CaptionWorkflow.work = caption(0.1)
         press()
-        expect(Notice.said.dropFirst() == ["FCP Audio Master has to restart. Choose the command again in a few seconds."] && CaptionWorkflow.runs == begun, "the next one waits for a new helper: \(Notice.said)")
+        expect(Notice.said.dropFirst() == ["FCP Toolkit has to restart. Choose the command again in a few seconds."] && CaptionWorkflow.runs == begun, "the next one waits for a new helper: \(Notice.said)")
         expect(Host.quits == 0, "the message can still be read")
         try await wait(3.5)
         expect(Host.quits == 1, "the helper goes to make room for a new one: \(Host.quits)")
@@ -156,7 +156,7 @@ final class Host: NSObject, NSApplicationDelegate {
         press(held)
         try await wait(1)
         press(held)
-        expect(Notice.said == ["Captioning took too long and was stopped. Press ⇧⌘J to try again.", "FCP Audio Master has to restart. Choose the command again in a few seconds."], "a caption at its limit that still waits for its sound: \(Notice.said)")
+        expect(Notice.said == ["Captioning took too long and was stopped. Press ⇧⌘J to try again.", "FCP Toolkit has to restart. Choose the command again in a few seconds."], "a caption at its limit that still waits for its sound: \(Notice.said)")
         try await wait(3.5)
         expect(Host.quits == 3, "the helper makes room for a new one: \(Host.quits)")
         expect(CFPreferencesCopyValue("lastStatus" as CFString, kCFPreferencesCurrentApplication, kCFPreferencesCurrentUser, kCFPreferencesAnyHost) == nil, "these checks leave no settings behind")

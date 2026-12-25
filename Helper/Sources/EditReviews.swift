@@ -100,7 +100,7 @@ struct EditReviews {
         var isOwn: Bool { found == .footage || found == .made }
     }
 
-    var folder = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("FCP Audio Master/reviews", isDirectory: true)
+    var folder = Toolkit.support.appendingPathComponent("reviews", isDirectory: true)
 
     private enum Part { static let kept = "cut.json", changes = "changes.json", unread = "changes-unread.json", about = "about.json", timeline = "timeline.archive", heard = "heard.json" }
 

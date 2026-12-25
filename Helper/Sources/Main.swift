@@ -77,6 +77,8 @@ final class CaptionService: NSObject, NSApplicationDelegate {
 
     func applicationWillFinishLaunching(_ notification: Notification) {
         NSApp.servicesProvider = self
+        // A Final Cut that was open while an older version put this one in its place still asks for the program by its former name.
+        NSRegisterServicesProvider(self, NSServiceProviderName(Toolkit.formerProgram))
     }
 
     /// Final Cut has quit: there is nothing left to work on. The helper lets go of the Whisper model and quits, unless
@@ -111,7 +113,7 @@ final class CaptionService: NSObject, NSApplicationDelegate {
         guard fromService, job == nil, !replaced, let version = Updater.apply() else { NSApp.terminate(nil); return }
         replaced = true
         WhisperServer.shared.stop()
-        report("FCP Audio Master updated itself to \(version).", final: true, lasting: 4)
+        report("FCP Toolkit updated itself to \(version).", final: true, lasting: 4)
         // Gone when the message is. Through the usual timer: a command that arrives in these seconds is still served,
         // by the version in memory, and the helper goes when that is done.
         quit(after: 4.3)
@@ -149,6 +151,9 @@ final class CaptionService: NSObject, NSApplicationDelegate {
             EditReviews().tidy()
         }
         var arguments = Array(CommandLine.arguments.dropFirst())
+        // Started by its former name (Helper/Former/FCPAudioMaster.c): an older version wants to know whether this is an update for it.
+        let isFormer = arguments.contains("--formerly")
+        arguments.removeAll { $0 == "--formerly" }
         if let index = arguments.firstIndex(of: "--status"), index + 1 < arguments.count {
             statusFile = URL(fileURLWithPath: arguments[index + 1])
             arguments.removeSubrange(index...(index + 1))
@@ -278,7 +283,7 @@ final class CaptionService: NSObject, NSApplicationDelegate {
                 let message: String
                 switch await Updater.stage() {
                 case .staged(let version): message = Updater.apply().map { "Updated to \($0)." } ?? "Version \(version) is fetched but could not be put in place."
-                case .upToDate(let version): message = "FCP Audio Master \(version) is the latest version."
+                case .upToDate(let version): message = "FCP Toolkit \(version) is the latest version."
                 case .off(let why): message = "Updates are off: \(why)."
                 case .failed(let why): message = "No update: \(why)."
                 }
@@ -296,7 +301,7 @@ final class CaptionService: NSObject, NSApplicationDelegate {
         case "--check":
             // Says which version this is and whether macOS lets it drive Final Cut. It never asks for the permission.
             let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"
-            answer("FCP Audio Master \(version). Accessibility is \(AXIsProcessTrusted() ? "on" : "off"). Captions: \(CaptionFonts.inUse(CaptionStyle.saved)). \(SecondOpinion.state) \(EditJudge.state) \(Updater.state)")
+            answer("\(isFormer ? Toolkit.formerName : Toolkit.name) \(version). Accessibility is \(AXIsProcessTrusted() ? "on" : "off"). Captions: \(CaptionFonts.inUse(CaptionStyle.saved)). \(SecondOpinion.state) \(EditJudge.state) \(Updater.state)")
         case "--save-clipboard" where arguments.count > 1:
             let data = NSPasteboard.general.data(forType: NSPasteboard.PasteboardType(finalCutClipboardType))
             let saved = (try? data?.write(to: URL(fileURLWithPath: arguments[1]))) != nil
@@ -354,7 +359,7 @@ final class CaptionService: NSObject, NSApplicationDelegate {
         window.collectionBehavior.insert(.moveToActiveSpace)
         NSApp.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)
-        notice.show("Close the FCP Audio Master window first.", lasting: 4)
+        notice.show("Close the FCP Toolkit window first.", lasting: 4)
     }
 
     /// Customize Captions: the font and size new captions get. Final Cut waits on this call, so the window comes up
@@ -435,7 +440,7 @@ final class CaptionService: NSObject, NSApplicationDelegate {
                 let picks = review == nil ? "" : " Your picks are kept: choose \(review!.style.title) on the same clips to open them again."
                 review?.window.stop()
                 review = nil
-                notice.show("FCP Audio Master has to restart. Choose the command again in a few seconds.\(picks)", lasting: picks.isEmpty ? 4 : 8)
+                notice.show("FCP Toolkit has to restart. Choose the command again in a few seconds.\(picks)", lasting: picks.isEmpty ? 4 : 8)
                 quit(after: picks.isEmpty ? 3 : 7)
             } else { notice.show("\(editStyle.title) is running. Choose the command again when it has finished.", lasting: 4) }
             return true
@@ -564,7 +569,7 @@ final class CaptionService: NSObject, NSApplicationDelegate {
         switch end {
         // What is stuck would keep the project from being made as well.
         case .make where isStuck:
-            tell("FCP Audio Master has to restart first. Your picks are kept: choose \(review.style.title) on the same clips again in a few seconds, and Open Last Picks.", lasting: 8, idle: idle)
+            tell("FCP Toolkit has to restart first. Your picks are kept: choose \(review.style.title) on the same clips again in a few seconds, and Open Last Picks.", lasting: 8, idle: idle)
             quit(after: 7)
             return
         case .make:
@@ -798,12 +803,14 @@ final class CaptionService: NSObject, NSApplicationDelegate {
     }
 }
 
-@main struct FCPAudioMaster {
+@main struct FCPToolkit {
     @MainActor static func main() {
         // A copy of the helper started to hold the Whisper server on its leash is nothing but that. And one that shows the picks of an
         // edit is only that window.
         Leash.runIfAsked()
         ReviewApp.runIfAsked()
+        // Before anything is read. Not for a question, which an older version asks while it is at work itself, and not in a copy for tests, which has no commands.
+        if !CommandLine.arguments.contains("--check"), Bundle.main.object(forInfoDictionaryKey: "NSServices") != nil { Toolkit.moveIn() }
         let app = NSApplication.shared
         // Never become the active app: the editor must keep keyboard focus.
         app.setActivationPolicy(.prohibited)

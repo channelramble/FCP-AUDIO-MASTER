@@ -32,7 +32,7 @@ for number, (isolation, loudness) in enumerate(PASSES, 1):
         spine.append(f'          <asset-clip ref="{identifier}" offset="{t(position)}" start="0s" duration="{t(frames)}" name="{number} {name}">{inner}</asset-clip>')
         lines.append(f'{number}\t{isolation if isolation is not None else "off"}\t{loudness if loudness is not None else "off"}\t{name}\t{position / 60:.4f}\t{frames / 60:.4f}')
         position += frames
-out += ['  </resources>', f'  <event name="FCPAM {project}">', f'    <project name="{project}">',
+out += ['  </resources>', f'  <event name="Toolkit {project}">', f'    <project name="{project}">',
         f'      <sequence format="r1" duration="{t(position)}" tcStart="0s" tcFormat="NDF">', '        <spine>'] + spine + ['        </spine>', '      </sequence>', '    </project>', '  </event>', '</fcpxml>']
 open(listing, 'w').write("\n".join(lines) + "\n")
 print("\n".join(out))

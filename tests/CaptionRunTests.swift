@@ -4,7 +4,7 @@ import AppKit
 /// titles land, what it leaves selected and on the clipboard, and what happens when the editor goes on working meanwhile. What the
 /// stand-in does was seen in Final Cut 13.0.1 and is written down in AGENTS.md. Nothing touches the Mac's own clipboard, and nothing
 /// is heard: the words are given. tests/run.zsh puts it together.
-enum Board { static let general = NSPasteboard(name: NSPasteboard.Name("fcp-audio-master-captions-\(ProcessInfo.processInfo.processIdentifier)")) }
+enum Board { static let general = NSPasteboard(name: NSPasteboard.Name("fcp-toolkit-captions-\(ProcessInfo.processInfo.processIdentifier)")) }
 
 enum Kind { case picture, sound, title }
 

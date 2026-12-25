@@ -2,7 +2,7 @@ import AppKit
 
 /// Development probe. Build it with the helper's sources in place of Main.swift, under the
 /// helper's bundle identifier and signature, so it shares the helper's Accessibility permission.
-/// Usage: open -Wngj "FCP Audio Master.app" --args <output file> <mode> [arguments]
+/// Usage: open -Wngj "FCP Toolkit.app" --args <output file> <mode> [arguments]
 @main struct Probe {
     @MainActor static func main() async {
         let arguments = Array(CommandLine.arguments.dropFirst())
@@ -814,7 +814,7 @@ import AppKit
                 for _ in 0..<6 {
                     try await Task.sleep(nanoseconds: 500_000_000)
                     let windows = (CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]]) ?? []
-                    let ours = windows.filter { ($0[kCGWindowOwnerName as String] as? String ?? "").contains("FCP Audio Master") }
+                    let ours = windows.filter { ($0[kCGWindowOwnerName as String] as? String ?? "").contains("FCP Toolkit") }
                     if !ours.isEmpty { lines.append("notice window: \(ours.map { "\($0[kCGWindowBounds as String] ?? "") layer \($0[kCGWindowLayer as String] ?? "")" })"); break }
                 }
             case "cut":

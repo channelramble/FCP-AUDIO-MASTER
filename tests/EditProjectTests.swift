@@ -10,7 +10,7 @@ import AVFoundation
 @main struct EditProjectTests {
     static var failures = 0
     /// Everything that is written goes in here.
-    static let room = FileManager.default.temporaryDirectory.appendingPathComponent("fcp-audio-master-cut-tests-\(UUID().uuidString)", isDirectory: true)
+    static let room = FileManager.default.temporaryDirectory.appendingPathComponent("fcp-toolkit-cut-tests-\(UUID().uuidString)", isDirectory: true)
     static let form: URL? = (ProcessInfo.processInfo.environment["FCPXML_DTD"].map { URL(fileURLWithPath: $0) } ?? EditLibrary.description(in: URL(fileURLWithPath: "/Applications/Final Cut Pro.app")))
         .flatMap { FileManager.default.fileExists(atPath: $0.path) ? $0 : nil }
 
@@ -876,7 +876,7 @@ import AVFoundation
         check("none", "a link to nothing")
 
         // The tone that is made: ten seconds of 1,000 Hz, 6 dB under the loudest a file can hold.
-        let own = room.appendingPathComponent("Support/FCP Audio Master", isDirectory: true)
+        let own = room.appendingPathComponent("Support/FCP Toolkit", isDirectory: true)
         guard let tone = EditDress.tone(in: library, defaults: defaults, folder: own) else { return expect(false, "there is no tone") }
         expect(tone == .init(name: "Bleep", file: own.appendingPathComponent("Bleep.wav"), seconds: 10, channels: 1, rate: 48000, start: 0.25), "the tone: \(tone)")
         let sound = try AVAudioFile(forReading: tone.file), buffer = AVAudioPCMBuffer(pcmFormat: sound.processingFormat, frameCapacity: AVAudioFrameCount(sound.length))!

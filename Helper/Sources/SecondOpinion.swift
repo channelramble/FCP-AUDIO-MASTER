@@ -45,7 +45,7 @@ enum SecondOpinion {
 
     /// The folder the helper looks for models in.
     static var models: URL {
-        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("FCP Audio Master/models", isDirectory: true)
+        Toolkit.support.appendingPathComponent("models", isDirectory: true)
     }
 
     /// The model to use: the `whisperModel` setting, else the best of what is in the models folder. The quantized
@@ -206,7 +206,7 @@ enum SecondOpinion {
     /// Runs the tool on a 16 kHz sound file and returns the words it heard. Throws when the tool fails or takes too long.
     static func hear(_ sound: URL, language: String, within seconds: Double = 40) async throws -> [String] {
         guard let tool, let model else { throw CaptionError("Whisper is not installed.") }
-        let base = FileManager.default.temporaryDirectory.appendingPathComponent("fcp-audio-master-\(UUID().uuidString)")
+        let base = FileManager.default.temporaryDirectory.appendingPathComponent("fcp-toolkit-\(UUID().uuidString)")
         let output = base.appendingPathExtension("json")
         defer { try? FileManager.default.removeItem(at: output) }
         let process = Process()
@@ -474,7 +474,7 @@ final class WhisperServer: @unchecked Sendable {
     /// in the manner the words should be written down in: Whisper goes on in the style of what it believes came before.
     func hear(_ sound: URL, within seconds: Double = 40, prompt: String? = nil) async throws -> [String] {
         guard let address else { throw CaptionError("Whisper is not running.") }
-        let boundary = "fcp-audio-master-\(UUID().uuidString)"
+        let boundary = "fcp-toolkit-\(UUID().uuidString)"
         var body = Data()
         func field(_ name: String, _ value: String) {
             body += Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"\(name)\"\r\n\r\n\(value)\r\n".utf8)

@@ -10,7 +10,7 @@ import AppKit
     }
 
     static let frame = 1.0 / 30
-    static let targets = MixTargets(defaults: UserDefaults(suiteName: "fcp-audio-master-tests-\(UUID().uuidString)")!)
+    static let targets = MixTargets(defaults: UserDefaults(suiteName: "fcp-toolkit-tests-\(UUID().uuidString)")!)
 
     /// A clip of ten seconds unless told otherwise. `sound` makes it a sound file with no picture.
     static func clip(_ name: String, _ file: String, at start: Int = 0, frames: Int = 300, volume: Double = 0, sound: Bool = false) -> MixClip {

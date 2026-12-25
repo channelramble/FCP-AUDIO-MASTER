@@ -96,7 +96,7 @@ import AppKit
     /// The folders of questions that were not cleared away.
     static func leftovers() -> [String] {
         ((try? files.contentsOfDirectory(at: files.temporaryDirectory, includingPropertiesForKeys: nil)) ?? []).filter { folder in
-            folder.lastPathComponent.hasPrefix("fcp-audio-master-") && ((try? String(contentsOf: folder.appendingPathComponent("rules.txt"), encoding: .utf8)) ?? "").contains(mark)
+            folder.lastPathComponent.hasPrefix("fcp-toolkit-") && ((try? String(contentsOf: folder.appendingPathComponent("rules.txt"), encoding: .utf8)) ?? "").contains(mark)
         }.map(\.lastPathComponent)
     }
     /// A stand-in that wrote down its number, "one" itself and "two" what it started.
@@ -443,7 +443,7 @@ import AppKit
             expect(after(option) == value, "\(option) is “\(value)”: \(told())")
         }
         expect(["-p", "--no-session-persistence", "--disable-slash-commands", "--strict-mcp-config"].allSatisfy(told().contains), "no tools, no history, nothing of its owner's: \(told())")
-        expect(got("there").isEmpty && got("where").contains("/fcp-audio-master-"), "it is started in an empty folder: \(got("where")) \(got("there"))")
+        expect(got("there").isEmpty && got("where").contains("/fcp-toolkit-"), "it is started in an empty folder: \(got("where")) \(got("there"))")
         expect(got("around").contains("HOME=\(home.path)"), "it knows its home, where its sign-in is")
         // With "verbose output" switched on the answer is the last of a list. It used to be thrown away.
         put("[{\"type\":\"system\"},{\"type\":\"assistant\",\"structured_output\":{\"keep\":\"9\"}},{\"type\":\"result\",\"is_error\":false,\"structured_output\":\(kept)}]", "answer")
@@ -571,7 +571,7 @@ import AppKit
         for (errand, mind, words) in [(.signIn, .claude, "auth login"), (.update, .claude, "update"), (.signIn, .codex, "login")] as [(Errand, Mind, String)] {
             put("x", "input")
             let said = try? await EditJudge.run(errand, mind)
-            expect(got("errand") == words + "\n" && got("input").isEmpty && got("where").contains("/fcp-audio-master-") && said == "The lamp is out", "\(errand) of \(mind): \(got("errand")) \(said ?? "failed")")
+            expect(got("errand") == words + "\n" && got("input").isEmpty && got("where").contains("/fcp-toolkit-") && said == "The lamp is out", "\(errand) of \(mind): \(got("errand")) \(said ?? "failed")")
         }
         // The address of the page is long and explains nothing, and there is no terminal to paste a code into. That is what they really print.
         let asks = "echo 'Opening browser to sign in…'; echo \"If the browser didn't open, visit: https://example.com/oauth?code=true\"; printf 'Paste code here if prompted > '"

@@ -5,7 +5,7 @@ import os
 /// window and play nothing. The command that builds and runs them is in AGENTS.md, under "Checks".
 @main struct ReadingTests {
     static var failures = 0
-    static let folder = FileManager.default.temporaryDirectory.appendingPathComponent("fcp-audio-master-reading-tests-\(UUID().uuidString)")
+    static let folder = FileManager.default.temporaryDirectory.appendingPathComponent("fcp-toolkit-reading-tests-\(UUID().uuidString)")
 
     static func expect(_ condition: @autoclosure () -> Bool, _ message: String, line: Int = #line) {
         if !condition() { failures += 1; print("FAILED line \(line): \(message)") }
@@ -525,7 +525,7 @@ import os
     }
 
     static func plan(_ timeline: MixTimeline, _ levels: [String: ClipLevels]) -> [MixDecision] {
-        let targets = MixTargets(defaults: UserDefaults(suiteName: "fcp-audio-master-tests-\(UUID().uuidString)")!)
+        let targets = MixTargets(defaults: UserDefaults(suiteName: "fcp-toolkit-tests-\(UUID().uuidString)")!)
         let decisions = MixPlanner.decideAll(timeline.clips, levels: levels, frameSeconds: timeline.frameSeconds, targets: targets)
         return MixPlanner.limit(LoudnessPlanner.plan(decisions, frameSeconds: timeline.frameSeconds, wanted: BalanceLevels()), to: .voices)
     }

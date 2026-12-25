@@ -79,7 +79,7 @@ struct AudioBalance {
         // With not one clip heard, nothing is known about the project. Until 3.4.2 the run went on, took every clip for
         // silent and ended with "Audio already balanced. Nothing changed."
         guard wanted == 0 || heard > 0 else {
-            throw CaptionError("Could not read the sound of any clip in this project, so nothing was changed. Check that the drive with the footage is connected, and that FCP Audio Master may open its folder: System Settings › Privacy & Security › Files & Folders.")
+            throw CaptionError("Could not read the sound of any clip in this project, so nothing was changed. Check that the drive with the footage is connected, and that FCP Toolkit may open its folder: System Settings › Privacy & Security › Files & Folders.")
         }
         return (levels, offline.sorted(), unreadable.sorted())
     }

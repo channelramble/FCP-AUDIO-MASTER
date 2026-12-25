@@ -499,7 +499,7 @@ enum EditJudge {
     static func guide(_ style: EditStyle, note: String = "", bundle: Bundle = .main) throws -> String {
         let name = "edit-\(style.rawValue)"
         guard let file = bundle.url(forResource: name, withExtension: "md"), let text = try? String(contentsOf: file, encoding: .utf8) else {
-            throw CaptionError("FCP Audio Master is incomplete. Reinstall it.")
+            throw CaptionError("FCP Toolkit is incomplete. Reinstall it.")
         }
         var whole = text
         if let own = try? String(contentsOf: notes(style), encoding: .utf8), !own.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -511,7 +511,7 @@ enum EditJudge {
 
     /// The editor's own additions.
     static func notes(_ style: EditStyle) -> URL {
-        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("FCP Audio Master/edit-\(style.rawValue).md")
+        Toolkit.support.appendingPathComponent("edit-\(style.rawValue).md")
     }
 
     // MARK: The answer
@@ -769,7 +769,7 @@ enum EditJudge {
 
     /// Gives a new folder to work in, and takes it away again.
     private static func withFolder<Value>(_ work: (URL) async throws -> Value) async rethrows -> Value {
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("fcp-audio-master-\(UUID().uuidString)", isDirectory: true)
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("fcp-toolkit-\(UUID().uuidString)", isDirectory: true)
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
         return try await work(folder)
