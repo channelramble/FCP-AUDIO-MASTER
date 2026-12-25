@@ -27,9 +27,9 @@
 `Tools/handoff.zsh` replaces everything between the two marks.
 
 <!-- now -->
-**Written 2026-12-25 13:44 EST.**
+**Written 2026-12-25 13:54 EST.**
 
-**Checkpoint.** Rechecking caption layout on a private edit. Final Cut sometimes wraps a line that the local font measurement says fits. Comparing rendered titles and separating speech turns before changing any app code. No installation or release. Refresh this section every ten minutes during work and at handoff.
+**Checkpoint.** Private edit in verification. Final Cut can wrap a title even when a local font measurement says it fits, covering a second title. Tested one title at a time with explicit line breaks for short exchanges, a 0.9 s minimum and holds limited by the next turn. Real 4K samples showed no third line or clipping. No app code changes or release. Refresh this section every ten minutes during work and at handoff.
 
 - **Editing Assistant:** A live project confirmed that disabled primary clips still occupy time. For a continuous first cut, turn off “Leave the cut parts in the timeline”. On an existing cut, omitting disabled primary clips and subtracting their cumulative duration from subsequent primary offsets (including transitions) and the sequence duration worked. Keep connected offsets in source time. Confirmed by reading back the result in Final Cut. No app code changed in this step.
 - **A fault of every version up to 3.5.2, found and being mended:** a balance that is started while a caption is selected sees no clips. Final Cut's Select All means "all titles" while only titles are selected (143 of 475 things in the test project). The mend is in `MixDriver.copyTimeline` on `toolkit-name-2` (nothing is selected when Select All is chosen); its check in `tests/DriverTests.swift` is being written. Until it is out: click an empty place of the timeline before starting a balance.
