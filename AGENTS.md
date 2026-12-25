@@ -1,6 +1,33 @@
 # Notes for agents
 
-This file is the handoff. **Keep it current and push it with your work**, so another agent can pick up where you stop. Update "Where things stand" and "Next" whenever they change, and record what you learned the hard way.
+## Start here
+
+**This file is the handoff, and keeping it true is part of every job here.** The owner on 2026-12-25: "ENSURE the agents.md in the github repo is up to date with every thing needed for a perfect agent handoff, and make sure new agents know to update that as well. sync every 10 minutes and write to it". Whoever you are and whatever program you run in:
+
+1. **Before the first step:** `git fetch`, then read this part, "Right now", "Next" and "Testing rules" as they are on `origin/main`, and after that the section about what you are going to touch. "Right now" says whether another agent is at work. Only one of you works in Final Cut, and nobody works on another one's branch.
+2. **While you work:** at least every ten minutes write where you are into "Right now" and push it, with `Tools/handoff.zsh`. It works from any branch and leaves your working copy alone. Write for somebody who has not seen your conversation: what the owner asked for (their words), what is done and how it was checked, what is half done and where it lies, what comes next, what waits for the owner. Set yourself a timer if your program has one. In a long step do it by the clock.
+3. **In the same push as the work:** what you learned the hard way goes into its section, and "Next" and "Where things stand" follow. Take out what is no longer true. A wrong line costs the next agent more than a missing one.
+4. **Before you stop,** also when a usage limit comes near: commit and push your branch, half finished or not (say so in the message), then run `Tools/handoff.zsh` once more.
+5. **This repository is public.** Names, addresses, machine names, paths, project names, footage and what is said in it, and signing details stay out: of this file, of commits, of tests and of release notes. `Tools/handoff.zsh` holds every text against a list of private words on the owner's Mac and refuses when it finds one. What a successor needs of those things is in `HANDOFF-PRIVATE.md`, in the folder on the building Mac that holds the working copies of this repository, and in the working agent's memory notes. That file is written in the same step.
+
+**What the owner has decided.** It holds for every agent until they say otherwise:
+
+- **Publishing a release needs their yes, each time.** A release installs itself on every copy out there within a day, theirs too, with nobody looking. Pushing commits to `main` is normal and needs no question.
+- **Installing on their Mac needs their word**, and is done in the background while nothing of the helper runs. Never during an edit.
+- **Nothing takes the keyboard, comes to the front, or makes a sound while they work.** When Final Cut has to be in front, it is for seconds, after the Mac has been idle, with the open project checked in the same step. See "Testing rules".
+- **Delete only what you made yourself.** Finished projects, exports and footage are read only. One finished project must not be touched in any way, and one library with original footage must never be deleted, moved or emptied: both names are in the private file. Work in a copy of a project, never in theirs.
+- **No steps in Terminal for them.** A double click or a place in an app, named exactly.
+- **Report what was cut, censored or left undone, piece by piece.** Read a setting twice before saying that it is missing.
+- Write to them short and plain. They read on a phone.
+- Sound: speech at -5.5, limiter at -4, Uniformity 100, asked in a window at the start of every job. Captions: Whisper is the default and there is no second mode. No sound at the end of a command. In an AI edit, what goes stays in the timeline switched off.
+- Turned down by them, do not offer again: a command that changes the font of captions already in a project ("Nah im good on the command").
+
+## Right now
+
+`Tools/handoff.zsh` replaces everything between the two marks.
+
+<!-- now -->
+<!-- /now -->
 
 ## What this is
 
@@ -24,10 +51,26 @@ The project was called SF Outline Captions until 2.2.0, and the helper app SF Ou
 
 ## Next (the user's open request)
 
-1. **The AI edit** (2026-12-23, see "AI edit") **and its picks window** (2026-12-24): built, tried in Final Cut and published as 3.5.0 on 2026-12-24, with the user's yes ("update my mac and publish"), also to the two rule files being public. **3.5.1** (the choice of model and effort, signing in from the window) is their first wish after that. What comes next is what they say after their first real edits.
-2. **Zooming in on a small device** (2026-12-24). After their first Edit Tech they asked for the frame "cropped to keep the [device] visible when it's small on screen. I do this transform thing to just zoom it in around" it. That was done by hand in that project, 21 clips (see "Hard-won facts": a clip's Transform). They were asked whether Edit Tech should do it by itself, and have not answered. Do not build it before they do.
-3. **Test and iterate further to improve the app and the balancing.** Ongoing.
-4. Keep this file updated and synced as you go.
+1. **The new name everywhere, as 3.6.0** (2026-12-25: "rename everything to work with fcp toolkit behind the scenes"). Under way on the branch `toolkit-name`, half finished. See "The rename to FCP Toolkit" for what is done, what is left and what has to stay. Building and checking on the building Mac is free. Trying it on the owner's Mac waits until they say that Mac is free ("then its yours ill let you know"), publishing for their yes.
+2. **Editing Assistant** (2026-12-25: "for "Edit Tech" and "Edit Vlog", make that a pop up under one services button, "Editing Assistant" … it asks you what type of video you're editing, tech, or vlog, then same workflow"). Built and checked against stand-ins on `toolkit-name`, comes with 3.6.0. Not seen in a real Final Cut yet.
+3. **3.5.2 waits to be published.** The owner has been asked and has not answered. If 3.6.0 is ready first, 3.5.2 is never published.
+4. **Captions selected before a balance** (found 2026-12-25, not looked into): with captions selected, Final Cut's Select All takes captions only, so a copy of the whole timeline has to begin with Deselect All. `MixDriver.copyTimeline` does not do that yet. Try it on a scratch project, put the behaviour into the stand-in, then mend it for 3.6.0.
+5. **The AI edit** (2026-12-23, see "AI edit") **and its picks window** (2026-12-24): built, tried in Final Cut and published as 3.5.0 on 2026-12-24, with the user's yes ("update my mac and publish"), also to the two rule files being public. **3.5.1** (the choice of model and effort, signing in from the window) is their first wish after that. What comes next is what they say after their first real edits: they have not said yet how the first one feels.
+6. **Zooming in on a small device** (2026-12-24). After their first Edit Tech they asked for the frame "cropped to keep the [device] visible when it's small on screen. I do this transform thing to just zoom it in around" it. That was done by hand in that project, 21 clips (see "Hard-won facts": a clip's Transform). They were asked whether Edit Tech should do it by itself, and have not answered. Do not build it before they do.
+7. **Test and iterate further to improve the app and the balancing.** Ongoing.
+8. Waiting for the owner for longer: a Developer ID certificate, so that a release can be notarized.
+
+### The rename to FCP Toolkit (branch `toolkit-name`, for 3.6.0)
+
+**Stays for good:** the bundle identifier `com.channelramble.sf-outline-captions.quotes` (settings, the Accessibility permission, shortcuts and updates hang on it), the caption title "SF Outline" and its path, `.sf-outline-installed-sha256`, the repository's old address on GitHub, and the bleep's old path in Application Support: finished projects play that file by its path, so it becomes a link.
+
+**What an installed 3.3.0 to 3.5.2 demands of an update**, or it stays where it is: the first file of the release whose name fits `FCP-Audio-Master-*.zip`; no symbolic links in it; `<folder>/Helper/FCP Audio Master.app` with the same identifier, the version of the tag and a signature that meets the running app's own requirement; `Contents/MacOS/FCPAudioMaster --check` ends with status 0 within 20 seconds and prints `FCP Audio Master <version>.` Then it changes places with `/Applications/FCP Audio Master.app`. So 3.6.0 needs two archives: `FCP-Toolkit-<version>.zip` for people and `FCP-Audio-Master-<version>.zip` for updates from the old versions. The app takes its new name itself, after the update has run.
+
+**Done on the branch:** the code uses the new names and still finds what the old ones left (settings, undo records, models). Editing Assistant.
+
+**Left to do:** `Updater.takeName()`: the running app gives its own bundle the new name (exclusive rename; if an `FCP Toolkit.app` is there and is ours, the newer of the two stays; if it is not ours, log it and leave it), then registers the new place and takes back the old one. `CaptionService.leave()`: not while Final Cut runs, and Whisper is stopped first. The same after `--update`. Then `Helper/install.zsh`, `Install.command`, `Helper/get-model.zsh`, `Tools/make-release.zsh` (two archives), `Tools/qa/make-update-feed.zsh`, `tests/test-installer.zsh`, `tests/EditListenTests.swift`, the version (3.6.0, build 29), README and this file. At the end whole updates from the published 3.4.2 and 3.5.0 and from 3.5.2 through a stand-in feed, a first installation, and a review of all of it by somebody who did not write it.
+
+**Measured for it on macOS 27.2** (test apps of its own, 2026-12-25): a Services provider is found by `<bundle identifier>.ServiceProvider` and by nothing else. The program's name, the app's name and `NSPortName` play no part, so the old app, the new one and a renamed one answer under the same name. An app that is replaced or renamed while Final Cut is open goes on working, from the menu and by its shortcut, once macOS has been told (`lsregister`, `pbs -update`) and Final Cut has come to the front. A request hangs for 30 seconds, without a message, when the app is started and never opens its port.
 
 ### The user's new definition of "balanced" (2026-12-04). This comes first.
 
@@ -582,7 +625,7 @@ On 2026-12-22 somebody else installed the helper from a download and the install
 - `Tools/make-release.zsh <folder> [tested.app]` assembles `FCP-Audio-Master-<version>.zip` from the tracked files and the app you pass. It prints the helper's checksum. Compare it with the installed one.
 - To update an installation by hand, extract the ZIP and run `Install.command`. It removes `SF Outline Quotes.app` if it finds it.
 - `FCPAudioMaster --check` reports the version and whether Accessibility is on, without prompting. Over ssh, launch through `open -Wngj "<app>" --args --status <file> --check`, because the permission only applies to the app launched as an app.
-- `NSPortName` in `Helper/Info.plist` must equal the executable name, or the Services commands do nothing.
+- `NSPortName` in `Helper/Info.plist` is part of how macOS tells one Services entry from another. It does not have to equal the executable's name: that was believed here until 2026-12-25 and is not so on macOS 27.2 (measured, see "The rename to FCP Toolkit").
 - macOS matches the Accessibility permission by bundle identifier and signing certificate, not by the app's name or path. That is why the rename kept the permission.
 - The undo record lives in `~/Library/Application Support/FCP Audio Master/`. The helper moves the old `SF Outline Captions` folder there the first time a balance or undo runs.
 
