@@ -21,7 +21,7 @@ folder="$stage/$name"
 /usr/bin/git -C "$root" ls-files -z | /usr/bin/tar -C "$root" --null -T - -cf "$stage/files.tar"
 /usr/bin/tar -C "$folder" -xf "$stage/files.tar"
 /bin/rm -f "$stage/files.tar"
-/bin/rm -f "$folder/AGENTS.md"
+/bin/rm -f "$folder/AGENTS.md" "$folder/CLAUDE.md" "$folder/Tools/handoff.zsh"
 
 if [[ -n "$built" ]]; then
   [[ "$(/usr/bin/plutil -extract CFBundleShortVersionString raw "$built/Contents/Info.plist")" == "$version" ]] ||
