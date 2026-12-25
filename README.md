@@ -72,7 +72,7 @@ To remove it, delete those and take **FCP Toolkit** out of the Accessibility lis
 
 Choosing the command again while it runs says how far it is, and choosing it once more within a few seconds stops it, unless the project is on its way into Final Cut already. What was heard is kept on your Mac for a month, so a second try on the same footage takes only a few minutes: the time to decide and to measure the voices. A file that was replaced meanwhile is heard again.
 
-Until version 3.5 there was a command for each type, Edit Tech and Edit Vlog. Picks from then open in Editing Assistant too.
+Until version 3.5 there was a command for each type, Edit Tech and Edit Vlog. Picks from then open in Editing Assistant too. A keyboard shortcut you had given to one of the two [has to be set again](#coming-from-an-older-name).
 
 ### Look over the picks
 
@@ -104,7 +104,7 @@ The window comes up by itself and leaves the keyboard with whatever you are doin
 
 While it plays, the keys are for the line you hear, or have just heard. Everything is in the menus as well, also the parts of a long line and the pauses.
 
-You would rather have the project straight away? Take the check mark off **Show me the picks before the project is made** in the window at the start. The picks are kept then too.
+You would rather have the project straight away? Take the check mark off **Show me the picks before the project is made** in the window that comes after the question. The picks are kept then too.
 
 ### What you get
 
@@ -318,7 +318,7 @@ It prints the version, whether the Accessibility permission is on, the font capt
 - **“… is too narrow to work with at this zoom.”** Final Cut does not tell the helper where a clip of only a few pixels is. Zoom in on it with ⌘+ and press ⇧⌘J again.
 - **“Fetching Apple's speech model.”** The first caption in a language waits for it, once. You can go on editing. If it fails, check the internet connection and the free space on the Mac.
 - **“Could not find the file of …”, “Could not find the media for …” or “Could not read the sound of any clip.”** The drive with your media is not connected, or macOS does not let the helper open its folder: look under System Settings → Privacy & Security → Files & Folders for FCP Toolkit.
-- **“Edit Vlog … needs Claude Code or Codex.”** The message says what is missing: neither is on the Mac, or the one that is there does not start, is too old, or came with an app in which nobody is signed in. Where a sign-in or an update from here helps, the window at the start has a button for it. A tech video can be cut without.
+- **“Edit Vlog … needs Claude Code or Codex.”** The message says what is missing: neither is on the Mac, or the one that is there does not start, is too old, or came with an app in which nobody is signed in. Where a sign-in or an update from here helps, the window that comes after the question has a button for it. A tech video can be cut without.
 - **“Claude Code is still not signed in.”** Nobody approved the page in the browser. It waits for ten minutes. Choose **Sign in to Claude…** once more, or somebody else to decide. Choosing the command twice while it waits stops it.
 - **“Claude Code is still being updated.”** The connection is slow, and the update goes on by itself. Choose somebody else for this one, or the command again in a few minutes. Quitting Final Cut does not stop it.
 - **“Claude Code switched from … to … for this one.”** Something that was said in the footage was flagged by the safeguards of the model you chose, and Claude Code had another one decide. The cut is as good as that model is. Look it over, or choose the command again.

@@ -38,7 +38,7 @@ enum SecondOpinion {
     static var state: String {
         guard let tool else { return "Whisper: not in this build." }
         let ours = tool.path.hasPrefix(Bundle.main.bundleURL.path)
-        guard let model else { return "Whisper: built in, but its speech model is not here. Run Install.command again to fetch it." }
+        guard let model else { return "Whisper: built in, but its speech model is not here. Run Install.command of the latest release to fetch it: https://github.com/channelramble/FCP-TOOLKIT/releases/latest" }
         if UserDefaults.standard.object(forKey: "whisper") != nil, !UserDefaults.standard.bool(forKey: "whisper") { return "Whisper: switched off (the whisper setting)." }
         return "Whisper: ready (\(ours ? "built in" : tool.path), \(model.lastPathComponent))."
     }

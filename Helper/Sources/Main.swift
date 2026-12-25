@@ -237,8 +237,7 @@ final class CaptionService: NSObject, NSApplicationDelegate {
                 answer(EditStyleDialog.picture(to: URL(fileURLWithPath: arguments[1])) ? "Saved a picture of the window." : "Could not draw the window.")
                 break
             }
-            report(EditStyleDialog.ask().map { "\($0.name)." } ?? "Cancelled.", final: true)
-            quit(after: 0.1)
+            answer(EditStyleDialog.ask().map { "\($0.name)." } ?? "Cancelled.")
         case "--ask-edit-tech" where arguments.count > 1, "--ask-edit-vlog" where arguments.count > 1:
             // A picture of the window that comes after it. Like --check it shows nothing on the screen.
             answer(EditDialog.picture(arguments[0] == "--ask-edit-vlog" ? .vlog : .tech, to: URL(fileURLWithPath: arguments[1])) ? "Saved a picture of the window." : "Could not draw the window.")
@@ -254,8 +253,7 @@ final class CaptionService: NSObject, NSApplicationDelegate {
                 break
             }
             let chosen = LevelsDialog.ask()
-            report(chosen.map { String(format: "Speech %g dB, limiter %g dB.", $0.speech, $0.limit) } ?? "Cancelled.", final: true)
-            quit(after: 0.1)
+            answer(chosen.map { String(format: "Speech %g dB, limiter %g dB.", $0.speech, $0.limit) } ?? "Cancelled.")
         case "--customize-captions":
             // The window Customize Captions opens. With a file name, a picture of it is saved instead.
             if arguments.count > 1 {
