@@ -272,7 +272,7 @@ enum EditJudge {
     /// For `--check`: which tools are on this Mac. Whether they are signed in is asked when an edit starts.
     static var state: String {
         let found = [Mind.claude, .codex].filter { tool($0) != nil }.map(\.program)
-        return found.isEmpty ? "For edits, neither Claude Code nor Codex was found: Edit Tech decides on this Mac alone, and Edit Vlog needs one of them." : "For edits, \(found.joined(separator: " and ")) \(found.count == 1 ? "is" : "are") on this Mac."
+        return found.isEmpty ? "For edits, neither Claude Code nor Codex was found: a tech video is cut by rules on this Mac, and a vlog needs one of them." : "For edits, \(found.joined(separator: " and ")) \(found.count == 1 ? "is" : "are") on this Mac."
     }
 
     // MARK: Getting a tool ready

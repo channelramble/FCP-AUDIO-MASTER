@@ -26,7 +26,7 @@ final class CaptionService: NSObject, NSApplicationDelegate {
     private var captionBegan: Date?
     private var patience = CaptionLimit().patience
     private var watchdog: Timer?
-    /// True while the screen that asks for the levels is up.
+    /// True while a window that asks something is up.
     private var asking = false
     /// The levels for a voices balance started from the command line.
     private var levels = BalanceLevels()
@@ -52,6 +52,8 @@ final class CaptionService: NSObject, NSApplicationDelegate {
     private var editEnds = false
     /// Says how the last edit ended (`tell`), and until somebody has read it.
     private var telling: Task<Void, Never>?
+    /// Asks what kind of video it is. The checks put a stand-in for that window in here.
+    var askStyle: () -> EditStyle? = { EditStyleDialog.ask() }
     /// What an edit starts from. The checks put stand-ins for its window and for Final Cut in here.
     var newEdit: (EditStyle) -> AIEdit = { AIEdit(style: $0) }
     /// The window in which the picks of an edit are looked over. It is a program of its own (`ReviewApp`), and nothing waits for it:
@@ -226,8 +228,16 @@ final class CaptionService: NSObject, NSApplicationDelegate {
             // What Make Project does, for the picks in a folder.
             let place = URL(fileURLWithPath: arguments[1], isDirectory: true)
             startEdit(place.lastPathComponent.hasPrefix(EditStyle.vlog.rawValue) ? .vlog : .tech, rehearsal: nil, making: place)
+        case "--ask-edit":
+            // The question an edit starts with. With a file name, a picture of it is saved instead.
+            if arguments.count > 1 {
+                answer(EditStyleDialog.picture(to: URL(fileURLWithPath: arguments[1])) ? "Saved a picture of the window." : "Could not draw the window.")
+                break
+            }
+            report(EditStyleDialog.ask().map { "\($0.name)." } ?? "Cancelled.", final: true)
+            quit(after: 0.1)
         case "--ask-edit-tech" where arguments.count > 1, "--ask-edit-vlog" where arguments.count > 1:
-            // A picture of the window an edit starts with. Like --check it shows nothing on the screen.
+            // A picture of the window that comes after it. Like --check it shows nothing on the screen.
             answer(EditDialog.picture(arguments[0] == "--ask-edit-vlog" ? .vlog : .tech, to: URL(fileURLWithPath: arguments[1])) ? "Saved a picture of the window." : "Could not draw the window.")
         case "--ask-review" where arguments.count > 2:
             // The same of the window in which the picks of an edit are looked over, for the picks in a folder.
@@ -437,7 +447,7 @@ final class CaptionService: NSObject, NSApplicationDelegate {
                 telling?.cancel()
                 telling = nil
                 // It would stay as long as the window with the picks does. That one closes, and opens again with the last picks.
-                let picks = review == nil ? "" : " Your picks are kept: choose \(review!.style.title) on the same clips to open them again."
+                let picks = review == nil ? "" : " Your picks are kept: choose \(review!.style.way), on the same clips to open them again."
                 review?.window.stop()
                 review = nil
                 notice.show("FCP Toolkit has to restart. Choose the command again in a few seconds.\(picks)", lasting: picks.isEmpty ? 4 : 8)
@@ -462,16 +472,17 @@ final class CaptionService: NSObject, NSApplicationDelegate {
         }
     }
 
-    /// Edit Tech and Edit Vlog.
+    /// Editing Assistant: a first cut of raw footage. It asks what kind of video it is, and the edit of that kind begins.
     @objc(aiEdit:userData:error:)
     func aiEdit(_ pasteboard: NSPasteboard, userData: String?, error: AutoreleasingUnsafeMutablePointer<NSString?>) {
         fromService = true
         guard !asking else { pointToWindow(); return }
-        let style = userData.flatMap(EditStyle.init) ?? .tech
+        // Each kind had an entry of its own once, and a Final Cut that was open during the update can still have those in its menu.
+        let named = userData.flatMap(EditStyle.init)
         // The picks of the last edit are still on the screen, perhaps behind everything else. One cut at a time.
         if let review, edit == nil {
             review.window.show(at: nil)
-            notice.show("These are the picks of your last \(review.style.title). Make the project or close the window, then choose \(style.title) again.", lasting: 6)
+            notice.show("These are the picks of your last \(review.style.title). Make the project or close the window, then choose \(EditStyle.command) again.", lasting: 6)
             return
         }
         if edit != nil {
@@ -480,11 +491,11 @@ final class CaptionService: NSObject, NSApplicationDelegate {
             editSaid.at = Date()
             // Once the new project is on its way into Final Cut there is nothing left to stop.
             if editEnds || editTurn == .importing { notice.show(editEnds ? "\(name) is stopping. One moment." : said, lasting: 4); return }
-            guard style == editStyle else { notice.show("\(said) Choose \(style.title) when that is done.", lasting: 6); remind(after: 6); return }
-            // An edit runs for a quarter of an hour. Whoever chooses it again most likely wants to know how far it is.
+            if let named, named != editStyle { notice.show("\(said) Choose \(EditStyle.command) when that is done.", lasting: 6); remind(after: 6); return }
+            // An edit runs for a quarter of an hour. Whoever chooses the command again most likely wants to know how far it is.
             guard Date() < editStops else {
                 editStops = Date().addingTimeInterval(8)
-                notice.show("\(said) Choose \(name) once more to stop it.", lasting: 6)
+                notice.show("\(said) Choose \(EditStyle.command) once more to stop it.", lasting: 6)
                 remind(after: 6)
                 return
             }
@@ -492,11 +503,24 @@ final class CaptionService: NSObject, NSApplicationDelegate {
             return
         }
         guard job == nil else {
-            notice.show(captionBegan != nil ? "A caption is being made. Choose the command again in a moment." : "A balance is running. Choose \(style.title) when it has finished.", lasting: 4)
+            notice.show(captionBegan != nil ? "A caption is being made. Choose the command again in a moment." : "A balance is running. Choose \(EditStyle.command) when it has finished.", lasting: 4)
             return
         }
         guard !hasToWait() else { return }
-        startEdit(style, rehearsal: nil)
+        if let named { startEdit(named, rehearsal: nil); return }
+        // Final Cut waits on this call, so the question comes up after it returns.
+        asking = true
+        exit?.invalidate()
+        DispatchQueue.main.async { [self] in
+            let chosen = askStyle()
+            asking = false
+            guard let chosen else {
+                notice.show("Cancelled. Nothing was changed.", lasting: 4)
+                quit(after: Self.linger)
+                return
+            }
+            startEdit(chosen, rehearsal: nil)
+        }
     }
 
     /// `making` is the folder with the picks the project is to be made of. Then nothing is read, asked or listened to, and Final Cut is only
@@ -538,7 +562,7 @@ final class CaptionService: NSObject, NSApplicationDelegate {
                 message = error is CancellationError ? "\(style.title) stopped. \(goesOn ?? "Nothing was changed.")" : error.localizedDescription
                 if error is AIEdit.Cancelled { lasting = 4 }
                 // Half an hour of choosing is not lost with it.
-                if making != nil { message += " Your picks are kept: choose \(style.title) on the same clips to open them again." }
+                if making != nil { message += " Your picks are kept: choose \(style.way), on the same clips to open them again." }
             }
             if editNumber == mine { endEdit(message, lasting: lasting, idle: idle) }
         }
@@ -560,7 +584,7 @@ final class CaptionService: NSObject, NSApplicationDelegate {
         review.window.stop()
         // "Look it over" has been done.
         if isEditsResult { resultEnds = .distantPast }
-        let kept = "Your picks are kept. Choose \(review.style.title) on the same clips to go on.", edit = newEdit(review.style), idle = edit.idle
+        let kept = "Your picks are kept. Choose \(review.style.way), on the same clips to go on.", edit = newEdit(review.style), idle = edit.idle
         switch end {
         case .make, .later, .unsaved: edit.reviews.closed(place, byItself: false)
         case .lost: edit.reviews.closed(place, byItself: true)
@@ -569,7 +593,7 @@ final class CaptionService: NSObject, NSApplicationDelegate {
         switch end {
         // What is stuck would keep the project from being made as well.
         case .make where isStuck:
-            tell("FCP Toolkit has to restart first. Your picks are kept: choose \(review.style.title) on the same clips again in a few seconds, and Open Last Picks.", lasting: 8, idle: idle)
+            tell("FCP Toolkit has to restart first. Your picks are kept: in a few seconds, choose \(review.style.way), on the same clips, and press Open Last Picks.", lasting: 8, idle: idle)
             quit(after: 7)
             return
         case .make:
@@ -582,7 +606,7 @@ final class CaptionService: NSObject, NSApplicationDelegate {
         // Whatever it was, it is most likely over: the drive is back, or the one frame that cannot be shown is behind.
         case .lost(atOnce: false) where !review.isAgain && openReview(place, review.style, isAgain: true): return
         case .lost: tell("The window with the picks closed by itself. \(kept)", lasting: 10, idle: idle)
-        case .unreadable: tell("The picks could not be opened. Choose \(review.style.title) again.", lasting: 10, idle: idle)
+        case .unreadable: tell("The picks could not be opened. Choose \(EditStyle.command) again.", lasting: 10, idle: idle)
         }
         quit(after: fromService ? Self.linger : 6)
     }

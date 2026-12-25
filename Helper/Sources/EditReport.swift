@@ -239,7 +239,7 @@ struct EditReport {
         // Only at the desk, where a line that is not said again was meant to be in the video. Out with friends that is nearly every line.
         let unnamed = Set(style == .tech ? decision.unnamed(phrases) : [])
         if once.isEmpty { lines.append(unnamed.isEmpty ? "  None." : looked?.decided.once.isEmpty == false ? "  None but what you have decided about yourself." : "  \(mind) named none.") } else if !leaveCuts {
-            lines.append("To have one back, choose \(style.title) with this project open, and open the last picks. There every line and every take is one click away, and it makes a new project of them. By hand it goes too: each has a marker in the timeline. Pull out the end of the clip before the marker, or the beginning of the clip after it. Begin with the last one: then the other places stay right. A clip that went as a whole\(decision.moved.isEmpty ? "" : ", or a line beside a take from another clip,") has to be copied from “\(project)”.")
+            lines.append("To have one back, choose \(style.way), with this project open, and open the last picks. There every line and every take is one click away, and it makes a new project of them. By hand it goes too: each has a marker in the timeline. Pull out the end of the clip before the marker, or the beginning of the clip after it. Begin with the last one: then the other places stay right. A clip that went as a whole\(decision.moved.isEmpty ? "" : ", or a line beside a take from another clip,") has to be copied from “\(project)”.")
         }
         lines += once
         if !unnamed.isEmpty {

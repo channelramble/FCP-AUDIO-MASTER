@@ -141,6 +141,8 @@ import AppKit
         try rules()
         window()
         await updating()
+        answerWindows()
+        kind()
         await asking()
         try report()
         print(failures == 0 ? "All checks of who decides passed." : "\(failures) checks of who decides failed.")
@@ -1301,19 +1303,27 @@ import AppKit
     @MainActor static var turns = [(NSAlert) -> Void]()
     /// How many came up, and how many of them stayed open whatever was done.
     @MainActor static var windows = (shown: 0, stuck: 0)
+    /// What the program wanted to be to the Mac, one after the other, and how often it had another one take the keyboard.
+    @MainActor static var policies = [Int](), returns = 0
+    /// Stands in for what the buttons of a window do.
+    final class Presses: NSObject {
+        var seen = [String]()
+        @MainActor @objc func pressed(_ button: NSButton) { seen.append(button.title) }
+    }
 
     /// Has every alert do what is next in `turns`. It is a real window in a real modal loop. But nobody sees it, and a program that may not be
     /// activated cannot take the keyboard with it.
     @MainActor static func answerWindows() {
-        let stays: @convention(block) (AnyObject, Int) -> Bool = { _, _ in true }
+        let stays: @convention(block) (AnyObject, Int) -> Bool = { _, policy in MainActor.assumeIsolated { policies.append(policy); return true } }
         class_getInstanceMethod(NSApplication.self, #selector(NSApplication.setActivationPolicy(_:))).map { _ = method_setImplementation($0, imp_implementationWithBlock(stays)) }
+        let activates: @convention(block) (AnyObject, UInt) -> Bool = { _, _ in MainActor.assumeIsolated { returns += 1; return true } }
+        class_getInstanceMethod(NSRunningApplication.self, #selector(NSRunningApplication.activate(options:))).map { _ = method_setImplementation($0, imp_implementationWithBlock(activates)) }
         guard let method = class_getInstanceMethod(NSAlert.self, #selector(NSAlert.runModal)) else { return }
         typealias Run = @convention(c) (NSAlert, Selector) -> Int
         let real = unsafeBitCast(method_getImplementation(method), to: Run.self)
         let run: @convention(block) (NSAlert) -> Int = { alert in
             MainActor.assumeIsolated {
                 windows.shown += 1
-                alert.layout()
                 (alert.window.alphaValue, alert.window.ignoresMouseEvents) = (0, true)
                 let turn = turns.isEmpty ? { _ in } : turns.removeFirst()
                 let act = Timer(timeInterval: 0.05, repeats: false) { _ in MainActor.assumeIsolated { turn(alert) } }
@@ -1326,9 +1336,89 @@ import AppKit
         method_setImplementation(method, imp_implementationWithBlock(run))
     }
 
+    /// The question an edit begins with: what kind of video it is.
+    @MainActor static func kind() {
+        forget()
+        func asked(_ turn: @escaping (NSAlert) -> Void, line: Int = #line) -> EditStyle? {
+            (turns, windows, policies, returns) = ([turn], (0, 0), [], 0)
+            let chosen = EditStyleDialog.ask()
+            expect(windows.shown == 1 && windows.stuck == 0, "\(windows.shown) windows, and \(windows.stuck) that did not close", line: line)
+            // It takes the keyboard for this one window, and Final Cut has it back after that, whatever the answer is.
+            expect(policies == [NSApplication.ActivationPolicy.accessory, .prohibited].map(\.rawValue) && returns == (NSWorkspace.shared.frontmostApplication == nil ? 0 : 1), "what it was meanwhile: \(policies), and the keyboard went back \(returns) times", line: line)
+            return chosen
+        }
+        /// Presses a key in a window that takes itself to have the keyboard.
+        func key(_ characters: String, _ modifiers: NSEvent.ModifierFlags = [], _ alert: NSAlert) {
+            alert.window.becomeKey()
+            guard let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: alert.window.windowNumber, context: nil, characters: characters, charactersIgnoringModifiers: characters, isARepeat: false, keyCode: 0) else { return expect(false, "no key") }
+            // The way the system does it: one with ⌘ is a command, and not for whatever has the keyboard.
+            if modifiers.contains(.command) { _ = alert.window.performKeyEquivalent(with: event) } else { alert.window.sendEvent(event) }
+        }
+        /// From the top to the bottom.
+        func order(_ alert: NSAlert) -> [String] { alert.buttons.sorted { $0.convert($0.bounds, to: nil).minY > $1.convert($1.bounds, to: nil).minY }.map(\.title) }
+        func find<T: NSView>(_ type: T.Type, in view: NSView?) -> [T] { ((view as? T).map { [$0] } ?? []) + (view?.subviews.flatMap { find(type, in: $0) } ?? []) }
+
+        // The first time Return is for Tech, and after that for the one that was chosen last. The buttons stay where they are.
+        var seen = [String]()
+        func look(_ alert: NSAlert) {
+            alert.window.becomeKey()
+            seen.append(([alert.messageText, order(alert).joined(separator: " ")] + alert.buttons.filter { $0.keyEquivalent == "\r" }.map(\.title)).joined(separator: " | "))
+        }
+        let question = "What type of video are you editing? | Tech Vlog Cancel | "
+        expect(EditStyleDialog.last() == .tech && asked { look($0); key("\r", [], $0) } == .tech && seen == [question + "Tech"], "the first time: \(seen)")
+        expect(asked { look($0); $0.buttons[1].performClick(nil) } == .vlog && EditStyleDialog.last() == .vlog, "Vlog, with the mouse")
+        expect(asked { look($0); key("\r", [], $0) } == .vlog, "Vlog, with Return")
+        // Only what was really chosen counts.
+        for (way, turn) in [("the button", { $0.buttons[2].performClick(nil) }), ("Esc", { key("\u{1b}", [], $0) })] as [(String, (NSAlert) -> Void)] {
+            expect(asked(turn) == nil && EditStyleDialog.last() == .vlog, "cancelled with \(way)")
+        }
+        expect(asked { look($0); $0.buttons[0].performClick(nil) } == .tech && EditStyleDialog.last() == .tech, "Tech, with the mouse")
+        expect(asked { look($0); key("\r", [], $0) } == .tech && seen == [question + "Tech", question + "Tech", question + "Vlog", question + "Vlog", question + "Tech"], "from one to the next: \(seen)")
+
+        // The first letter of each does it too, whichever has Return. ⌘V is no V, and other letters do nothing.
+        for last in EditStyle.allCases {
+            for (letter, style) in [("t", EditStyle.tech), ("T", .tech), ("v", .vlog), ("V", .vlog)] {
+                UserDefaults.standard.set(last.rawValue, forKey: "edit.style")
+                expect(asked { key(letter, letter == "T" || letter == "V" ? .shift : [], $0) } == style, "\(letter) after \(last)")
+            }
+            UserDefaults.standard.set(last.rawValue, forKey: "edit.style")
+            expect(asked { alert in
+                // What is pressed is written down here first. The window would only tell of the last one.
+                let presses = Presses(), ends = alert.buttons.map { ($0.target, $0.action) }
+                for button in alert.buttons { (button.target, button.action) = (presses, #selector(Presses.pressed)) }
+                for letter in ["x", "c", "1", " "] { key(letter, [], alert) }
+                for letter in ["t", "v"] { for modifier in [NSEvent.ModifierFlags.command, .option, .control] { key(letter, modifier, alert) } }
+                expect(presses.seen.isEmpty, "other keys after \(last) press \(presses.seen)")
+                for letter in ["t", "v", "\r"] { key(letter, [], alert) }
+                expect(presses.seen == ["Tech", "Vlog", last.name], "its own keys after \(last) press \(presses.seen)")
+                for (button, end) in zip(alert.buttons, ends) { (button.target, button.action) = end }
+                alert.buttons[2].performClick(nil)
+            } == nil, "cancelled after \(last)")
+        }
+        UserDefaults.standard.set("travel", forKey: "edit.style")
+        expect(EditStyleDialog.last() == .tech, "a kind there is not")
+
+        // Each of the two is explained, on the screen and for VoiceOver, which does not read the lines when it comes to a button. No line is cut
+        // off, and none is wider than the window.
+        for last in EditStyle.allCases {
+            let alert = EditStyleDialog.window(last), lines = find(NSTextField.self, in: alert.accessoryView)
+            expect(lines.map(\.stringValue) == EditStyle.allCases.flatMap { [$0.name, EditStyleDialog.explain($0)] }, "what is said about them: \(lines.map(\.stringValue))")
+            expect(alert.buttons.map { $0.accessibilityHelp() ?? "" }.prefix(2) == EditStyle.allCases.map(EditStyleDialog.explain)[...], "for VoiceOver: \(alert.buttons.map { $0.accessibilityHelp() ?? "nothing" })")
+            expect(find(NSImageView.self, in: alert.accessoryView).map { $0.image?.isValid == true && !$0.isAccessibilityElement() } == [true, true], "the pictures beside them")
+            for line in lines {
+                let needed = line.cell?.cellSize(forBounds: NSRect(x: 0, y: 0, width: line.frame.width, height: 1000)) ?? .zero, place = line.convert(line.bounds, to: nil)
+                expect(needed.height <= line.frame.height + 0.5 && place.minX >= 10 && place.maxX <= alert.window.frame.width - 10 && place.minY > alert.buttons[0].convert(alert.buttons[0].bounds, to: nil).maxY, "“\(line.stringValue)” needs \(needed) and has \(place)")
+            }
+        }
+        let picture = desk.appendingPathComponent("question.png")
+        expect(EditStyleDialog.picture(to: picture), "a picture of it")
+        let size = NSImageRep(contentsOf: picture).map { NSSize(width: $0.pixelsWide, height: $0.pixelsHigh) } ?? .zero
+        expect((240...900).contains(size.width) && size.height > size.width && size.height < size.width * 2, "its size: \(size)")
+        forget()
+    }
+
     /// `EditDialog.ask` from beginning to end: the ways out of the window, how it comes back, and what is kept of it.
     @MainActor static func asking() async {
-        answerWindows()
         let opus = EditJudge.Agent(mind: .claude, model: "claude-opus-5-6", effort: .max), last = EditReviews.Last(found: .footage, folder: desk.appendingPathComponent("one"), date: Date(timeIntervalSince1970: 1_800_000_000), changes: 3, seconds: 125)
         func find<T: NSView>(_ type: T.Type, in view: NSView?) -> [T] { ((view as? T).map { [$0] } ?? []) + (view?.subviews.flatMap { find(type, in: $0) } ?? []) }
         func pick(_ title: String, _ alert: NSAlert, line: Int = #line) {
@@ -1463,7 +1553,7 @@ import AppKit
         In the lists below the time in front is the place in the new project, and the time in parentheses the place in the clip.
 
         LINES THAT WENT THOUGH THEY WERE SAID ONLY ONCE. These are the ones to look over.
-        To have one back, choose Edit Tech with this project open, and open the last picks. There every line and every take is one click away, and it makes a new project of them. By hand it goes too: each has a marker in the timeline. Pull out the end of the clip before the marker, or the beginning of the clip after it. Begin with the last one: then the other places stay right. A clip that went as a whole has to be copied from “Lamps”.
+        To have one back, choose Editing Assistant, then Tech, with this project open, and open the last picks. There every line and every take is one click away, and it makes a new project of them. By hand it goes too: each has a marker in the timeline. Pull out the end of the clip before the marker, or the beginning of the clip after it. Begin with the last one: then the other places stay right. A clip that went as a whole has to be copied from “Lamps”.
           0:08  “I would not buy it again.”
                 an opinion (IMG_1 0:20)
 

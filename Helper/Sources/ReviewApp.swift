@@ -87,7 +87,7 @@ final class ReviewApp: NSObject, NSApplicationDelegate {
     /// last seconds is kept as well.
     private func goAlone() {
         guard let window else { Self.end(0) }
-        window.goSoon("FCP Toolkit had to start again, so this window closes. Your picks are kept: choose \(window.review.style.title) on the same clips to go on.")
+        window.goSoon("FCP Toolkit had to start again, so this window closes. Your picks are kept: choose \(window.review.style.way), on the same clips to go on.")
         DispatchQueue.main.asyncAfter(deadline: .now() + 7) { Self.end(0) }
     }
 

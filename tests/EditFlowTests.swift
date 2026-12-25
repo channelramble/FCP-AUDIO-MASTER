@@ -41,7 +41,7 @@ import os
 /// What the helper asks of Final Cut beyond what the balance does.
 extension FinalCut {
     static var running: NSRunningApplication? { nil }
-    var blockingWindow: String? { nil }
+    var blockingWindow: String? { StandIn.blocking }
 }
 extension EditReviews.Last.Found {
     var word: String { "\(self)" }
@@ -456,7 +456,7 @@ final class Host: NSObject, NSApplicationDelegate {
         reset()
         // A tool that gives no answer is asked twice, when the second time can go better. What it says is told, and that nothing
         // that was heard is lost.
-        let kept = " What was heard is kept: choose Edit Tech again to ask once more."
+        let kept = " What was heard is kept: choose Editing Assistant again to ask once more."
         for (words, kind, calls) in [("Out of tea.\\nMore on Monday.", EditJudge.Trouble.Kind.other("Out of tea. More on Monday."), 2), ("You've hit your limit · resets 7:49am (Europe/Berlin)", .plan(until: "7:49am"), 1)] {
             complain(words)
             put(nil, "cut.calls")
@@ -530,7 +530,7 @@ final class Host: NSObject, NSApplicationDelegate {
         away.shoot.recordings[1].asset.identifier = "media-3"
         away.files[1] = room.appendingPathComponent("Away/lamp-2.wav")
         let gone = await fault { _ = try await AIEdit(style: .tech).make(away) }
-        expect(gone.hasPrefix("“IMG_2 & \(mark)” is not there any more. Connect the drive with the footage and choose Edit Tech again"), "a drive that has gone: \(gone)")
+        expect(gone.hasPrefix("“IMG_2 & \(mark)” is not there any more. Connect the drive with the footage and choose Editing Assistant again"), "a drive that has gone: \(gone)")
 
         // Nothing said, and nothing kept.
         var silent = job(.tech)
@@ -670,7 +670,7 @@ final class Host: NSObject, NSApplicationDelegate {
         // Once is an accident. After the second one nothing would be heard any more.
         let (still, stillJob) = fresh("still", { $0.standstill = 0.2 }) { _ in await standStill(); throw CancellationError() }
         let stands = await fault { _ = try await still.make(stillJob) }
-        expect(stands == "Listening came to a standstill at “IMG_2 & \(mark)”. Choose Edit Tech again: what was heard so far is kept.", "nothing is heard any more: \(stands)")
+        expect(stands == "Listening came to a standstill at “IMG_2 & \(mark)”. Choose Editing Assistant again: what was heard so far is kept.", "nothing is heard any more: \(stands)")
         // Another command reads for longer than a file may take, and this one's sound waits for that.
         var isWrong = false
         let (behind, behindJob) = fresh("behind", { $0.standstill = 0.1; $0.stands = { isWrong = true } }) { index in
@@ -685,7 +685,7 @@ final class Host: NSObject, NSApplicationDelegate {
         let (mute, muteJob) = fresh("mute") { _ in asked.withLock { $0 += 1 }; SoundReader.isStuck = true; throw SoundReader.Standstill() }
         let silence = await fault { _ = try await mute.make(muteJob) }
         SoundReader.isStuck = false
-        expect(silence == "Listening came to a standstill at “IMG_1 & \(mark)”. Choose Edit Tech again: what was heard so far is kept." && asked.withLock { $0 } == 1, "nothing can be read any more: \(silence), \(asked.withLock { $0 }) files asked for")
+        expect(silence == "Listening came to a standstill at “IMG_1 & \(mark)”. Choose Editing Assistant again: what was heard so far is kept." && asked.withLock { $0 } == 1, "nothing can be read any more: \(silence), \(asked.withLock { $0 }) files asked for")
         let (deaf, deafJob) = fresh("deaf") { _ in throw CaptionError("It is damaged.") }
         let nothing = await fault { _ = try await deaf.make(deafJob) }
         expect(nothing == "Could not listen to any of the clips. It is damaged.", "no file can be read: \(nothing)")
@@ -708,7 +708,7 @@ final class Host: NSObject, NSApplicationDelegate {
         }
         let gone = await fault { _ = try await unplugged.make(unpluggedJob) }
         try FileManager.default.moveItem(at: away, to: place)
-        expect(gone == "“IMG_2 & \(mark)” is not there any more. Connect the drive with the footage and choose Edit Tech again: what was heard so far is kept." && AIEdit.key("gone-1", files()[0]).flatMap { EditListener.remembered($0) } != nil && got("cut.calls").isEmpty, "unplugged: \(gone)")
+        expect(gone == "“IMG_2 & \(mark)” is not there any more. Connect the drive with the footage and choose Editing Assistant again: what was heard so far is kept." && AIEdit.key("gone-1", files()[0]).flatMap { EditListener.remembered($0) } != nil && got("cut.calls").isEmpty, "unplugged: \(gone)")
 
         // Apple's recognizer cannot be stopped halfway. The edit can.
         let (long, longJob) = fresh("long") { _ in await standStill(); throw CancellationError() }
@@ -986,7 +986,7 @@ final class Host: NSObject, NSApplicationDelegate {
         // It takes itself to be signed in, and finds out at the question that it is not. The next window knows, and goes on knowing it for as
         // long as nobody has signed in.
         start([chosen(.init(mind: .claude))], signedIn: true) { complain("Failed to authenticate: OAuth session expired and could not be refreshed") }
-        await comes("a sign-in that has run out: \(Notice.said)") { has("Claude Code is not signed in. What was heard is kept: choose Edit Tech again to ask once more.") }
+        await comes("a sign-in that has run out: \(Notice.said)") { has("Claude Code is not signed in. What was heard is kept: choose Editing Assistant again to ask once more.") }
         (answers, minds, subjects) = ([chosen(.init(mind: .claude), .signIn), chosen(.init(mind: .claude), .signIn), nil], [], [])
         put(nil, "errands")
         helper.edit()
@@ -1039,15 +1039,15 @@ final class Host: NSObject, NSApplicationDelegate {
         await comes("it waits: \(Notice.said)") { !got("pid").isEmpty }
         expect(!Notice.passing && Notice.said.last?.contains("approve the sign-in") == true, "what to do stays on the screen: \(Notice.said)")
         helper.caption()
-        expect(Notice.said.last == "Edit Tech is waiting for a sign-in or an update. Choose it twice to stop it." && Notice.passing, "another command: \(Notice.said)")
+        expect(Notice.said.last == "Edit Tech is waiting for a sign-in or an update. Choose Editing Assistant twice to stop it." && Notice.passing, "another command: \(Notice.said)")
         await comes("what to do comes back after it: \(Notice.said)", within: 6) { Notice.said.last == "Edit Tech: approve the sign-in to Claude in your browser. The window comes back by itself…" }
         expect(!Notice.passing, "and stays")
         let approve = "Edit Tech: approve the sign-in to Claude in your browser. The window comes back by itself…"
         helper.edit("vlog")
-        expect(Notice.said.last == approve + " Choose Edit Vlog when that is done." && Notice.passing, "the other edit meanwhile: \(Notice.said)")
+        expect(Notice.said.last == approve + " Choose Editing Assistant when that is done." && Notice.passing, "the other edit meanwhile: \(Notice.said)")
         await comes("what to do comes back after that: \(Notice.said)", within: 12) { Notice.said.last == approve && !Notice.passing }
         helper.edit()
-        expect(Notice.said.last == approve + " Choose Edit Tech once more to stop it." && Notice.passing, "asked how far it is: \(Notice.said)")
+        expect(Notice.said.last == approve + " Choose Editing Assistant once more to stop it." && Notice.passing, "asked how far it is: \(Notice.said)")
         await comes("what to do comes back after the question too: \(Notice.said)", within: 12) { Notice.said.last == approve && !Notice.passing }
         // On a slow Mac the time to choose it once more may be over by now. Then the first one asks again.
         helper.edit()
@@ -1067,7 +1067,7 @@ final class Host: NSObject, NSApplicationDelegate {
         helper.edit()
         await comes("it waits for the update: \(Notice.said)") { Notice.said.last == updating }
         helper.caption()
-        expect(subjects.isEmpty && Notice.said.last == "Edit Tech is waiting for a sign-in or an update. Choose it twice to stop it.", "no window yet: \(Notice.said)")
+        expect(subjects.isEmpty && Notice.said.last == "Edit Tech is waiting for a sign-in or an update. Choose Editing Assistant twice to stop it.", "no window yet: \(Notice.said)")
         await comes("and then the window: \(Notice.said)") { has("Cancelled.") }
         expect(done() == "update " && got("version") == "2.1.358" && minds == [[.claude, .codex, .own]] && subjects.last?.remark == nil && EditJudge.updating == nil, "one update, to its end: \(done()) \(minds)")
         expect(versions == ["2.1.358"], "the window goes by what was there before the update: \(versions)")
@@ -1118,7 +1118,7 @@ final class Host: NSObject, NSApplicationDelegate {
                 return answers.isEmpty ? nil : answers.removeFirst()
             }
         }
-        let still = "Claude Code is still being updated, and that goes on by itself. Choose somebody else for this one, or Edit Tech again in a few minutes."
+        let still = "Claude Code is still being updated, and that goes on by itself. Choose somebody else for this one, or choose Editing Assistant again in a few minutes."
         begin()
         // npm puts the old version away first. Until the new one is there, there is none at all.
         put("2.1.329", "version"); put("16", "takes"); put("2.1.358", "newer"); put("", "away")
@@ -1139,7 +1139,7 @@ final class Host: NSObject, NSApplicationDelegate {
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: desk.appendingPathComponent("codex").path)
         (answers, minds, subjects, Notice.said) = ([nil], [], [], [])
         helper.edit("vlog")
-        await comes("a day out: \(Notice.said)", within: 5) { Notice.said.last == still.replacingOccurrences(of: "Edit Tech", with: "Edit Vlog") }
+        await comes("a day out: \(Notice.said)", within: 5) { Notice.said.last == still }
         expect(minds.isEmpty, "a window with nobody in it: \(minds)")
         // Once it is done, everything is as if nothing had been.
         await comes("the update ends") { EditJudge.updating == nil }
@@ -1174,6 +1174,10 @@ final class Host: NSObject, NSApplicationDelegate {
     /// Whether Final Cut is open, and how long it takes over an import.
     @MainActor static var isOpen = true
     @MainActor static var takes = 0.2
+    /// What is chosen when it is asked what kind of video it is, how often that was asked, and what happens while the question is up.
+    @MainActor static var kind: EditStyle?
+    @MainActor static var questions = 0
+    @MainActor static var meanwhile: () -> Void = {}
     /// What is chosen in the window, and what the window was told. With a number it is one of the picks that are there already.
     @MainActor static var chosen: EditOptions?
     @MainActor static var opens: Int?
@@ -1194,6 +1198,11 @@ final class Host: NSObject, NSApplicationDelegate {
         private let error = AutoreleasingUnsafeMutablePointer<NSString?>(UnsafeMutablePointer<NSString?>.allocate(capacity: 1))
 
         init(_ change: @escaping (inout AIEdit) -> Void = { _ in }) {
+            service.askStyle = {
+                questions += 1
+                meanwhile()
+                return kind
+            }
             service.newEdit = { style in
                 var edit = AIEdit(style: style)
                 (edit.idle, edit.still) = ({ idle }, { still ?? idle })
@@ -1212,6 +1221,9 @@ final class Host: NSObject, NSApplicationDelegate {
             }
         }
 
+        /// The command as it is in the menu, which asks what kind of video it is. And the one that names the kind, as scripts do and as each
+        /// kind had it once: it begins at once, and most of these checks are about what comes after that.
+        func choose() { service.aiEdit(pasteboard, userData: "ask", error: error) }
         func edit(_ style: String = "tech") { service.aiEdit(pasteboard, userData: style, error: error) }
         func caption() { service.quoteCaptions(pasteboard, userData: nil, error: error) }
         func balance() { service.balanceAudio(pasteboard, userData: "music", error: error) }
@@ -1245,6 +1257,8 @@ final class Host: NSObject, NSApplicationDelegate {
         reset()
         (Notice.said, idle, isOpen, takes, application) = ([], 3, true, 0.2, nil)
         (opens, reports, StandIn.selection, StandIn.playhead) = (nil, 0, nil, nil)
+        (kind, questions, meanwhile) = (nil, 0, {})
+        (StandIn.refuses, StandIn.blocking, StandIn.hides, StandIn.log) = (0, nil, 0, [])
         chosen = EditOptions(mind: .claude, balance: false, review: false)
         for name in projects() { try? FileManager.default.removeItem(at: event.appendingPathComponent(name)) }
         try? FileManager.default.removeItem(at: EditReport.folder)
@@ -1273,7 +1287,8 @@ final class Host: NSObject, NSApplicationDelegate {
 
         // From the command to the new project.
         begin()
-        helper.edit()
+        kind = .tech
+        helper.choose()
         await comes("an edit from beginning to end: \(Notice.said)") { has("is ready") }
         expect(Notice.said.dropLast() == ["Edit Tech: reading “Lamps”…", "Edit Tech: Claude is reading what was said. This takes a minute or two…", "Edit Tech: handing “Lamps – Edit Tech” to Final Cut…"]
             && last() == "“Lamps – Edit Tech” is ready: x from 1:00. It is in the event “Day 1:2”.", "what was on the screen: \(Notice.said)")
@@ -1299,7 +1314,7 @@ final class Host: NSObject, NSApplicationDelegate {
         helper.caption()
         await comes("a caption while Claude reads: \(Notice.said)", within: 3) { has("Added") }
         helper.edit("vlog"); helper.edit()
-        expect(Notice.said.suffix(2) == ["Edit Tech: Claude is reading what was said. This takes a minute or two… Choose Edit Vlog when that is done.", "Edit Tech: Claude is reading what was said. This takes a minute or two… Choose Edit Tech once more to stop it."], "asked how far it is: \(Notice.said)")
+        expect(Notice.said.suffix(2) == ["Edit Tech: Claude is reading what was said. This takes a minute or two… Choose Editing Assistant when that is done.", "Edit Tech: Claude is reading what was said. This takes a minute or two… Choose Editing Assistant once more to stop it."], "asked how far it is: \(Notice.said)")
         // A caption that is being made when the cut is done comes first.
         CaptionWorkflow.work = { await sleep(1.6); return "Added late" }
         helper.caption()
@@ -1377,6 +1392,158 @@ final class Host: NSObject, NSApplicationDelegate {
         expect(projects() == ["Lamps – Edit Tech"], "it was not stopped: \(Notice.said)")
     }
 
+    /// What kind of video it is: Editing Assistant asks that before anything else, unless there is something else to say.
+    @MainActor static func question() async throws {
+        let timeline = try open(), helper = Helper()
+        defer { try? timeline.close() }
+
+        // Each of the two. Final Cut waits until the command returns, so the window does not come before that.
+        for style in EditStyle.allCases {
+            begin()
+            kind = style
+            let count = subjects.count
+            helper.choose()
+            expect(questions == 0, "the question holds Final Cut up")
+            await comes("\(style.name): \(Notice.said)") { has("is ready") }
+            expect(questions == 1 && subjects.count == count + 1 && Notice.said.first == "\(style.title): reading “Lamps”…" && projects() == ["Lamps – \(style.title)"], "\(style.name): asked \(questions) times, \(Notice.said) \(projects())")
+        }
+
+        // Neither. Final Cut is left alone, nobody is asked anything, and the next command works.
+        begin()
+        let count = subjects.count
+        helper.choose()
+        await comes("cancelled: \(Notice.said)") { !Notice.said.isEmpty }
+        await sleep(0.4)
+        expect(Notice.said == ["Cancelled. Nothing was changed."] && Notice.passing && questions == 1 && subjects.count == count && StandIn.log.isEmpty && got("cut.calls").isEmpty, "cancelled: \(Notice.said) \(StandIn.log)")
+        helper.caption()
+        await comes("a caption after that: \(Notice.said)") { has("Added") }
+        kind = .tech
+        helper.choose()
+        await comes("and an edit: \(Notice.said)") { has("is ready") }
+        expect(questions == 2, "it asks every time: \(questions)")
+
+        // Any command that is chosen while it is up leads to the window. None begins, and there is no second one. It may stay up for as long as
+        // it likes: the helper does not go.
+        begin()
+        let other = Helper()
+        (CaptionService.linger, Host.quits) = (0.2, 0)
+        other.caption()
+        await comes("a caption before it: \(Notice.said)") { has("Added") }
+        meanwhile = {
+            // A real one, which nobody sees.
+            let alert = NSAlert()
+            (alert.window.alphaValue, alert.window.ignoresMouseEvents) = (0, true)
+            Notice.said = []
+            for (after, act) in [(0.2, { other.choose(); other.edit(); other.edit("vlog"); other.caption(); other.balance(); other.customize() }), (0.9, { NSApp.stopModal() })] as [(Double, () -> Void)] {
+                RunLoop.main.add(Timer(timeInterval: after, repeats: false) { _ in act() }, forMode: .modalPanel)
+            }
+            _ = alert.answer()
+        }
+        other.choose()
+        await comes("cancelled after that: \(Notice.said)") { Notice.said.last?.hasPrefix("Cancelled") == true }
+        expect(Notice.said == Array(repeating: "Close the FCP Toolkit window first.", count: 6) + ["Cancelled. Nothing was changed."] && questions == 1 && Host.quits == 0, "commands while it is up: \(Notice.said), asked \(questions) times, gone \(Host.quits) times")
+        await comes("it stays", within: 5) { Host.quits == 1 }
+        CaptionService.linger = 900
+
+        // An edit is running: whoever chooses the command wants to know how far it is, or to stop it. Nothing is asked.
+        begin()
+        put("", "hang")
+        kind = .vlog
+        helper.choose()
+        await comes("it runs: \(Notice.said)") { !got("pid").isEmpty && has("Claude is reading") }
+        (kind, Notice.said) = (.tech, [])
+        helper.choose(); helper.choose()
+        expect(Notice.said == ["Edit Vlog: Claude is reading what was said. This takes a minute or two… Choose Editing Assistant once more to stop it.", "Stopping Edit Vlog…"], "during an edit: \(Notice.said)")
+        await comes("it stopped: \(Notice.said)", within: 5) { has("Edit Vlog stopped. Nothing was changed, and what was heard so far is kept.") }
+        expect(questions == 1, "during an edit it was asked \(questions) times")
+
+        // So is a caption or a balance, which has Final Cut in use.
+        begin()
+        kind = .tech
+        CaptionWorkflow.work = { await sleep(0.4); return "Added" }
+        helper.caption(); helper.choose()
+        await comes("the caption is made: \(Notice.said)") { has("Added") }
+        CaptionWorkflow.work = { "Added" }
+        expect(Notice.said == ["A caption is being made. Choose the command again in a moment.", "Added"], "during a caption: \(Notice.said)")
+        helper.balance(); helper.choose()
+        expect(has("A balance is running. Choose Editing Assistant when it has finished."), "during a balance: \(Notice.said)")
+        Notice.passing = false
+        await comes("the balance ends: \(Notice.said)") { Notice.passing }
+        await sleep(0.3)
+        expect(questions == 0 && !has("Edit Tech"), "during another command it was asked \(questions) times: \(Notice.said)")
+
+        // The picks of the last edit are still open.
+        begin()
+        helper.service.newReview = { place, ends in windows.append(Window(place, ends)); return windows.last }
+        chosen?.review = true
+        kind = .vlog
+        helper.choose()
+        await comes("the window with the picks: \(Notice.said)") { has("picked. Look it over, or press Make Project.") }
+        helper.choose()
+        await sleep(0.3)
+        expect(questions == 1 && windows.last?.shown == 1 && Notice.said.last == "These are the picks of your last Edit Vlog. Make the project or close the window, then choose Editing Assistant again.", "beside the picks: \(Notice.said), asked \(questions) times")
+        windows.last?.ends(.later)
+        expect(Notice.said.last == "Your picks are kept. Choose Editing Assistant, then Vlog, on the same clips to go on.", "how to come back to them: \(Notice.said)")
+
+        // An entry from before there was one for both, and a script: they name the kind, and are not asked.
+        for style in EditStyle.allCases {
+            begin()
+            chosen = nil
+            kind = style == .tech ? .vlog : .tech
+            helper.edit(style.rawValue)
+            await comes("cancelled in the next window: \(Notice.said)") { has("Cancelled. Nothing was changed.") }
+            expect(questions == 0 && Notice.said.first == "\(style.title): reading “Lamps”…", "one that names the kind: \(Notice.said), asked \(questions) times")
+        }
+    }
+
+    /// Final Cut comes back from the question. For a moment macOS may still be on the way to its window, and its commands are dimmed.
+    @MainActor static func back() async throws {
+        let timeline = try open(), helper = Helper()
+        defer { try? timeline.close() }
+        /// How often it was asked to copy something.
+        func copies() -> Int { StandIn.log.filter { $0 == "menu Edit > Copy" }.count }
+
+        begin()
+        (kind, StandIn.hides) = (.tech, 4)
+        helper.choose()
+        await comes("its window is a moment late: \(Notice.said)") { has("is ready") }
+        expect(StandIn.hides == 0 && Notice.said.first == "Edit Tech: reading “Lamps”…", "its window is a moment late: \(Notice.said)")
+        // One that is on another desktop stays there.
+        begin()
+        (kind, StandIn.hides) = (.tech, 9999)
+        helper.choose()
+        await comes("its window does not come: \(Notice.said)", within: 8) { last() == "Final Cut's window is on another desktop. Bring it onto this one and try again." }
+        expect(!has("reading"), "its window does not come: \(Notice.said)")
+
+        // One of its clips is selected, and it does not copy it at once.
+        for refuses in [0, 2] {
+            begin()
+            (kind, StandIn.refuses, StandIn.selection) = (.tech, refuses, (["clip-2"], board))
+            helper.choose()
+            await comes("it refuses \(refuses) times: \(Notice.said)") { has("is ready") }
+            expect(copies() == refuses + 1 && subjects.last.map { $0.clips == 1 && !$0.isWhole } == true, "it refuses \(refuses) times: \(StandIn.log) \(String(describing: subjects.last))")
+        }
+        // It never does. Or something is in the way, and waiting does not help.
+        for (blocking, tries) in [(String?.none, 3), ("its “Media Import” window", 1)] {
+            begin()
+            (kind, StandIn.refuses, StandIn.blocking, StandIn.selection) = (.tech, 9999, blocking, (["clip-2"], board))
+            helper.choose()
+            await comes("it never copies: \(Notice.said)") { last() == "Final Cut would not run “Copy”. Select the clips in the timeline and try again." }
+            expect(copies() == tries, "tried \(copies()) times with \(blocking ?? "nothing") in the way")
+        }
+        // Stopped meanwhile.
+        begin()
+        (kind, StandIn.refuses, StandIn.selection) = (.tech, 9999, (["clip-2"], board))
+        helper.choose()
+        await comes("it is asked to copy: \(StandIn.log)") { copies() == 1 }
+        helper.choose(); helper.choose()
+        await comes("stopped: \(Notice.said)", within: 5) { Notice.said.last == "Edit Tech stopped. Nothing was changed." }
+        let tries = copies()
+        await sleep(1.5)
+        expect(copies() == tries && questions == 1, "it goes on: \(StandIn.log)")
+        begin()
+    }
+
     /// An edit that ends in another way than planned, and what is said about it.
     @MainActor static func endings() async throws {
         let timeline = try open(), helper = Helper()
@@ -1432,7 +1599,7 @@ final class Host: NSObject, NSApplicationDelegate {
         complain("Not logged in · Please run /login")
         let failed = EditJudge.Trouble(mind: .claude, kind: .sign(app: nil)).localizedDescription
         helper.edit()
-        await comes("a tool that fails: \(Notice.said)") { has(failed + " What was heard is kept: choose Edit Tech again to ask once more.") }
+        await comes("a tool that fails: \(Notice.said)") { has(failed + " What was heard is kept: choose Editing Assistant again to ask once more.") }
 
         // It fails just after a caption was made. What the caption has to say is read first.
         begin()
@@ -1477,7 +1644,7 @@ final class Host: NSObject, NSApplicationDelegate {
         await comes("the caption is made: \(Notice.said)") { has("Added") }
         expect(!has("reading"), "the caption is made: \(Notice.said)")
         helper.balance(); helper.edit("vlog")
-        expect(has("A balance is running. Choose Edit Vlog when it has finished."), "an edit during a balance: \(Notice.said)")
+        expect(has("A balance is running. Choose Editing Assistant when it has finished."), "an edit during a balance: \(Notice.said)")
         Notice.passing = false
         await comes("the balance ends: \(Notice.said)") { Notice.passing }
 
@@ -1584,12 +1751,13 @@ final class Host: NSObject, NSApplicationDelegate {
 
     /// After something that does not come back no command begins in this helper. It says so, and goes.
     @MainActor static func makesWay(_ helper: Helper, line: Int = #line) async {
-        (Notice.said, Host.quits) = ([], 0)
-        helper.edit(); helper.caption(); helper.balance(); helper.customize()
-        expect(Notice.said == Array(repeating: "FCP Toolkit has to restart. Choose the command again in a few seconds.", count: 4), "commands after that: \(Notice.said)", line: line)
+        (Notice.said, Host.quits, questions) = ([], 0, 0)
+        helper.choose(); helper.edit(); helper.caption(); helper.balance(); helper.customize()
+        expect(Notice.said == Array(repeating: "FCP Toolkit has to restart. Choose the command again in a few seconds.", count: 5), "commands after that: \(Notice.said)", line: line)
         // A command that was let through opens its window as soon as this turn is over. No check shows one.
-        if Notice.said.count != 4 { print("Stopped, or a window would open."); exit(1) }
+        if Notice.said.count != 5 { print("Stopped, or a window would open."); exit(1) }
         await comes("the helper stays", within: 5, line: line) { Host.quits == 1 }
+        expect(questions == 0, "it asked what kind of video it is, and could not go on", line: line)
     }
 
     // MARK: Looking over the picks
@@ -1635,7 +1803,7 @@ final class Host: NSObject, NSApplicationDelegate {
         CaptionService.linger = 0.3
         let first = await edit()
         expect(first.shown == 0 && projects().isEmpty && kept().isEmpty && count() == 1, "it comes up and takes nothing away: \(first.shown) \(projects())")
-        expect(Notice.said.last?.hasSuffix("No window in sight? Choose Edit Tech again.") == true, "and says how to find it: \(Notice.said)")
+        expect(Notice.said.last?.hasSuffix("No window in sight? Choose Editing Assistant again.") == true, "and says how to find it: \(Notice.said)")
         helper.caption()
         await comes("a caption meanwhile: \(Notice.said)") { has("Added") }
         Host.quits = 0
@@ -1643,9 +1811,9 @@ final class Host: NSObject, NSApplicationDelegate {
         expect(Host.quits == 0 && !first.isStopped, "the helper stays for as long as it is open")
         CaptionService.linger = 900
         helper.edit()
-        expect(first.shown == 1 && windows.count == 1 && Notice.said.last == "These are the picks of your last Edit Tech. Make the project or close the window, then choose Edit Tech again.", "choosing the command shows it: \(Notice.said)")
+        expect(first.shown == 1 && windows.count == 1 && Notice.said.last == "These are the picks of your last Edit Tech. Make the project or close the window, then choose Editing Assistant again.", "choosing the command shows it: \(Notice.said)")
         helper.edit("vlog")
-        expect(first.shown == 2 && windows.count == 1 && Notice.said.last?.hasSuffix("then choose Edit Vlog again.") == true, "and so does the other one: \(Notice.said)")
+        expect(first.shown == 2 && windows.count == 1 && Notice.said.last?.hasSuffix("then choose Editing Assistant again.") == true, "and so does the other one: \(Notice.said)")
 
         // The project is made of what the editor has made of the picks. Nobody is asked and nothing is heard once more.
         try first.change { review in review.set(review.rows.indices.filter { review.words($0).hasPrefix("I would not") || review.words($0).hasPrefix("It has three") }.reduce(into: [:]) { $0[$1] = !review.isOn($1) }) }
@@ -1657,7 +1825,7 @@ final class Host: NSObject, NSApplicationDelegate {
         await comes("the project from the picks: \(Notice.said)") { has("is ready") }
         CaptionWorkflow.work = { "Added" }
         expect(Notice.said.firstIndex(of: "Added late") ?? 99 < Notice.said.firstIndex { $0.contains("handing") } ?? 0, "after the other command: \(Notice.said)")
-        expect(first.isStopped && projects() == ["Lamps – Edit Tech"] && count() == 1 && last() == "“Lamps – Edit Tech” is ready: x from 1:00. It is in the event “Day 1:2”. To change a pick, stop at it there and choose Edit Tech.", "from the picks: \(Notice.said) \(count())")
+        expect(first.isStopped && projects() == ["Lamps – Edit Tech"] && count() == 1 && last() == "“Lamps – Edit Tech” is ready: x from 1:00. It is in the event “Day 1:2”. To change a pick, stop at it there and choose Editing Assistant, then Tech.", "from the picks: \(Notice.said) \(count())")
         let told = report()
         expect(told.contains("Decided by Claude, looked over by you: 2 changes.") && told.contains("Back in: \(price)") && told.contains("Out: “It has three levels and a clip.”") && told.contains("It had gone with the reason: an opinion that is not needed"), "the report says what was changed:\n\(told)")
         expect(!told.contains("  \(price) an opinion"), "and does not list it as gone")
@@ -1672,7 +1840,7 @@ final class Host: NSObject, NSApplicationDelegate {
         let opened = try EditReviews().open(second.place)
         expect(opened.review.changes == 2 && opened.changes?.looked == [0] && opened.job.name == "Lamps – Edit Tech", "as they were left: \(opened.review.changes)")
         second.ends(.later)
-        await comes("closed: \(Notice.said)") { Notice.said.last == "Your picks are kept. Choose Edit Tech on the same clips to go on." }
+        await comes("closed: \(Notice.said)") { Notice.said.last == "Your picks are kept. Choose Editing Assistant, then Tech, on the same clips to go on." }
         expect(second.isStopped && projects().isEmpty, "nothing is made")
 
         // The disk is full, and somebody has closed the window all the same. Nobody promises them their changes.
@@ -1714,14 +1882,14 @@ final class Host: NSObject, NSApplicationDelegate {
         await comes("it is opened once more") { windows.count == 6 && windows.last?.place.path == fourth.place.path }
         expect(fourth.isStopped && !has("closed by itself"), "without a word: \(Notice.said)")
         windows.last?.ends(.lost(atOnce: false))
-        await comes("and then no more: \(Notice.said)") { Notice.said.last == "The window with the picks closed by itself. Your picks are kept. Choose Edit Tech on the same clips to go on." }
+        await comes("and then no more: \(Notice.said)") { Notice.said.last == "The window with the picks closed by itself. Your picks are kept. Choose Editing Assistant, then Tech, on the same clips to go on." }
         // What an old window has to say does not count any more.
         fourth.ends(.make)
         await sleep(0.3)
         expect(windows.count == 6 && !has("making the project"), "an old one: \(Notice.said)")
         // After two of those there would be no window for it any more, which has checks of its own.
         EditReviews().closed(fourth.place, byItself: false)
-        for (end, said) in [(ReviewRun.End.lost(atOnce: true), "The window with the picks closed by itself."), (.unreadable, "The picks could not be opened. Choose Edit Tech again.")] {
+        for (end, said) in [(ReviewRun.End.lost(atOnce: true), "The window with the picks closed by itself."), (.unreadable, "The picks could not be opened. Choose Editing Assistant again.")] {
             begin()
             let window = await edit(again: true)
             window.ends(end)
@@ -1765,7 +1933,7 @@ final class Host: NSObject, NSApplicationDelegate {
         SoundReader.isStuck = true
         (Host.quits, Notice.said) = (0, [])
         helper.caption()
-        expect(sixth.isStopped && Notice.said.last == "FCP Toolkit has to restart. Choose the command again in a few seconds. Your picks are kept: choose Edit Tech on the same clips to open them again.", "another command: \(Notice.said)")
+        expect(sixth.isStopped && Notice.said.last == "FCP Toolkit has to restart. Choose the command again in a few seconds. Your picks are kept: choose Editing Assistant, then Tech, on the same clips to open them again.", "another command: \(Notice.said)")
         await comes("the helper stays", within: 9) { Host.quits == 1 }
         SoundReader.isStuck = false
     }
@@ -1782,11 +1950,11 @@ final class Host: NSObject, NSApplicationDelegate {
         helper.service.newReview = { _, _ in nil }
         helper.edit()
         await comes("no window: \(Notice.said)") { has("is ready") }
-        expect(report().contains("The window to look over the picks could not be opened. Choose Edit Tech on the same clips to try again."), "the report says so: \(report().prefix(600))")
+        expect(report().contains("The window to look over the picks could not be opened. Choose Editing Assistant, then Tech, on the same clips to try again."), "the report says so: \(report().prefix(600))")
         begin()
         opens = 0
         helper.edit()
-        await comes("no window for the last picks: \(Notice.said)") { has("The window with the picks could not be opened. They are kept. Choose Edit Tech again.") }
+        await comes("no window for the last picks: \(Notice.said)") { has("The window with the picks could not be opened. They are kept: choose Editing Assistant, then Tech, to try again.") }
         expect(projects().isEmpty, "and nothing is made")
         helper.service.newReview = { place, ends in windows.append(Window(place, ends)); return windows.last }
 
@@ -1822,7 +1990,7 @@ final class Host: NSObject, NSApplicationDelegate {
         helper.edit()
         await comes("the picks are there: \(Notice.said)") { !EditReviews().last(EditReviews.key(.tech, (try? EditShoot(clipboard: StandIn.copied())) ?? shoot().shoot, files: files(), language: EditListener.language), .tech, project: "Lamps", home: EditHome(library: library, event: "Day 1:2"), media: []).isEmpty }
         helper.edit(); helper.edit()
-        await comes("stopped: \(Notice.said)", within: 4) { Notice.said.last == "Edit Tech stopped. Nothing was changed, and the picks are kept: choose Edit Tech on the same clips to look them over." }
+        await comes("stopped: \(Notice.said)", within: 4) { Notice.said.last == "Edit Tech stopped. Nothing was changed, and the picks are kept: choose Editing Assistant, then Tech, on the same clips to look them over." }
         idle = 3
         await sleep(0.8)
         expect(windows.count == 2, "a window after the end")
@@ -2156,7 +2324,7 @@ final class Host: NSObject, NSApplicationDelegate {
         helper.caption()
         await sleep(1.5)
         helper.edit()
-        expect(Notice.said.last == "Edit Tech: the picks are ready. Their window opens as soon as the other command has finished… Choose Edit Tech once more to stop it." && windows.count == before, "asked meanwhile: \(Notice.said)")
+        expect(Notice.said.last == "Edit Tech: the picks are ready. Their window opens as soon as the other command has finished… Choose Editing Assistant once more to stop it." && windows.count == before, "asked meanwhile: \(Notice.said)")
         await comes("and then it is there: \(Notice.said)") { windows.count > before && Notice.said.last?.contains("picked. Look it over") == true }
         CaptionWorkflow.work = { "Added" }
 
@@ -2251,9 +2419,21 @@ final class Host: NSObject, NSApplicationDelegate {
 
         // The installer ends with a list of what is in the menu. The captions have a sentence of their own there.
         let info = try PropertyListSerialization.propertyList(from: Data(contentsOf: URL(fileURLWithPath: "Helper/Info.plist")), format: nil) as? [String: Any]
-        let menu = (info?["NSServices"] as? [[String: Any]] ?? []).filter { $0["NSMessage"] as? String != "quoteCaptions" }.compactMap { ($0["NSMenuItem"] as? [String: String])?["default"] }
+        let services = info?["NSServices"] as? [[String: Any]] ?? []
+        func title(_ service: [String: Any]) -> String { (service["NSMenuItem"] as? [String: String])?["default"] ?? "" }
+        let menu = services.filter { $0["NSMessage"] as? String != "quoteCaptions" }.map(title)
         let installer = try String(contentsOf: URL(fileURLWithPath: "Install.command"), encoding: .utf8)
         expect(menu.count > 5 && menu.allSatisfy { installer.contains("\nprint '  \($0) ") }, "the installer does not name \(menu.filter { !installer.contains("\nprint '  \($0) ") })")
+        // There is one entry for every kind of edit, and it names none, so that it asks.
+        let edits = services.filter { $0["NSMessage"] as? String == "aiEdit" }
+        expect(edits.map(title) == ["Editing Assistant"] && EditStyle.command == "Editing Assistant" && edits.allSatisfy { $0["NSPortName"] as? String == "FCPToolkit" && ($0["NSUserData"] as? String).flatMap(EditStyle.init) == nil }, "the entry for edits: \(edits)")
+        expect(Set(services.map(title)).count == services.count && !services.contains { service in EditStyle.allCases.contains { title(service).contains($0.title) } }, "in the menu are \(services.map(title))")
+        // Nobody is told to choose something that is not in the menu.
+        for place in try ["Helper/Sources", "Tools"].flatMap({ folder in try FileManager.default.contentsOfDirectory(atPath: folder).map { "\(folder)/\($0)" } }) + ["Install.command", "README.md"] {
+            guard let text = try? String(contentsOf: URL(fileURLWithPath: place), encoding: .utf8) else { continue }
+            let old = text.range(of: #"([Cc]hoose|Services →) \**(Edit Tech|Edit Vlog|\\\([\w.!?]*title\))"#, options: .regularExpression).map { String(text[$0]) }
+            expect(old == nil, "\(place) says “\(old ?? "")”")
+        }
 
         // What an edit heard goes after a month, whatever the helper is started for.
         let heard = EditListener.cache, ages = ["new.json": 20.0, "old.json": 40]
@@ -2265,7 +2445,7 @@ final class Host: NSObject, NSApplicationDelegate {
 
         // A picture of a window, or how the helper is: the answer is in the file that was named for it, and nothing is on the screen.
         let given = CommandLine.arguments
-        for (flag, answer) in [("--ask-edit-tech", "Saved a picture of the window."), ("--ask-edit-vlog", "Saved a picture of the window."), ("--customize-captions", "Saved a picture of the window."),
+        for (flag, answer) in [("--ask-edit", "Saved a picture of the window."), ("--ask-edit-tech", "Saved a picture of the window."), ("--ask-edit-vlog", "Saved a picture of the window."), ("--customize-captions", "Saved a picture of the window."),
                                ("--ask", "Saved a picture of the screen."), ("--ask-echo", "Saved a picture of the screen."), ("--check", "FCP Toolkit ")] {
             let picture = room.appendingPathComponent("picture\(flag).png"), status = room.appendingPathComponent("status\(flag).txt")
             (Notice.said, Host.quits) = ([], 0)
@@ -2284,7 +2464,7 @@ final class Host: NSObject, NSApplicationDelegate {
     @MainActor static func main() async throws {
         guard NSHomeDirectory().hasPrefix("/tmp") || NSHomeDirectory().hasPrefix("/private/tmp") else { print("Set HOME and CFFIXED_USER_HOME to a folder in /tmp first."); exit(2) }
         let parts: [(name: String, check: @MainActor () async throws -> Void)] = [
-            ("edits", edits), ("troubles", troubles), ("listening", listening), ("manners", manners), ("libraries", libraries), ("mistakes", mistakes), ("handing", handing), ("commands", commands), ("errands", errands), ("overlap", overlap), ("slowly", slowly), ("endings", endings), ("leaving", leaving), ("words", words), ("reviews", reviews),
+            ("edits", edits), ("troubles", troubles), ("listening", listening), ("manners", manners), ("libraries", libraries), ("mistakes", mistakes), ("handing", handing), ("commands", commands), ("question", question), ("back", back), ("errands", errands), ("overlap", overlap), ("slowly", slowly), ("endings", endings), ("leaving", leaving), ("words", words), ("reviews", reviews),
             ("anyway", reviewsAnyway), ("keeping", keeping), ("again", again),
         ]
         // The rules of the styles are read from beside the program, as from the app.

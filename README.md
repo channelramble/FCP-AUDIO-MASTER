@@ -1,11 +1,10 @@
 # FCP Toolkit
 
-Tools for Final Cut Pro, in one helper app called **FCP Audio Master**. It cuts raw footage into a first edit, mixes a project's audio, sets the music under the voices, takes a room's echo off the voices, and writes captions automatically. It adds eight commands to **Final Cut Pro → Services**:
+Tools for Final Cut Pro, in one helper app called **FCP Audio Master**. It cuts raw footage into a first edit, mixes a project's audio, sets the music under the voices, takes a room's echo off the voices, and writes captions automatically. It adds seven commands to **Final Cut Pro → Services**:
 
 | Command | What it does |
 | --- | --- |
-| **Edit Tech** | A first cut of a video made at the desk: one person, one device, every line said until it was right. Listens to the footage you select, keeps the last good take of every line, takes out what does not carry the video, and hands you the result as a new project. |
-| **Edit Vlog** | A first cut of a day out with friends, by whole exchanges instead of lines. What goes stays in the timeline, switched off. Needs Claude Code or Codex on your Mac. |
+| **Editing Assistant** | A first cut of raw footage. Asks what type of video you are editing, listens to the clips you select, and hands you the result as a new project. **Tech** is for a video made at the desk: one person, one device, every line said until it was right. It keeps the last good take of every line and takes out what does not carry the video. **Vlog** is for a day out with friends. It cuts by whole exchanges instead of lines, leaves what goes in the timeline, switched off, and needs Claude Code or Codex on your Mac. |
 | **Balance Project Audio** | Audio mixing. Every speaking clip is brought to one level with Final Cut's own Loudness, set for each clip, under a limit you choose. It never touches music. |
 | **Balance Project Music** | Music mixing. Every music track is set under the speech. It never touches anything else. |
 | **Reduce Project Echo** | Echo. Measures how echoey the room of your recordings is and sets Final Cut's own Voice Isolation on every speaking clip, at an amount you confirm. |
@@ -13,7 +12,7 @@ Tools for Final Cut Pro, in one helper app called **FCP Audio Master**. It cuts 
 | **Generate Quoted Captions** (⇧⌘J) | Automatic captions. Transcribes the selected clip on your Mac and adds editable titles with the spoken words in quotation marks. |
 | **Customize Captions…** | Chooses the font, style and size the captions get, with a preview. |
 
-Everything runs on your Mac. Nothing is uploaded, with one exception: Edit Vlog asks Claude or ChatGPT what stays, and Edit Tech does when you choose it. Then the text of what was said goes there, with the names of the clips and your note. Sound and picture never do.
+Everything runs on your Mac. Nothing is uploaded, with one exception: for a vlog, Editing Assistant asks Claude or ChatGPT what stays, and for a tech video it does when you choose it. Then the text of what was said goes there, with the names of the clips and your note. Sound and picture never do.
 
 This project was called SF Outline Captions before version 2.2, and its page on GitHub was called FCP-AUDIO-MASTER until December 2026. The helper app, its commands and its updates keep the name FCP Audio Master, and links to the old page still work. See [Updating from SF Outline Captions](#updating-from-sf-outline-captions).
 
@@ -31,7 +30,7 @@ This project was called SF Outline Captions before version 2.2, and its page on 
    - quit and reopen Final Cut Pro if it was open, so that it loads the commands and the shortcut;
    - if the window says that SF Pro is not on this Mac, install it from [Apple's font page](https://developer.apple.com/fonts/), or choose another font with **Customize Captions…**.
 
-Nothing else has to be installed: the release carries everything it needs, including [Whisper](https://github.com/ggml-org/whisper.cpp) for captions. Only Edit Vlog needs more, [Claude Code or Codex](#who-decides), and Edit Tech is better with one of them.
+Nothing else has to be installed: the release carries everything it needs, including [Whisper](https://github.com/ggml-org/whisper.cpp) for captions. Only cutting a vlog needs more, [Claude Code or Codex](#who-decides), and the cut of a tech video is better with one of them.
 
 Running the installer again never does harm. It repairs what is missing, and an app that is newer than the one it carries, because it updated itself, is kept.
 
@@ -66,12 +65,14 @@ To remove it, delete those and take **FCP Audio Master** out of the Accessibilit
 ## Cut raw footage
 
 1. Put the footage in a project, in the order it was shot. Select the clips you want cut, or nothing for the whole timeline.
-2. Choose **Final Cut Pro → Services → Edit Tech** or **Edit Vlog**. A window says what was found and how long it will take, and asks who decides (Claude or ChatGPT, with the model and the effort you like, or this Mac only), whether the video opens with a teaser, how loud the voices should be, whether what goes stays in the timeline switched off, in a vlog whether voices that are hard to hear get captions, and for a note about this video ("keep the whole battery test").
+2. Choose **Final Cut Pro → Services → Editing Assistant** and say what type of video it is: click **Tech** or **Vlog**, or press T or V. Return is for the one you chose last. The next window says what was found and how long it will take, and asks who decides (Claude or ChatGPT, with the model and the effort you like, or this Mac only), whether the video opens with a teaser, how loud the voices should be, whether what goes stays in the timeline switched off, in a vlog whether voices that are hard to hear get captions, and for a note about this video ("keep the whole battery test").
 3. Go on working. The helper listens to the footage, about ten times as fast as it plays, and decides.
 4. A window opens with the picks: every line of the video in order, and beside it a picture that plays it. **Look them over, change what you like, or nothing at all, and press Make Project.** See [Look over the picks](#look-over-the-picks).
-5. The cut arrives as a **new project** beside the first one, named “Your Project – Edit Tech”. Your project is not changed. A report about it lies in **Movies → AI Edits**. It opens by itself when you did not see the picks first, or when something needs your attention.
+5. The cut arrives as a **new project** beside the first one, named “Your Project – Edit Tech” or “Your Project – Edit Vlog”. Your project is not changed. A report about it lies in **Movies → AI Edits**. It opens by itself when you did not see the picks first, or when something needs your attention.
 
 Choosing the command again while it runs says how far it is, and choosing it once more within a few seconds stops it, unless the project is on its way into Final Cut already. What was heard is kept on your Mac for a month, so a second try on the same footage takes only a few minutes: the time to decide and to measure the voices. A file that was replaced meanwhile is heard again.
+
+Until version 3.5 there was a command for each type, Edit Tech and Edit Vlog. Picks from then open in Editing Assistant too.
 
 ### Look over the picks
 
@@ -82,8 +83,8 @@ The window comes up by itself and leaves the keyboard with whatever you are doin
 - **The teaser** is the first row. Choose another one, none, or any line of the video.
 - **Pauses** at the bottom sets the pace of the whole video: shorter ones make it tighter, longer ones let it breathe.
 - **Everything plays as it will be cut**, across all clips and at one loudness. A few things come only with the project: bleeps, captions, the look and the fade of the teaser, the exact voice level, Voice Isolation and the channels you had chosen.
-- **Every change is kept at once.** Close the window with **Later** whenever you like. Choose Edit Tech on the same clips again, and the window at the start offers **Open Last Picks**. Picks are kept for a month after you last touched them.
-- **Changed your mind in Final Cut?** Stop at the line in the finished project, or select its clip, also one that is switched off, and choose Edit Tech there. **Open Last Picks** opens the picks as that project was made from them, at that line. Change it and press Make Project once more: the new project lies beside the first one, and nobody is asked again.
+- **Every change is kept at once.** Close the window with **Later** whenever you like. Choose Editing Assistant and the same type of video on the same clips again, and the window after that offers **Open Last Picks**. Picks are kept for a month after you last touched them.
+- **Changed your mind in Final Cut?** Stop at the line in the finished project, or select its clip, also one that is switched off, and choose Editing Assistant and its type of video there. **Open Last Picks** opens the picks as that project was made from them, at that line. Change it and press Make Project once more: the new project lies beside the first one, and nobody is asked again.
 
 | Key | What it does |
 | --- | --- |
@@ -125,9 +126,9 @@ You would rather have the project straight away? Take the check mark off **Show 
 
 **Signing in needs no Terminal.** When Claude Code or Codex is on the Mac and not signed in, the window has **Sign in to Claude…** or **Sign in to ChatGPT…**: choose it, approve it in your browser, and the window comes back with everything as you left it. When Claude Code is too old, or too old for the model you choose, the window brings it up to date the same way. (One that came from Homebrew is updated there: the window says what to type in Terminal.) A sign-in to Claude Code does not last for ever: when it has run out, the window offers it again. The Claude app has a sign-in of its own: being signed in there does not count for Claude Code. A Codex that came with the ChatGPT app is signed in there.
 
-**The model and the effort** are yours to choose, and are remembered for each of the two commands. “Default model” is the one the tool takes by itself. The effort is how long it may think, and **High, as it is set, is enough**: over 44 minutes of footage Claude Opus 5.6 took 37 seconds at High, 76 at Extra High and eight and a half minutes at Max, and picked nearly the same lines each time. Max also uses more of your plan. The captions are read over at High at the most. The report says who decided, with which model. That can be another one than you chose: when the safeguards of a model flag something that was said, Claude Code and Codex can go on with another one by themselves. The last message says so too.
+**The model and the effort** are yours to choose, and are remembered for each type of video. “Default model” is the one the tool takes by itself. The effort is how long it may think, and **High, as it is set, is enough**: over 44 minutes of footage Claude Opus 5.6 took 37 seconds at High, 76 at Extra High and eight and a half minutes at Max, and picked nearly the same lines each time. Max also uses more of your plan. The captions are read over at High at the most. The report says who decided, with which model. That can be another one than you chose: when the safeguards of a model flag something that was said, Claude Code and Codex can go on with another one by themselves. The last message says so too.
 
-The oldest that are asked are Claude Code 2.1.101 and Codex 0.145.0. The question counts against your own plan with that service, or costs money when you are signed in with an API key (with Claude up to two dollars for a long shoot at High, and several times that at Max): one question for each edit, with a transcript as long as the footage is, and a second one when there are captions to read over. Codex is asked without your `config.toml`, so a provider set up there is not used. Without either, Edit Tech still works, with rules learned from finished videos instead of an understanding of what is said: they choose no teaser, read no note, and leave more to fix by hand. Edit Vlog needs one of the two.
+The oldest that are asked are Claude Code 2.1.101 and Codex 0.145.0. The question counts against your own plan with that service, or costs money when you are signed in with an API key (with Claude up to two dollars for a long shoot at High, and several times that at Max): one question for each edit, with a transcript as long as the footage is, and a second one when there are captions to read over. Codex is asked without your `config.toml`, so a provider set up there is not used. Without either, a tech video can still be cut, with rules learned from finished videos instead of an understanding of what is said: they choose no teaser, read no note, and leave more to fix by hand. A vlog needs one of the two.
 
 ### How good is it
 
@@ -289,7 +290,7 @@ The same command is in the menu at **Final Cut Pro → Services → Generate Quo
 ## Requirements and limits
 
 - A Mac with Apple silicon and macOS 26 or later, and about 1.6 GB of free disk space for the speech model. Last tried in Final Cut Pro 13.0.1 on macOS 27.2 with version 3.5.0. Speech is recognized with macOS's own model, on your Mac. The first caption in a language fetches that model once, which can take a few minutes, and the message on screen says so.
-- English is the default language. To change it, run `defaults write com.channelramble.sf-outline-captions.quotes language fr-FR` with a locale macOS can transcribe. Edit Tech and Edit Vlog listen in this language too, though they were only tried in English. The audio balance uses the same setting to tell a voice-over from music and to find quiet speech. Set it before balancing footage in another language: with the wrong one, a voice-over is taken for music and turned down, and quiet speech gets no Gain.
+- English is the default language. To change it, run `defaults write com.channelramble.sf-outline-captions.quotes language fr-FR` with a locale macOS can transcribe. Editing Assistant listens in this language too, though it was only tried in English. The audio balance uses the same setting to tell a voice-over from music and to find quiet speech. Set it before balancing footage in another language: with the wrong one, a voice-over is taken for music and turned down, and quiet speech gets no Gain.
 - The helper reads the English names of Final Cut's menu commands.
 - Final Cut's window must be on the desktop you are looking at while a command runs.
 - To caption a clip, it must play at normal speed and be an ordinary video or audio clip. For a compound, multicam or synchronized clip, open it and caption the clip inside.
@@ -317,7 +318,7 @@ It prints the version, whether the Accessibility permission is on, the font capt
 - **“… is too narrow to work with at this zoom.”** Final Cut does not tell the helper where a clip of only a few pixels is. Zoom in on it with ⌘+ and press ⇧⌘J again.
 - **“Fetching Apple's speech model.”** The first caption in a language waits for it, once. You can go on editing. If it fails, check the internet connection and the free space on the Mac.
 - **“Could not find the file of …”, “Could not find the media for …” or “Could not read the sound of any clip.”** The drive with your media is not connected, or macOS does not let the helper open its folder: look under System Settings → Privacy & Security → Files & Folders for FCP Audio Master.
-- **“Edit Vlog … needs Claude Code or Codex.”** The message says what is missing: neither is on the Mac, or the one that is there does not start, is too old, or came with an app in which nobody is signed in. Where a sign-in or an update from here helps, the window at the start has a button for it. Edit Tech works without.
+- **“Edit Vlog … needs Claude Code or Codex.”** The message says what is missing: neither is on the Mac, or the one that is there does not start, is too old, or came with an app in which nobody is signed in. Where a sign-in or an update from here helps, the window at the start has a button for it. A tech video can be cut without.
 - **“Claude Code is still not signed in.”** Nobody approved the page in the browser. It waits for ten minutes. Choose **Sign in to Claude…** once more, or somebody else to decide. Choosing the command twice while it waits stops it.
 - **“Claude Code is still being updated.”** The connection is slow, and the update goes on by itself. Choose somebody else for this one, or the command again in a few minutes. Quitting Final Cut does not stop it.
 - **“Claude Code switched from … to … for this one.”** Something that was said in the footage was flagged by the safeguards of the model you chose, and Claude Code had another one decide. The cut is as good as that model is. Look it over, or choose the command again.
@@ -346,7 +347,7 @@ The settings domain keeps its old name, `com.channelramble.sf-outline-captions.q
 
 `Helper/Sources` holds the Swift helper.
 
-**Edits.** Edit Tech and Edit Vlog copy the selected clips and read which files they are, and which part of each is used (`EditSource.swift`). Then they work without Final Cut:
+**Edits.** Editing Assistant asks what type of video it is (`EditStyleDialog.swift`), copies the selected clips and reads which files they are, and which part of each is used (`EditSource.swift`). Then it works without Final Cut:
 
 1. `EditListen.swift` hears every recording twice, as captions do: Whisper for the wording, asked to write down false starts as well, and Apple's recognizer for the place of each word. `EditSound.swift` finds the runs of sound between pauses of 0.3 seconds or more, and the lines said too quietly to count as sound. These phrases, numbered, are the transcript.
 2. `EditJudge.swift` hands the transcript and the rules of the style (`Helper/Resources/edit-tech.md`, `edit-vlog.md`) to Claude Code or Codex in an empty folder, without any tools, and gets back the numbers of the phrases that stay, with a reason for lines that were said only once and go. `EditModel.swift` decides on this Mac alone.
@@ -428,7 +429,7 @@ The helper has flags for trying things without changing a project. Run it as `"/
 - `--echo-plan <folder>` does the same for **Reduce Project Echo** and writes `echo-plan.txt`. Add `--echo-amount <number>` to rehearse a given amount.
 - `--edit-tech-plan <folder>` and `--edit-vlog-plan <folder>` rehearse an edit of the selected clips: the report, the project file and `timeline.archive` go into that folder, and Final Cut gets nothing. Without `-plan` and a folder they do the real thing. `--no-window` takes the choices of the last edit instead of asking, and makes the project without showing the picks. With `--picks-window` as well, the picks are shown.
 - `--edit-picks <folder>` makes the project of the picks in a folder (those of the last month are in `~/Library/Application Support/FCP Audio Master/reviews`), as **Make Project** does.
-- `--ask-edit-tech <picture.png>` and `--ask-edit-vlog <picture.png>` save a picture of the window that asks.
+- `--ask-edit [picture.png]` asks what type of video it is and says what was chosen, or saves a picture of that window. `--ask-edit-tech <picture.png>` and `--ask-edit-vlog <picture.png>` save one of the window that comes after it.
 - `--rehearse <folder>` rehearses captions for the selected clip. It writes the recognized words and the titles it would paste into that folder.
 
 `Tools/Plan.swift` plans a balance from a saved `timeline.archive` without contacting Final Cut at all, which is the quickest way to try a change to the meter or the planner against a real project. Build and usage are at the top of the file.

@@ -7,7 +7,15 @@ enum EditStyle: String, CaseIterable, Codable {
     /// Out with friends: nothing is said twice, and whole moments stay or go.
     case vlog
 
+    /// The entry in Final Cut's Services menu that both kinds begin with. It asks which one it is to be (`EditStyleDialog`).
+    static let command = "Editing Assistant"
+
+    /// The name of this kind of edit: on its projects and windows, and in its messages.
     var title: String { self == .tech ? "Edit Tech" : "Edit Vlog" }
+    /// What the question calls it.
+    var name: String { self == .tech ? "Tech" : "Vlog" }
+    /// What to choose to come back to this kind. The last picks are only offered there.
+    var way: String { "\(Self.command), then \(name)" }
 }
 
 /// What was decided about a shoot, in phrase numbers.

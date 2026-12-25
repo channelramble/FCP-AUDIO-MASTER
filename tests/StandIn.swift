@@ -35,6 +35,11 @@ enum StandIn {
     nonisolated(unsafe) static var clicked: (reading: Int, id: String)?
     /// Something that happens as soon as a menu command has been chosen.
     nonisolated(unsafe) static var afterMenu: (() -> Void)?
+    /// How many menu commands it refuses from now on, as while it is only just getting the keyboard back, and the window that is in the way.
+    nonisolated(unsafe) static var refuses = 0
+    nonisolated(unsafe) static var blocking: String?
+    /// How many times from now on it seems to have no window, as while macOS slides back to it.
+    nonisolated(unsafe) static var hides = 0
     nonisolated(unsafe) static var readings = 0
     nonisolated(unsafe) static var log = [String]()
     /// The clips that are selected in the timeline, and the clipboard a copy of them lands on. Nil when none is.
@@ -198,9 +203,14 @@ struct FinalCut {
     let projectName = StandIn.project
     var selected: [AXUIElement] { StandIn.selection == nil ? [] : [AXUIElementCreateSystemWide()] }
     var playhead: String? { StandIn.playhead }
-    init() throws {}
+    init() throws {
+        guard StandIn.hides > 0 else { return }
+        StandIn.hides -= 1
+        throw CaptionError("Final Cut's window is on another desktop. Bring it onto this one and try again.")
+    }
     func choose(_ path: [String]) async throws {
         StandIn.log.append("menu " + path.joined(separator: " > "))
+        if StandIn.refuses > 0 { StandIn.refuses -= 1; throw CaptionError("Final Cut would not run “\(path.last ?? "")”. Click in the timeline and try again.") }
         if path == ["Edit", "Copy"], let selection = StandIn.selection { StandIn.copy(selection) }
         if let planned = StandIn.afterMenu { StandIn.afterMenu = nil; planned() }
     }

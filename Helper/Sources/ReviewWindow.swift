@@ -1241,8 +1241,8 @@ final class ReviewWindow: NSObject {
         guard !isOver else { return }
         (isLeaving, make.isEnabled) = (false, run.seconds > 0)
         switch missing {
-        case .footage(let clips): say(clips.isEmpty ? "Connect the drive with the footage first. If it has another name now, close this window and choose \(review.style.title) on the same clips again." : "Connect the drive with \(AIEdit.listed(clips)) first, or take out what is from there.", for: 15)
-        case .library: say("Connect the drive with the library “\(job.home.library.deletingPathExtension().lastPathComponent)” first. If you have moved it, close this window and choose \(review.style.title) on the same clips again.", for: 15)
+        case .footage(let clips): say(clips.isEmpty ? "Connect the drive with the footage first. If it has another name now, close this window and choose \(review.style.way), on the same clips again." : "Connect the drive with \(AIEdit.listed(clips)) first, or take out what is from there.", for: 15)
+        case .library: say("Connect the drive with the library “\(job.home.library.deletingPathExtension().lastPathComponent)” first. If you have moved it, close this window and choose \(review.style.way), on the same clips again.", for: 15)
         case nil: leave(.make)
         }
     }

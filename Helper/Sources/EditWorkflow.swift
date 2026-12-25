@@ -24,7 +24,7 @@ struct AIEdit {
             switch self {
             case .reading: return "\(style.title) is reading the timeline. Try again in a moment."
             case .importing: return "\(style.title) is handing its project to Final Cut. Try again in a moment."
-            case .errand: return "\(style.title) is waiting for a sign-in or an update. Choose it twice to stop it."
+            case .errand: return "\(style.title) is waiting for a sign-in or an update. Choose \(EditStyle.command) twice to stop it."
             }
         }
     }
@@ -154,7 +154,7 @@ struct AIEdit {
                 folder = place
                 // Its window does not last, whatever the reason is. The work in it is not lost over that.
                 if picks.isStuck { return try await deliver(from: place) }
-                guard let said = try await look(over: place, seconds: picks.seconds, at: order.spot, isWanted: true) else { throw CaptionError("The window with the picks could not be opened. They are kept. Choose \(style.title) again.") }
+                guard let said = try await look(over: place, seconds: picks.seconds, at: order.spot, isWanted: true) else { throw CaptionError("The window with the picks could not be opened. They are kept: choose \(style.way), to try again.") }
                 return said
             }
             var thought = try await think(job)
@@ -170,7 +170,7 @@ struct AIEdit {
                     folder = place
                     if job.options.review, opensReview != nil {
                         if let said = try await look(over: place, seconds: seconds) { return said }
-                        thought.notes.append("The window to look over the picks could not be opened. Choose \(style.title) on the same clips to try again.")
+                        thought.notes.append("The window to look over the picks could not be opened. Choose \(style.way), on the same clips to try again.")
                     }
                 } catch where !(error is CancellationError) {
                     if job.options.review { thought.notes.append("The picks could not be saved, so there was no window to look them over: \(error.localizedDescription)") }
@@ -178,7 +178,7 @@ struct AIEdit {
             }
             result = try await build(job, thought)
             result.cut = folder
-        } catch is CancellationError { throw CaptionError("\(style.title) stopped. Nothing was changed, and \(folder == nil ? "what was heard so far is kept." : "the picks are kept: choose \(style.title) on the same clips to look them over.")") }
+        } catch is CancellationError { throw CaptionError("\(style.title) stopped. Nothing was changed, and \(folder == nil ? "what was heard so far is kept." : "the picks are kept: choose \(style.way), on the same clips to look them over.")") }
         guard let rehearsal else { return try await deliver(result, of: job) }
         try FileManager.default.createDirectory(at: rehearsal, withIntermediateDirectories: true)
         try copied.write(to: rehearsal.appendingPathComponent("timeline.archive"))
@@ -210,7 +210,7 @@ struct AIEdit {
         try Task.checkCancellation()
         guard opensReview?(place, spot, isWanted) == true else { return nil }
         // Over an editor that fills the whole screen macOS shows no other program's window.
-        return "\(style.title): \(EditReport.clock(seconds)) picked. Look it over, or press Make Project." + (isWanted ? "" : " No window in sight? Choose \(style.title) again.")
+        return "\(style.title): \(EditReport.clock(seconds)) picked. Look it over, or press Make Project." + (isWanted ? "" : " No window in sight? Choose \(EditStyle.command) again.")
     }
 
     /// Makes the project of a cut that was looked over, and hands it to Final Cut.
@@ -243,7 +243,7 @@ struct AIEdit {
     private func prepare() async throws -> Order {
         borrows(.reading)
         defer { borrows(nil) }
-        let fcp = try FinalCut()
+        let fcp = try await Self.back()
         guard !fcp.projectName.isEmpty else { throw CaptionError("Open the project with your footage, then try again.") }
         if let onlyProject, fcp.projectName != onlyProject {
             throw CaptionError("Final Cut is showing “\(fcp.projectName)”, not “\(onlyProject)”. Nothing was changed.")
@@ -312,6 +312,18 @@ struct AIEdit {
         return Order(job: job, copied: copied.data, key: seen.key, picks: picks, spot: isAt ? Self.spot(in: chosen.data, playhead: chosen.isWhole ? playhead : nil) : nil, editor: process.processIdentifier)
     }
 
+    /// Final Cut, as soon as it is back. The question what kind of video it is has only just closed (`EditStyleDialog`). Where Final Cut fills
+    /// the whole screen, macOS slides back to it first, and until then it seems to have no window.
+    @MainActor
+    private static func back() async throws -> FinalCut {
+        let ends = Date().addingTimeInterval(1.5)
+        while Date() < ends {
+            if let fcp = try? FinalCut() { return fcp }
+            try await Task.sleep(nanoseconds: 100_000_000)
+        }
+        return try FinalCut()
+    }
+
     /// The window takes the keyboard. It does not come in the middle of a word somebody types elsewhere, for half a minute at most: Return
     /// begins the edit.
     private func pause() async throws {
@@ -325,7 +337,7 @@ struct AIEdit {
     /// What there is to say when nobody waits for an update any more. Nil when it did what it was for.
     private func left(of agent: EditJudge.Agent, _ words: String) -> String? {
         let mind = agent.mind
-        if EditJudge.updating == mind { return "\(mind.program) is still being updated, and that goes on by itself. Choose somebody else for this one, or \(style.title) again in a few minutes." }
+        if EditJudge.updating == mind { return "\(mind.program) is still being updated, and that goes on by itself. Choose somebody else for this one, or choose \(EditStyle.command) again in a few minutes." }
         if EditJudge.tool(mind) == nil { return EditJudge.Trouble(mind: mind, kind: .gone).localizedDescription }
         return EditJudge.errand(for: agent, EditJudge.standings) == .update ? Self.failed(.update, agent, words) : nil
     }
@@ -398,9 +410,15 @@ struct AIEdit {
         let loan = ClipboardLoan.shared.begin()
         defer { ClipboardLoan.shared.end(loan) }
         guard !all, !fcp.selected.isEmpty else { return (try await MixDriver.copyTimeline(fcp), true) }
-        for _ in 0..<3 {
+        for attempt in 0..<3 {
             _ = fcp.area.set("AXFocused", kCFBooleanTrue)
-            if let data = try await Self.taken(from: board, after: { try await fcp.choose(["Edit", "Copy"]) }) { return (data, false) }
+            do {
+                if let data = try await Self.taken(from: board, after: { try await fcp.choose(["Edit", "Copy"]) }) { return (data, false) }
+            } catch is CaptionError where attempt < 2 && fcp.blockingWindow == nil {
+                // Final Cut can be slow to take the keyboard back too, and its commands are dimmed until it has. `MixDriver.copyTimeline` is as
+                // patient with a whole timeline.
+                try await Task.sleep(nanoseconds: 1_000_000_000)
+            }
         }
         throw CaptionError("Final Cut would not copy the selected clips. Select them again and try again.")
     }
@@ -533,7 +551,7 @@ struct AIEdit {
         if let kept = Self.kept(end, shown) { return undelivered(kept.why, kept.what) }
         let whole = Set(result.project.pieces.filter(\.isOn).map(\.recording)).filter { !job.shoot.recordings[$0].isMute && result.report.shoot.recordings[$0].isMute }.count
         return "“\(result.project.name)” is ready: \(length). It is in the event “\(home.event)”." + (whole > 0 ? " \(MixReport.count(whole, "clip")) could not be heard and \(whole == 1 ? "is" : "are") whole." : "")
-            + ((Self.another(than: job.options.agent, result.report.decision) ?? (result.isLookedOver ? "To change a pick, stop at it there and choose \(style.title)." : nil)).map { " \($0)" } ?? "")
+            + ((Self.another(than: job.options.agent, result.report.decision) ?? (result.isLookedOver ? "To change a pick, stop at it there and choose \(style.way)." : nil)).map { " \($0)" } ?? "")
     }
 
     /// What kept the project from coming in, and what helps. Nil when it is there. `folder` is where its file lies.
@@ -702,7 +720,7 @@ struct AIEdit {
         /// The drive can be unplugged at any time. Without it every clip that is still to come would be in the video whole.
         func checkDrive(_ item: Item) throws {
             guard !FileManager.default.fileExists(atPath: item.file.path) else { return }
-            throw CaptionError("“\(item.name)” is not there any more. Connect the drive with the footage and choose \(style.title) again: what was heard so far is kept.")
+            throw CaptionError("“\(item.name)” is not there any more. Connect the drive with the footage and choose \(EditStyle.command) again: what was heard so far is kept.")
         }
         try checkDrive(waiting[0])
         // Asked for here and not in the middle of the first clip, because it can take minutes the first time, which has to be
@@ -711,7 +729,7 @@ struct AIEdit {
             try await ears.open(language) { isFetching in if isFetching { say(MainActor.assumeIsolated { SpeechModel.notice }) } }
         } catch {
             try Task.checkCancellation()
-            throw CaptionError(error.localizedDescription.replacingOccurrences(of: "press ⇧⌘J again", with: "choose \(style.title) again"))
+            throw CaptionError(error.localizedDescription.replacingOccurrences(of: "press ⇧⌘J again", with: "choose \(EditStyle.command) again"))
         }
         if whisper { WhisperServer.shared.warm(language: language) }
         // The model takes three gigabytes of memory, and nothing more is asked of it when this is over, however it ends.
@@ -747,15 +765,15 @@ struct AIEdit {
                 try checkDrive(item)
                 // The system hands out no more sound, and does not begin again in this program. Every file from here on would count as
                 // one that cannot be read, and would be in the video whole.
-                if SoundReader.isStuck { throw CaptionError("Listening came to a standstill at “\(item.name)”. Choose \(style.title) again: what was heard so far is kept.") }
+                if SoundReader.isStuck { throw CaptionError("Listening came to a standstill at “\(item.name)”. Choose \(EditStyle.command) again: what was heard so far is kept.") }
                 // One file that cannot be read does not stop the rest. It stays whole. So does one that is never done, but after a
                 // second one of that kind nothing in this program will be heard any more.
                 why = error.localizedDescription
                 if error is Standstill {
                     Self.later(stands)
                     stuck += 1
-                    guard stuck < 2 else { throw CaptionError("Listening came to a standstill at “\(item.name)”. Choose \(style.title) again: what was heard so far is kept.") }
-                    why = "Choose \(style.title) again."
+                    guard stuck < 2 else { throw CaptionError("Listening came to a standstill at “\(item.name)”. Choose \(EditStyle.command) again: what was heard so far is kept.") }
+                    why = "Choose \(EditStyle.command) again."
                 }
             }
             done += item.length
@@ -937,7 +955,7 @@ struct AIEdit {
                     why = error
                 }
             }
-            throw CaptionError("\(Self.brief(why.localizedDescription)) What was heard is kept: choose \(style.title) again to ask once more.")
+            throw CaptionError("\(Self.brief(why.localizedDescription)) What was heard is kept: choose \(EditStyle.command) again to ask once more.")
         }
     }
 
