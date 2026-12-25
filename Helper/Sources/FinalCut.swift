@@ -173,9 +173,17 @@ struct FinalCut {
     }
 
     /// Chooses a menu command, waiting briefly while Final Cut validates its menus.
-    func choose(_ path: [String]) async throws {
-        for _ in 0..<20 {
+    ///
+    /// Some commands go to whatever part of the window has the keyboard, and are dimmed when that part has no use for them.
+    /// With `inTimeline` the timeline is given the keyboard first, and again while Final Cut still refuses.
+    func choose(_ path: [String], inTimeline: Bool = false) async throws {
+        for attempt in 0..<20 {
             try Task.checkCancellation()
+            if inTimeline, attempt % 5 == 0 {
+                _ = area.set("AXFocused", kCFBooleanTrue)
+                // The part that had the keyboard may offer the same command. Chosen too soon, it would go there.
+                try await Task.sleep(nanoseconds: 150_000_000)
+            }
             if let item = menuItem(path), (item.attribute("AXEnabled") as? NSNumber)?.boolValue == true {
                 if item.press() { return }
             }

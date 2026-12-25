@@ -31,6 +31,8 @@ final class MixDriver {
     /// True once a drop-frame timecode has been seen in the timeline.
     private(set) var dropFrame = false
     private var zoomSteps = 0
+    /// True when Final Cut would not zoom in the last time it was asked.
+    private var zoomRefused = false
     private var inspectorContainers = [AXUIElement]()
     private var gainThumbnail: AXUIElement?
     private var openedEffects = false
@@ -167,17 +169,31 @@ final class MixDriver {
     // MARK: Zoom and scroll
 
     /// Zooms the timeline until one frame is at least `points` wide, remembering how far it went.
+    ///
+    /// The zoom goes to whatever has the keyboard. After the snapshot of the project that is most likely the browser, and until
+    /// 3.5.2 a run ended right here when the timeline was zoomed out and Final Cut in front. A zoom that is refused all the
+    /// same is no reason to end the run: the clips can be wide enough as they are, and the report names any that are not.
     func zoom(toPointsPerFrame points: Double) async throws {
-        var guardCount = 0
-        while pointsPerFrame < points, guardCount < 8 {
+        var guardCount = 0, misses = 0
+        while pointsPerFrame < points, guardCount < 8, misses < 3 {
             try checkProject()
             let before = timelineWidth
-            try await fcp.choose(["View", "Zoom In"])
+            do {
+                try await fcp.choose(["View", "Zoom In"], inTimeline: true)
+            } catch let error as CaptionError {
+                // A window in the way stops everything after this as well.
+                if fcp.blockingWindow != nil { throw error }
+                zoomRefused = true
+                misses += 1
+                continue
+            }
             // Counted at once: a run stopped during the pause has to take this step back too.
             zoomSteps += 1
             guardCount += 1
+            zoomRefused = false
             try await pause(700)
-            if timelineWidth <= before * 1.05 { break }
+            // A timeline that does not fill the view is drawn as wide as the view, so a first step need not show.
+            if timelineWidth <= before * 1.05 { misses += 1 }
         }
     }
 
@@ -193,7 +209,7 @@ final class MixDriver {
         func stillOurs() -> Bool { (try? FinalCut())?.projectName == project }
         guard stillOurs() else { return }
         for _ in 0..<max(zoomSteps, 0) where stillOurs() {
-            try? await fcp.choose(["View", "Zoom Out"])
+            try? await fcp.choose(["View", "Zoom Out"], inTimeline: true)
             try? await Task.sleep(nanoseconds: 400_000_000)
         }
         zoomSteps = 0
@@ -335,7 +351,9 @@ final class MixDriver {
             views.append(drawn(named: Set(reference(targets).map(\.name))))
         }
         guard let found = offset(from: views.flatMap { $0 }, against: reference(targets)) else {
-            throw CaptionError("Could not line the timeline up with its clips. Nothing was changed.")
+            throw CaptionError(zoomRefused
+                ? "Final Cut would not zoom in, and its clips are drawn too small to tell apart. Click in the timeline, press ⌘+ a few times, then choose the command again. Nothing was changed."
+                : "Could not line the timeline up with its clips. Nothing was changed.")
         }
         origin = found
     }

@@ -12,6 +12,7 @@
 #   plan        what a balance decides for each kind of clip
 #   reading     sound files and timelines of every shape, read for real
 #   run         whole balances, echo runs and Undo against a stand-in for Final Cut Pro
+#   driver      what really drives Final Cut Pro, against a stand-in for its window: the keyboard and the zoom
 #   updater     version numbers, the release feed, what an archive may hold
 #   window      commands that arrive while a window of the helper is open (nothing is shown)
 #   phrases     Edit Tech and Edit Vlog: the sound as numbered phrases, what was heard, the windows for Whisper
@@ -60,6 +61,14 @@ caption_run() {
   check captioning "" $caption "$O"/Caption{Workflow,Clipboard,Parts}.swift tests/{ClipFixture,CaptionRunTests}.swift
 }
 
+# The other runs bring a driver of their own. Here it is the real one, with a stand-in for the window it works on.
+driver_run() {
+  sed 's/NSPasteboard\.general/Board.general/g' $S/MixDriver.swift > "$O/Driver.swift"
+  # Never the Mac's own clipboard.
+  grep -qE '[^d]\.general' "$O/Driver.swift" && { print "driver: DOES NOT COMPILE"; print "  a file still names the Mac's clipboard"; : > "$O/driver.failed"; return }
+  check driver "" $caption $S/{MixCurve,FinalCut}.swift "$O/Driver.swift" tests/DriverTests.swift
+}
+
 # check <name> <argument for the program or ""> <compiler arguments>
 check() {
   local name=$1 argument=$2; shift 2
@@ -80,7 +89,7 @@ check() {
   fi
 }
 
-known=(caption captioning listening service balance plan reading run updater window phrases cut judge lines review look edit notice app)
+known=(caption captioning listening service balance plan reading run driver updater window phrases cut judge lines review look edit notice app)
 wanted=("$@"); (( $# )) || wanted=(${known:#notice})
 for name in $wanted; do
   (( ${known[(Ie)$name]} )) || { print -u2 "There is no check called $name. There are: $known"; exit 2; }
@@ -95,6 +104,7 @@ for name in $wanted; do
     plan)      check plan "" $mix tests/PlanTests.swift & ;;
     reading)   check reading "" $mix tests/{ClipFixture,ReadingTests}.swift & ;;
     run)       check run "" -O $common tests/{ClipFixture,StandIn,RunTests}.swift & ;;
+    driver)    driver_run & ;;
     updater)   check updater "" $S/{Updater,CaptionLog}.swift tests/UpdaterTests.swift & ;;
     window)    check window "" $S/LevelsDialog.swift tests/WindowTests.swift & ;;
     phrases)   check phrases "" -swift-version 5 $whole tests/EditListenTests.swift & ;;
