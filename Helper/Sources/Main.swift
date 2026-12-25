@@ -68,9 +68,10 @@ final class CaptionService: NSObject, NSApplicationDelegate {
     private var noWindow = false, showsPicks = false
     /// Something in this process does not come back, such as the system's sound reader when it stands still, and what comes after
     /// it would wait for it too. The helper goes as soon as it has nothing to do, and begins nothing more (`hasToWait`). The reader
-    /// tells by itself, whichever command it was that waited for it.
+    /// tells by itself, whichever command it was that waited for it. And so it is with a helper whose app is no longer where it was
+    /// started from, renamed or thrown away by somebody else: it does not find its own files any more, and the next one does.
     private var isStuck: Bool {
-        get { SoundReader.isStuck || leftBehind }
+        get { SoundReader.isStuck || leftBehind || !FileManager.default.fileExists(atPath: Bundle.main.bundlePath) }
         set { leftBehind = newValue }
     }
     private var leftBehind = false
@@ -79,8 +80,6 @@ final class CaptionService: NSObject, NSApplicationDelegate {
 
     func applicationWillFinishLaunching(_ notification: Notification) {
         NSApp.servicesProvider = self
-        // A Final Cut that was open while an older version put this one in its place still asks for the program by its former name.
-        NSRegisterServicesProvider(self, NSServiceProviderName(Toolkit.formerProgram))
     }
 
     /// Final Cut has quit: there is nothing left to work on. The helper lets go of the Whisper model and quits, unless
@@ -112,7 +111,11 @@ final class CaptionService: NSObject, NSApplicationDelegate {
             quit(after: 30)
             return
         }
-        guard fromService, job == nil, !replaced, let version = Updater.apply() else { NSApp.terminate(nil); return }
+        guard fromService, job == nil, !replaced, let version = Updater.apply() else {
+            if fromService, job == nil, !replaced { Updater.settle() }
+            NSApp.terminate(nil)
+            return
+        }
         replaced = true
         WhisperServer.shared.stop()
         report("FCP Toolkit updated itself to \(version).", final: true, lasting: 4)

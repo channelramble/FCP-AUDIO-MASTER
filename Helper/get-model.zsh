@@ -6,14 +6,19 @@ set -uo pipefail
 name='ggml-large-v3-q5_0.bin'
 size=1081140203
 sha='d75795ecff3f83b5faa89d1900604ad8c780abd5739fae406de19f23ecd98ad1'
-url="${FCP_AUDIO_MASTER_MODEL_URL:-https://huggingface.co/ggerganov/whisper.cpp/resolve/main/$name}"
-folder="$HOME/Library/Application Support/FCP Audio Master/models"
+url="${FCP_TOOLKIT_MODEL_URL:-${FCP_AUDIO_MASTER_MODEL_URL:-https://huggingface.co/ggerganov/whisper.cpp/resolve/main/$name}}"
+support="$HOME/Library/Application Support"
+folder="$support/FCP Toolkit/models"
+# Until 3.5.2 the helper was called FCP Audio Master. Everything is still under that name until the app has been started for the first time
+# and has carried it over. From then on that name is a link to today's. The app goes by the same rule (Helper/Sources/Toolkit.swift).
+before="$support/FCP Audio Master"
+if [[ -d "$before" && "$(/usr/bin/readlink "$before")" != 'FCP Toolkit' ]]; then folder="$before/models"; fi
 model="$folder/$name"
 part="$model.part"
 
 have() { [[ -f "$1" && "$(/usr/bin/stat -f %z "$1" 2>/dev/null)" == "$size" ]]; }
 if have "$model"; then print 'The speech model for captions is already here.'; exit 0; fi
-if [[ "${FCP_AUDIO_MASTER_NO_MODEL:-}" == 1 ]]; then print 'Skipped the speech model (FCP_AUDIO_MASTER_NO_MODEL).'; exit 0; fi
+if [[ "${FCP_TOOLKIT_NO_MODEL:-${FCP_AUDIO_MASTER_NO_MODEL:-}}" == 1 ]]; then print 'Skipped the speech model (FCP_TOOLKIT_NO_MODEL).'; exit 0; fi
 
 /bin/mkdir -p "$folder"
 free=$(/bin/df -k "$folder" | /usr/bin/awk 'NR == 2 { print $4 }')

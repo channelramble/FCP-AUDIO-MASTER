@@ -112,7 +112,7 @@ enum MoveTests {
             expect(text(library, "\(new)/undo B 2.json") == "later" && text(library, "\(old)/models/ggml.bin") == "model", "an older version works in the same folder")
             Toolkit.moveIn(in: library)
             expect(link(library, old) == "FCP Toolkit" && text(library, "\(new)/undo B 2.json") == "later", "and changes nothing about that")
-            // The folder is thrown away and the link is not. What is written next makes the folder again.
+            // The folder is thrown away and the link is not. What is written next makes the folder again, and the link leads there.
             try files.removeItem(at: library.appendingPathComponent(new))
             expect(Toolkit.place(.support, in: library).lastPathComponent == "FCP Toolkit", "a link that leads nowhere is no folder")
             Toolkit.moveIn(in: library)
@@ -124,14 +124,22 @@ enum MoveTests {
             expect(["Application Support", "Caches", "Logs"].allSatisfy { names(library, $0).isEmpty } && Toolkit.place(.support, in: library).lastPathComponent == "FCP Toolkit", "on a new Mac there is nothing to move, and nothing is made")
         } catch { expect(false, "a new Mac: \(error)") }
         do {
-            // Both are there. What only the old one has goes over, and nothing is written over.
+            // Both are there. What only the old one has goes over, nothing is written over, and the rest of the old one is kept inside the new
+            // one. The former name leads to the new one, or a finished project would have no tone and an older version a folder of its own.
             let library = try library("both", ["\(old)/undo A 1.json": "old", "\(old)/undo B 2.json": "only old", "\(old)/reviews/one/cut.json": "one", "\(old)/reviews/two/cut.json": "two", "\(old)/.DS_Store": "x",
+                                               "\(old)/update/ready/9.9/a": "waiting",
                                                "\(new)/undo A 1.json": "new", "\(new)/reviews/two/cut.json": "new two", "\(new)/.DS_Store": "y",
                                                "Caches/FCP Audio Master/heard/a.json": "a", "Caches/FCP Toolkit/heard/b.json": "b", "Logs/FCP Audio Master.log": "old", "Logs/FCP Toolkit.log": "new"])
-            Toolkit.moveIn(in: library)
-            expect(text(library, "\(new)/undo A 1.json") == "new" && text(library, "\(new)/reviews/two/cut.json") == "new two" && text(library, "Logs/FCP Toolkit.log") == "new", "nothing is written over")
-            expect(text(library, "\(new)/undo B 2.json") == "only old" && text(library, "\(new)/reviews/one/cut.json") == "one", "what only the old folder has goes over")
-            expect(text(library, "\(old)/undo A 1.json") == "old" && text(library, "\(old)/reviews/two/cut.json") == "two" && names(library, old) == ["reviews", "undo A 1.json"], "what both have stays where it is: \(names(library, old))")
+            expect(Toolkit.place(.support, in: library).lastPathComponent == "FCP Audio Master", "as long as something of its own is there, the former name is the place")
+            for time in 1...2 {
+                Toolkit.moveIn(in: library)
+                expect(text(library, "\(new)/undo A 1.json") == "new" && text(library, "\(new)/reviews/two/cut.json") == "new two" && text(library, "Logs/FCP Toolkit.log") == "new", "nothing is written over, move \(time)")
+                expect(text(library, "\(new)/undo B 2.json") == "only old" && text(library, "\(new)/reviews/one/cut.json") == "one", "what only the old folder has goes over, move \(time)")
+                let rest = names(library, new).filter { $0.hasPrefix("FCP Audio Master ") }
+                expect(rest.count == 1 && text(library, "\(new)/\(rest.first ?? "")/undo A 1.json") == "old" && text(library, "\(new)/\(rest.first ?? "")/reviews/two/cut.json") == "two", "what both have is kept inside, move \(time): \(names(library, new))")
+                expect(link(library, old) == "FCP Toolkit" && names(library, "Application Support") == ["FCP Audio Master", "FCP Toolkit"], "the former name leads to the new folder, move \(time)")
+                expect(!files.fileExists(atPath: library.appendingPathComponent("\(new)/update").path), "an update the old one had waiting is not taken along, move \(time)")
+            }
             expect(names(library, "Caches") == ["FCP Toolkit"] && names(library, "Logs") == ["FCP Toolkit.log"], "what was heard and the log are not kept twice")
             // Without anything in both, the old folder goes and the link takes its place.
             let clean = try MoveTests.library("apart", ["\(old)/undo B 2.json": "old", "\(old)/models/m.bin": "m", "\(new)/undo A 1.json": "new", "\(new)/models/n.bin": "n"])
@@ -145,7 +153,34 @@ enum MoveTests {
             expect(link(library, new) == "../drive/things" && link(library, old) == "FCP Toolkit" && text(library, "\(new)/undo A 1.json") == "undo" && text(library, "\(old)/undo A 1.json") == "undo", "a folder that is kept elsewhere stays there")
             Toolkit.moveIn(in: library)
             expect(link(library, new) == "../drive/things" && link(library, old) == "FCP Toolkit", "also the next time")
+            // The same with a folder of today's name beside it: nothing that is on the drive is moved off it.
+            let two = try MoveTests.library("elsewhere-two", ["drive/things/undo A 1.json": "undo", "\(new)/undo B 2.json": "new"], links: [old: "../drive/things"])
+            Toolkit.moveIn(in: two)
+            expect(text(two, "drive/things/undo A 1.json") == "undo" && text(two, "\(new)/undo B 2.json") == "new" && link(two, old) == "../drive/things", "a folder elsewhere is never emptied")
+            expect(Toolkit.place(.support, in: two).lastPathComponent == "FCP Audio Master", "and it is the one that is used")
+            // And where the editor has put the link under today's name.
+            let own = try MoveTests.library("elsewhere-new", ["drive/things/undo A 1.json": "undo", "\(old)/undo B 2.json": "old"], links: [new: "../drive/things"])
+            Toolkit.moveIn(in: own)
+            expect(text(own, "drive/things/undo A 1.json") == "undo" && text(own, "\(old)/undo B 2.json") == "old" && link(own, new) == "../drive/things", "the editor's own link under today's name stays as it is")
         } catch { expect(false, "a folder elsewhere: \(error)") }
+        do {
+            // The former name leads nowhere: the drive the folder is on is not there. Nothing is made in its place.
+            let library = try library("away", [:], links: [old: "/Volumes/not there/things"])
+            Toolkit.moveIn(in: library)
+            expect(link(library, new) == "/Volumes/not there/things" && link(library, old) == "FCP Toolkit", "a link to a drive that is away is carried over as it is: \(names(library, "Application Support"))")
+            // Cut off by a version that made its link last: the folder has today's name and the former one is not there.
+            let half = try MoveTests.library("half", ["\(new)/Bleep.wav": "tone"])
+            Toolkit.moveIn(in: half)
+            expect(Toolkit.place(.support, in: half).lastPathComponent == "FCP Toolkit" && text(half, "\(new)/Bleep.wav") == "tone", "only the new folder is there: it is used")
+        } catch { expect(false, "links: \(error)") }
+        do {
+            // Several copies start at the same moment. One moves, and none undoes what another has done.
+            for round in 1...40 {
+                let library = try library("race-\(round)", ["\(old)/undo A 1.json": "undo", "\(old)/models/m.bin": "m", "\(new)/undo B 2.json": "new"].filter { round % 2 == 0 || !$0.key.hasPrefix(new) })
+                DispatchQueue.concurrentPerform(iterations: 6) { _ in Toolkit.moveIn(in: library) }
+                expect(link(library, old) == "FCP Toolkit" && text(library, "\(new)/undo A 1.json") == "undo" && text(library, "\(old)/models/m.bin") == "m", "several at once, round \(round): \(names(library, "Application Support")) \(names(library, new))")
+            }
+        } catch { expect(false, "several at once: \(error)") }
         do {
             let library = try library("first", ["Application Support/SF Outline Captions/last-audio-balance.json": "undo"])
             Toolkit.moveIn(in: library)

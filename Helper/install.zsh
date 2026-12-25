@@ -1,18 +1,24 @@
 #!/bin/zsh -f
 # Put the helper app in the Applications folder and tell macOS about its commands. Install.command runs this, and
 # starts the helper itself when everything else is done. With a file named, the app's place is written into it.
+#
+# One rule for whatever is there already, under any of the names the helper has had and in either Applications folder:
+# the newest of those and of this release goes to the name it has today, and then the others are removed. The new one
+# goes in first, so there is a helper that works at every moment.
 set -euo pipefail
 place=${1:+${1:A}}
 cd -- "${0:A:h}"
-name='FCP Audio Master.app'
-executable='FCPAudioMaster'
-# Before 2.2 the helper was called SF Outline Quotes. It kept its identifier, so its permission carries over.
-old_name='SF Outline Quotes.app'
-old_executable='SFOutlineQuotes'
+name='FCP Toolkit.app'
+# Until 3.5.2 it was called FCP Audio Master, and before 2.2 SF Outline Quotes. It has kept its identifier, so its
+# permission carries over.
+former=('FCP Audio Master.app' 'SF Outline Quotes.app')
+programs=(FCPToolkit FCPAudioMaster SFOutlineQuotes)
 identifier='com.channelramble.sf-outline-captions.quotes'
 lsregister='/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister'
 candidate="$PWD/$name"
-work=$(/usr/bin/mktemp -d -t FCPAudioMasterInstall)
+# The archive that helpers up to 3.5.2 update themselves from holds the same app under its former name.
+if [[ ! -d "$candidate" ]]; then candidate="$PWD/$former[1]"; fi
+work=$(/usr/bin/mktemp -d -t FCPToolkitInstall)
 trap '/bin/rm -rf -- "$work"' EXIT
 if [[ ! -d "$candidate" ]]; then
   candidate="$work/$name"
@@ -39,13 +45,14 @@ newer() {
 # Deletes an app only where its folder may be changed too. Without that right everything inside the app would go and an
 # empty shell of it stay behind, which is what happened until 3.4.2.
 remove() { [[ -w "${1:h}" ]] && /bin/rm -rf -- "$1" 2>/dev/null; }
-# Stops a helper that is running from the given bundle, or from the hidden copy macOS runs a downloaded app from.
+# Stops a helper that is running from the given bundle, or from the hidden copy macOS runs a downloaded app from. Under
+# any of its programs' names: an update has put today's program into an app that still has its former name.
 stop_helper() {
   local pid place arguments
-  for pid in ${(f)"$(/usr/bin/pgrep -xu "$UID" "$2" || true)"}; do
+  for pid in ${(f)"$(/usr/bin/pgrep -xu "$UID" "${(j:|:)programs}" || true)"}; do
     [[ -n "$pid" ]] || continue
     place=$(/bin/ps -p "$pid" -o comm= || true)
-    [[ "$place" == "$1/Contents/MacOS/$2" || "$place" == */AppTranslocation/*/"${1:t}/Contents/MacOS/$2" ]] || continue
+    [[ "${place:h}" == "$1/Contents/MacOS" || "${place:h}" == */AppTranslocation/*/"${1:t}/Contents/MacOS" ]] || continue
     # The helper's second process holds the Whisper server and ends it when the helper goes. Stopped by itself, it
     # would leave the server running with nobody to end it (versions before 3.4.1). The window with the picks of an edit
     # is a process of its own too. It closes when the helper goes, and says why before it does.
@@ -57,45 +64,47 @@ stop_helper() {
 verify_bundle "$candidate" || { print -u2 'The helper bundle could not be verified. Extract the release again.'; exit 1; }
 
 common='/Applications'
-folder="$common"
-in_home=0
-for existing in "$name" "$old_name"; do
-  if [[ -d "$HOME/Applications/$existing" && ! -d "$folder/$existing" ]]; then in_home=1; fi
+own="$HOME/Applications"
+there=()
+for folder in "$common" "$own"; do
+  for one in "$name" $former; do
+    if verify_bundle "$folder/$one" 2>/dev/null; then there+=("$folder/$one"); fi
+  done
 done
-if (( in_home )) && [[ ! -d "$folder/$name" ]] || [[ ! -w "$folder" ]]; then
-  folder="$HOME/Applications"
-fi
-release=$(version_of "$candidate")
-# An account that may not change /Applications uses the helper another account put there, if that is no older than this
-# one. A second copy in the home folder would list every command twice, and only the other account could take one away.
-if [[ "$folder" != "$common" && ! -d "$folder/$name" ]] && verify_bundle "$common/$name" 2>/dev/null &&
-   ! newer "$release" "$(version_of "$common/$name")"; then
-  folder="$common"
-fi
-/bin/mkdir -p "$folder"
+in_common=(${(M)there:#$common/*})
+in_home=(${(M)there:#$own/*})
+folder="$common"
+if [[ ! -w "$common" ]] || (( $#in_home && ! $#in_common )); then folder="$own"; fi
 target="$folder/$name"
+offered=$(version_of "$candidate")
+release="$offered"
+# An account that may not change /Applications uses the helper another account put there, if that is no older than this
+# one. macOS would go on using that one beside a second copy in the home folder.
+if [[ ! -w "$common" ]] && (( $#in_common && ! $#in_home )) && ! newer "$release" "$(version_of "$in_common[1]")"; then
+  target="$in_common[1]"
+fi
 if [[ -e "$target" ]]; then
   verify_bundle "$target" || { print -u2 "A different or modified app is at $target. Move it aside before installing."; exit 1; }
 fi
-# A copy in the home folder may have updated itself and be newer than both. Then it is the one to install: the second
-# copy is removed below, and until 3.4.2 the newest app went with it.
-spare="$HOME/Applications/$name"
-if [[ "$folder" == "$common" && -w "$folder" && ! "$spare" -ef "$target" ]] && verify_bundle "$spare" 2>/dev/null &&
-   newer "$(version_of "$spare")" "$release" && newer "$(version_of "$spare")" "$(version_of "$target")"; then
-  print "Using ${name:r} $(version_of "$spare") from $HOME/Applications, which is newer than this release ($release)."
-  candidate="$spare"
-  release=$(version_of "$spare")
-fi
-installed=$(version_of "$target")
-if newer "$installed" "$release"; then
-  # The helper updates itself, so it can be newer than the download it once came from, and people run that installer
-  # again: to fetch the speech model, or because a command is missing. Until 3.4.2 that put the old version back.
-  print "Kept ${name:r} $installed, which is newer than this release ($release)."
-elif [[ "$installed" == "$release" && ! -w "$folder" ]]; then
-  print "Kept ${name:r} $installed in $folder, which another account of this Mac installed."
-elif [[ ! -x "$target/Contents/MacOS/$executable" ]] ||
+# The helper updates itself, so it can be newer than the download it once came from, and people run that installer
+# again: to fetch the speech model, or because a command is missing. Until 3.4.2 that put the old version back.
+for copy in $there; do
+  if newer "$(version_of "$copy")" "$release"; then
+    candidate="$copy"
+    release=$(version_of "$copy")
+  fi
+done
+if [[ "$candidate" -ef "$target" ]]; then
+  print "Kept ${name:r} $release, which is newer than this release ($offered)."
+elif [[ ! -w "${target:h}" && -e "$target" ]]; then
+  print "Kept ${name:r} $(version_of "$target") in ${target:h}, which another account of this Mac installed."
+elif [[ ! -x "$target/Contents/MacOS/$programs[1]" ]] ||
    ! /usr/bin/diff -qr "$candidate/Contents" "$target/Contents" >/dev/null; then
-  pending=$(/usr/bin/mktemp -d "$folder/.fcp-audio-master.XXXXXXXX")
+  if [[ "$release" != "$offered" ]]; then
+    print "Using ${name:r} $release from ${candidate:h}, which is newer than this release ($offered)."
+  fi
+  /bin/mkdir -p "$folder"
+  pending=$(/usr/bin/mktemp -d "$folder/.fcp-toolkit.XXXXXXXX")
   cleanup() {
     if [[ -d "$pending/previous.app" && ! -e "$target" ]]; then /bin/mv "$pending/previous.app" "$target"; fi
     /bin/rm -rf -- "$pending" "$work"
@@ -103,8 +112,8 @@ elif [[ ! -x "$target/Contents/MacOS/$executable" ]] ||
   trap cleanup EXIT
   /usr/bin/ditto "$candidate" "$pending/new.app"
   verify_bundle "$pending/new.app"
+  for copy in $there; do stop_helper "$copy"; done
   if [[ -d "$target" ]]; then
-    stop_helper "$target" "$executable"
     # macOS can keep Terminal from changing apps that are installed already.
     if ! /bin/mv "$target" "$pending/previous.app" 2>/dev/null; then
       print -u2 "macOS did not let Terminal replace $target."
@@ -115,37 +124,30 @@ elif [[ ! -x "$target/Contents/MacOS/$executable" ]] ||
   /bin/mv "$pending/new.app" "$target"
 fi
 
-# Remove the helper under its old name, or the Services menu lists every command twice.
-for old in "/Applications/$old_name" "$HOME/Applications/$old_name"; do
-  [[ -e "$old" ]] || continue
-  if ! is_ours "$old"; then
-    print -u2 "Left $old in place: it is not the earlier version of this helper."
-    continue
-  fi
-  stop_helper "$old" "$old_executable"
-  "$lsregister" -u "$old" >/dev/null 2>&1 || true
-  if remove "$old"; then
-    print "Removed the earlier version, ${old_name:r}."
-  else
-    print -u2 "Could not remove $old. Move it to the Trash, or Services will list each command twice."
-  fi
-done
-
-# A copy of this helper in the other Applications folder would also list every command twice.
-for other in "/Applications/$name" "$HOME/Applications/$name"; do
-  # The two folders can be one and the same, when one is a link to the other.
-  [[ "$other" != "$target" && ! "$other" -ef "$target" ]] && is_ours "$other" || continue
-  stop_helper "$other" "$executable"
-  "$lsregister" -u "$other" >/dev/null 2>&1 || true
-  if remove "$other"; then
-    print "Removed the second copy at $other."
-  else
-    print -u2 "Another copy is at $other and could not be removed. Move it to the Trash, or Services will list each command twice."
-  fi
+# The others go: one under a former name, and one in the other Applications folder. The two folders can be one and the
+# same, when one is a link to the other. A copy that stays is no reason to stop, because macOS uses only one of them.
+for folder in "$common" "$own"; do
+  for one in "$name" $former; do
+    other="$folder/$one"
+    [[ -e "$other" && ! "$other" -ef "$target" ]] || continue
+    if ! is_ours "$other"; then
+      print -u2 "Left $other in place: it is not a version of this helper."
+      continue
+    fi
+    stop_helper "$other"
+    "$lsregister" -u "$other" >/dev/null 2>&1 || true
+    if remove "$other"; then
+      print "Removed the earlier copy at $other."
+    elif [[ "$folder" == "$common" && "${target:h}" != "$common" ]]; then
+      print -u2 "Another copy is at $other and could not be removed. macOS goes on using that one until it is in the Trash."
+    else
+      print -u2 "The earlier copy at $other could not be removed. It is not used any more. You can move it to the Trash."
+    fi
+  done
 done
 
 # Tell macOS about the commands. It finds them by itself too, only later, so a refusal here is no reason to stop.
 "$lsregister" -f "$target" >/dev/null 2>&1 || true
 /System/Library/CoreServices/pbs -update >/dev/null 2>&1 || true
 if [[ -n "$place" ]]; then print -r -- "$target" > "$place"; fi
-print "${name:r} $(version_of "$target") is in $folder."
+print "${name:r} $(version_of "$target") is in ${target:h}."

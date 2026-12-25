@@ -17,7 +17,7 @@ import Security
 ///
 /// Until 3.5.2 the helper was called FCP Audio Master, and what is installed looks for an update by that name: in the archive, the app and
 /// the program. So every release has a second archive with the same app under the former name (Tools/make-release.zsh). An app that came that
-/// way stands under the former name in Applications, and gives itself its new one (`takeName`).
+/// way stands under the former name in Applications, and gives itself its new one when it quits (`settle`).
 enum Updater {
     static let feed = "https://api.github.com/repos/channelramble/FCP-TOOLKIT/releases/latest"
     static let identifier = Toolkit.identifier
@@ -382,11 +382,38 @@ enum Updater {
         UserDefaults.standard.set(waiting.version, forKey: "updatedTo")
         CaptionLog.note("update: now version \(waiting.version), was \(was)")
         // Final Cut's Services menu is told about the new one. Not on the caller's thread: it can take a while.
-        DispatchQueue.global(qos: .utility).async {
-            let register = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
-            _ = run(register, ["-f", target.path], seconds: 20)
-            _ = run("/System/Library/CoreServices/pbs", ["-update"], seconds: 20)
-        }
+        DispatchQueue.global(qos: .utility).async { tell(of: target, seconds: 20) }
         return waiting.version
+    }
+
+    /// Gives an app that came as an update of FCP Audio Master its new name, and removes a copy under the former name beside one that has it
+    /// already. Call it as the very last thing before the helper quits, when no update went in and nothing runs: the program loses the place
+    /// it was started from. Whether Final Cut is open makes no difference. macOS finds the app by its identifier, and the next command is
+    /// served from the new place.
+    ///
+    /// Two copies in one folder come about when somebody runs the installer of an older version again, or when macOS did not let the
+    /// installer throw the old one away. macOS then always starts the one with the shorter name, which is this one, also when it is the older
+    /// one. So the other would stay for ever.
+    static func settle() {
+        let here = Bundle.main.bundleURL, folder = here.deletingLastPathComponent()
+        let own = folder.appendingPathComponent(appName), former = folder.appendingPathComponent(formerAppName)
+        // An installer or an update can have put another app here meanwhile. That one is not this one's to rename.
+        guard reason == nil, isRunningBuild(here), let wanted = requirement() else { return }
+        if here.lastPathComponent == formerAppName {
+            // Not when there is something of the new name already.
+            guard renamex_np(former.path, own.path, UInt32(RENAME_EXCL)) == 0 else { return }
+            CaptionLog.note("“\(formerAppName)” is “\(appName)” from now on")
+            tell(of: own, seconds: 5)
+        } else if here.lastPathComponent == appName, signed(former, as: wanted),
+                  let version = NSDictionary(contentsOf: former.appendingPathComponent("Contents/Info.plist"))?["CFBundleShortVersionString"] as? String,
+                  !isNewer(version, than: current), (try? FileManager.default.removeItem(at: former)) != nil {
+            CaptionLog.note("removed “\(formerAppName)” \(version) beside this one")
+        }
+    }
+
+    /// Tells macOS where the app with the Services commands is.
+    private static func tell(of app: URL, seconds: Double) {
+        _ = run("/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister", ["-f", app.path], seconds: seconds)
+        _ = run("/System/Library/CoreServices/pbs", ["-update"], seconds: seconds)
     }
 }
