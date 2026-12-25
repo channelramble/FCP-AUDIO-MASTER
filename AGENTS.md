@@ -27,14 +27,14 @@
 `Tools/handoff.zsh` replaces everything between the two marks.
 
 <!-- now -->
-**Written 2026-12-25 07:37 EST.**
+**Written 2026-12-25 07:50 EST.**
 
 **One agent is at work**: Claude Code, in the chat of 2026-12-02 on the building Mac. It syncs every ten minutes. If this is older than an hour, assume it has stopped and carry on from here.
 
-- **At this moment:** a video job for the owner on their Mac, not a job on this code. The second version of a finished vlog is uploaded (private) and reviewed; the owner has the report and one open question about it. **Final Cut still belongs to the agent**, for corrections to the Edit Vlog below, until the owner has been told that it is free. The brief and every step are in the private half.
-- **Beside it:** an Edit Vlog of new footage with the installed 3.5.2 ran through (16:33 to 8:52, nine and a half minutes at max effort). Now its captions are compared with five more readings of the same sound: many captions on voices far from the camera are misheard. What that shows goes into "AI edit".
-- **The rename** goes on in the gaps, on the branch `toolkit-name-2` (made from `toolkit-name`, not pushed yet). The research is finished and its plan decides: the app moves its folders by swapping with a link, names itself when it quits, the installer follows one rule, every release has two archives. Written so far: `Toolkit.moveIn`, `Updater.settle`, the small second program, `Helper/install.zsh`, `Helper/get-model.zsh`, `Tools/make-release.zsh`, `Tools/qa/make-update-feed.zsh`, and the checks for the folders (they pass). The installer's test has its new cases and runs for the first time. Next: what it finds, README, version 3.6.0, then updates from 3.3.0, 3.4.2, 3.5.0 and 3.5.2 end to end.
-- **Editing Assistant** (7c08cdf on `toolkit-name`): a review runs.
+- **At this moment:** a video job for the owner on their Mac, not a job on this code. The second version of a finished vlog is uploaded (private) and reviewed; a corrected export of it follows (one character was drawn wrong by the caption font), and the owner has one open question. **Final Cut still belongs to the agent** until the owner has been told that it is free. The brief and every step are in the private half.
+- **Beside it:** an Edit Vlog of new footage with the installed 3.5.2 ran through (16:33 to 8:52, nine and a half minutes at max effort). Its captions are being compared with nine more readings of the same sound, line by line: many captions on voices far from the camera are misheard, and short windows of 4 to 12 seconds that begin and end in a pause hear far more than whole-clip readings. What that shows goes into "AI edit".
+- **The rename** is on the branch `toolkit-name-2` (made from `toolkit-name`, local, not pushed yet): 3.6.0, build 29. Written and passing on their own: `Toolkit.moveIn`, `Updater.settle`, the small second program, the installer with fifteen new cases, the release tool with two archives, the README. A signed test build and both archives exist. Next: updates from 3.3.0, 3.4.2, 3.5.0 and 3.5.2 end to end with a stand-in for Final Cut, the remaining test groups, this file, then a review.
+- **Editing Assistant** (7c08cdf on `toolkit-name`): a review runs; the first of three readers is through, its three small points are fixed on `toolkit-name-2`.
 - **`main`** is 3.5.2 (build 28), finished, on the owner's Mac, not published. Only notes have changed since.
 - **Waits for the owner:** a yes to publishing 3.5.2, and an answer about zooming in on small devices.
 <!-- /now -->
