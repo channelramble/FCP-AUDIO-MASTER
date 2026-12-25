@@ -243,7 +243,7 @@ struct AIEdit {
     private func prepare() async throws -> Order {
         borrows(.reading)
         defer { borrows(nil) }
-        let fcp = try await Self.back()
+        let fcp = try await back()
         guard !fcp.projectName.isEmpty else { throw CaptionError("Open the project with your footage, then try again.") }
         if let onlyProject, fcp.projectName != onlyProject {
             throw CaptionError("Final Cut is showing “\(fcp.projectName)”, not “\(onlyProject)”. Nothing was changed.")
@@ -312,16 +312,20 @@ struct AIEdit {
         return Order(job: job, copied: copied.data, key: seen.key, picks: picks, spot: isAt ? Self.spot(in: chosen.data, playhead: chosen.isWhole ? playhead : nil) : nil, editor: process.processIdentifier)
     }
 
-    /// Final Cut, as soon as it is back. The question what kind of video it is has only just closed (`EditStyleDialog`). Where Final Cut fills
-    /// the whole screen, macOS slides back to it first, and until then it seems to have no window.
+    /// Final Cut, as soon as it is back. The question what kind of video it is has only just closed (`EditStyleDialog`). If macOS has to go
+    /// back to Final Cut's desktop, it seems to have no window until then, and that gets more time than anything else that is missing.
     @MainActor
-    private static func back() async throws -> FinalCut {
-        let ends = Date().addingTimeInterval(1.5)
-        while Date() < ends {
-            if let fcp = try? FinalCut() { return fcp }
+    private func back() async throws -> FinalCut {
+        let began = Date()
+        var said = false
+        while true {
+            do { return try FinalCut() } catch {
+                let waited = Date().timeIntervalSince(began), isElsewhere = (error as? CaptionError)?.message == FinalCut.elsewhere
+                guard waited < (isElsewhere ? 5 : 1.5) else { throw error }
+                if isElsewhere, waited > 1, !said { said = true; status("\(style.title): waiting for Final Cut's window…") }
+            }
             try await Task.sleep(nanoseconds: 100_000_000)
         }
-        return try FinalCut()
     }
 
     /// The window takes the keyboard. It does not come in the middle of a word somebody types elsewhere, for half a minute at most: Return

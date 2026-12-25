@@ -423,6 +423,8 @@ final class CaptionService: NSObject, NSApplicationDelegate {
             return
         }
         // A voices balance starts by asking for its two levels. Final Cut waits on this call, so the screen comes up after it returns.
+        // Which one it is, is seen now (`FinalCut.running`).
+        _ = FinalCut.running
         asking = true
         exit?.invalidate()
         DispatchQueue.main.async { [self] in
@@ -509,7 +511,8 @@ final class CaptionService: NSObject, NSApplicationDelegate {
         }
         guard !hasToWait() else { return }
         if let named { startEdit(named, rehearsal: nil); return }
-        // Final Cut waits on this call, so the question comes up after it returns.
+        // Final Cut waits on this call, so the question comes up after it returns. Which one it is, is seen now (`FinalCut.running`).
+        _ = FinalCut.running
         asking = true
         exit?.invalidate()
         DispatchQueue.main.async { [self] in

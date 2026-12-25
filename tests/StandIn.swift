@@ -203,10 +203,11 @@ struct FinalCut {
     let projectName = StandIn.project
     var selected: [AXUIElement] { StandIn.selection == nil ? [] : [AXUIElementCreateSystemWide()] }
     var playhead: String? { StandIn.playhead }
+    static let elsewhere = "Final Cut's window is on another desktop. Bring it onto this one and try again."
     init() throws {
         guard StandIn.hides > 0 else { return }
         StandIn.hides -= 1
-        throw CaptionError("Final Cut's window is on another desktop. Bring it onto this one and try again.")
+        throw CaptionError(Self.elsewhere)
     }
     func choose(_ path: [String]) async throws {
         StandIn.log.append("menu " + path.joined(separator: " > "))

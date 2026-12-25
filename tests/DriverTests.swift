@@ -247,6 +247,13 @@ func CGSessionCopyCurrentDictionary() -> CFDictionary? { nil }
             expect(said.hasPrefix("The open project changed") && editor.scale == scale, "another project: “\(said)”, \(editor.scale) points a frame instead of \(scale)")
         }
 
+        // Both editions of Final Cut can be open. The one in front counts, and while a window of the helper has the keyboard, the one that was.
+        for (name, apps, before, wanted) in [("none", [], 7, nil), ("one, and it was never in front", [(7, false)], nil, 0), ("the second is in front", [(7, false), (9, true)], 7, 1), ("the first is in front", [(7, true), (9, false)], 9, 0),
+                                             ("neither, and it was the second", [(7, false), (9, false)], 9, 1), ("neither, and it was one that has quit", [(7, false), (9, false)], 3, 0)] as [(String, [(pid_t, Bool)], pid_t?, Int?)] {
+            let place = FinalCut.choice(among: apps.map { (process: $0.0, isActive: $0.1) }, before: before)
+            expect(place == wanted, "\(name): \(String(describing: place))")
+        }
+
         Board.general.releaseGlobally()
         print(failures == 0 ? "All checks of the driver passed." : "\(failures) checks of the driver failed.")
         exit(failures == 0 ? 0 : 1)

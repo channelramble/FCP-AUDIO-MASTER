@@ -55,10 +55,27 @@ struct FinalCut {
     // Browser grids can hold hundreds of thumbnails. Walking them makes every lookup slow.
     static let panelsToSkip: Set<String> = ["AXOutline", "AXTable", "AXLayoutArea", "AXTextArea", "AXBrowser", "AXGrid"]
 
+    /// The Final Cut that runs. Both editions can be open: then it is the one in front, and while a window of the helper has the keyboard,
+    /// the one that was. So a command that opens a window of its own asks for it before that.
     static var running: NSRunningApplication? {
         let apps = NSWorkspace.shared.runningApplications.filter { finalCutIDs.contains($0.bundleIdentifier ?? "") && !$0.isTerminated }
-        return apps.first { $0.isActive } ?? apps.first
+        seen.lock()
+        defer { seen.unlock() }
+        let place = choice(among: apps.map { ($0.processIdentifier, $0.isActive) }, before: wasInFront)
+        if let place, apps[place].isActive { wasInFront = apps[place].processIdentifier }
+        return place.map { apps[$0] }
     }
+
+    private static let seen = NSLock()
+    nonisolated(unsafe) private static var wasInFront: pid_t?
+
+    /// Which of several it is: the one in front, or else the one that was in front when they were last looked at.
+    static func choice(among apps: [(process: pid_t, isActive: Bool)], before: pid_t?) -> Int? {
+        apps.firstIndex { $0.isActive } ?? apps.firstIndex { $0.process == before } ?? apps.indices.first
+    }
+
+    /// What is said while macOS reports no window of Final Cut. It can be on its way back to it.
+    static let elsewhere = "Final Cut's window is on another desktop. Bring it onto this one and try again."
 
     /// Looks for one element in a window without going into the browser.
     ///
@@ -93,7 +110,7 @@ struct FinalCut {
         }
         let windows = (application.attribute("AXWindows") as? [AXUIElement] ?? []).filter { $0.role == "AXWindow" }
         // macOS reports no windows for an app whose windows are all on another desktop.
-        guard !windows.isEmpty else { throw CaptionError("Final Cut's window is on another desktop. Bring it onto this one and try again.") }
+        guard !windows.isEmpty else { throw CaptionError(Self.elsewhere) }
         // The timeline can be on a second display.
         for window in windows {
             guard let area = Self.find(in: window, depth: 16, { $0.role == "AXLayoutArea" && $0.string("AXDescription") == "Project Timeline" }) else { continue }

@@ -1375,22 +1375,36 @@ import AppKit
         expect(asked { look($0); $0.buttons[0].performClick(nil) } == .tech && EditStyleDialog.last() == .tech, "Tech, with the mouse")
         expect(asked { look($0); key("\r", [], $0) } == .tech && seen == [question + "Tech", question + "Tech", question + "Vlog", question + "Vlog", question + "Tech"], "from one to the next: \(seen)")
 
-        // The first letter of each does it too, whichever has Return. ⌘V is no V, and other letters do nothing.
+        // The arrows move Return from one to the other, and no further. The buttons stay where they are.
+        let arrows = [("up", NSEvent.SpecialKey.upArrow), ("left", .leftArrow), ("down", .downArrow), ("right", .rightArrow)].map { ($0.0, String($0.1.unicodeScalar)) }
         for last in EditStyle.allCases {
-            for (letter, style) in [("t", EditStyle.tech), ("T", .tech), ("v", .vlog), ("V", .vlog)] {
+            for (name, arrow) in arrows {
                 UserDefaults.standard.set(last.rawValue, forKey: "edit.style")
-                expect(asked { key(letter, letter == "T" || letter == "V" ? .shift : [], $0) } == style, "\(letter) after \(last)")
+                let goal: EditStyle = name == "up" || name == "left" ? .tech : .vlog
+                seen = []
+                expect(asked { alert in
+                    for presses in 1...2 {
+                        key(arrow, [.numericPad, .function], alert)
+                        look(alert)
+                        expect(seen.count == presses && seen.last == question + goal.name, "\(name) after \(last), \(presses) times: \(seen)")
+                    }
+                    key("\r", [], alert)
+                } == goal && EditStyleDialog.last() == goal, "\(name) and Return after \(last)")
             }
+            // There and back.
+            UserDefaults.standard.set(last.rawValue, forKey: "edit.style")
+            expect(asked { for arrow in [arrows[2], arrows[0], arrows[3], arrows[1]] { key(arrow.1, [.numericPad, .function], $0) }; key("\r", [], $0) } == .tech, "there and back after \(last)")
+            // No letter does anything. V switches the selected clips off in Final Cut, and it would get one that is typed before the window is there.
             UserDefaults.standard.set(last.rawValue, forKey: "edit.style")
             expect(asked { alert in
                 // What is pressed is written down here first. The window would only tell of the last one.
                 let presses = Presses(), ends = alert.buttons.map { ($0.target, $0.action) }
                 for button in alert.buttons { (button.target, button.action) = (presses, #selector(Presses.pressed)) }
-                for letter in ["x", "c", "1", " "] { key(letter, [], alert) }
-                for letter in ["t", "v"] { for modifier in [NSEvent.ModifierFlags.command, .option, .control] { key(letter, modifier, alert) } }
+                for letter in ["t", "v", "x", "c", "1", " "] { for modifier in [NSEvent.ModifierFlags(), .shift, .command, .option, .control] { key(letter, modifier, alert) } }
+                for modifier in [NSEvent.ModifierFlags.shift, .command, .option, .control] { for (_, arrow) in arrows { key(arrow, [.numericPad, .function, modifier], alert) } }
                 expect(presses.seen.isEmpty, "other keys after \(last) press \(presses.seen)")
-                for letter in ["t", "v", "\r"] { key(letter, [], alert) }
-                expect(presses.seen == ["Tech", "Vlog", last.name], "its own keys after \(last) press \(presses.seen)")
+                key("\r", [], alert)
+                expect(presses.seen == [last.name], "Return after \(last) presses \(presses.seen)")
                 for (button, end) in zip(alert.buttons, ends) { (button.target, button.action) = end }
                 alert.buttons[2].performClick(nil)
             } == nil, "cancelled after \(last)")
@@ -1404,7 +1418,7 @@ import AppKit
             let alert = EditStyleDialog.window(last), lines = find(NSTextField.self, in: alert.accessoryView)
             expect(lines.map(\.stringValue) == EditStyle.allCases.flatMap { [$0.name, EditStyleDialog.explain($0)] }, "what is said about them: \(lines.map(\.stringValue))")
             expect(alert.buttons.map { $0.accessibilityHelp() ?? "" }.prefix(2) == EditStyle.allCases.map(EditStyleDialog.explain)[...], "for VoiceOver: \(alert.buttons.map { $0.accessibilityHelp() ?? "nothing" })")
-            expect(find(NSImageView.self, in: alert.accessoryView).map { $0.image?.isValid == true && !$0.isAccessibilityElement() } == [true, true], "the pictures beside them")
+            expect(find(NSImageView.self, in: alert.accessoryView).map { $0.image?.isValid == true && $0.cell?.isAccessibilityElement() == false } == [true, true], "the pictures beside them")
             for line in lines {
                 let needed = line.cell?.cellSize(forBounds: NSRect(x: 0, y: 0, width: line.frame.width, height: 1000)) ?? .zero, place = line.convert(line.bounds, to: nil)
                 expect(needed.height <= line.frame.height + 0.5 && place.minX >= 10 && place.maxX <= alert.window.frame.width - 10 && place.minY > alert.buttons[0].convert(alert.buttons[0].bounds, to: nil).maxY, "“\(line.stringValue)” needs \(needed) and has \(place)")

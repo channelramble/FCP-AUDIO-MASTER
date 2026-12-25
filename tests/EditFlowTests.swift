@@ -40,7 +40,8 @@ import os
 
 /// What the helper asks of Final Cut beyond what the balance does.
 extension FinalCut {
-    static var running: NSRunningApplication? { nil }
+    nonisolated(unsafe) static var looks = 0
+    static var running: NSRunningApplication? { looks += 1; return nil }
     var blockingWindow: String? { StandIn.blocking }
 }
 extension EditReviews.Last.Found {
@@ -1505,15 +1506,20 @@ final class Host: NSObject, NSApplicationDelegate {
 
         begin()
         (kind, StandIn.hides) = (.tech, 4)
+        var looks = FinalCut.looks
+        meanwhile = { looks = FinalCut.looks - looks }
         helper.choose()
         await comes("its window is a moment late: \(Notice.said)") { has("is ready") }
+        expect(looks == 1, "which Final Cut it is was looked at \(looks) times before the question")
         expect(StandIn.hides == 0 && Notice.said.first == "Edit Tech: reading “Lamps”…", "its window is a moment late: \(Notice.said)")
         // One that is on another desktop stays there.
         begin()
         (kind, StandIn.hides) = (.tech, 9999)
         helper.choose()
-        await comes("its window does not come: \(Notice.said)", within: 8) { last() == "Final Cut's window is on another desktop. Bring it onto this one and try again." }
-        expect(!has("reading"), "its window does not come: \(Notice.said)")
+        let asked = Date()
+        await comes("its window does not come: \(Notice.said)", within: 12) { last() == "Final Cut's window is on another desktop. Bring it onto this one and try again." }
+        // It has a few seconds for it, and says that it waits.
+        expect(!has("reading") && Notice.said.first == "Edit Tech: waiting for Final Cut's window…" && Date().timeIntervalSince(asked) > 4, "its window does not come, after \(Date().timeIntervalSince(asked)) s: \(Notice.said)")
 
         // One of its clips is selected, and it does not copy it at once.
         for refuses in [0, 2] {

@@ -33,14 +33,20 @@ enum EditStyleDialog {
         }
     }
 
-    /// The lines under the question. They take the letters T and V too: a button has only one key, and the one that was chosen last has
-    /// Return for it.
+    /// The lines under the question. The arrows move Return from one kind to the other.
+    ///
+    /// No letters: the helper has to start first, and until its window is there Final Cut gets what is typed. T and V would have been the
+    /// letters, and V switches the selected clips off there, which is the footage the edit is for. The arrows only move the playhead.
     private final class Kinds: NSGridView {
-        var letters = [String: NSButton]()
+        /// The buttons of the kinds, from the top down.
+        var buttons = [NSButton]()
 
         override func performKeyEquivalent(with event: NSEvent) -> Bool {
-            guard event.modifierFlags.isDisjoint(with: [.command, .control, .option]), let button = event.charactersIgnoringModifiers.flatMap({ letters[$0.lowercased()] }) else { return super.performKeyEquivalent(with: event) }
-            button.performClick(nil)
+            let steps: [NSEvent.SpecialKey: Int] = [.upArrow: -1, .leftArrow: -1, .downArrow: 1, .rightArrow: 1]
+            guard event.modifierFlags.isDisjoint(with: [.command, .control, .option, .shift]), let step = event.specialKey.flatMap({ steps[$0] }),
+                  let now = buttons.firstIndex(where: { $0.keyEquivalent == "\r" }) else { return super.performKeyEquivalent(with: event) }
+            let next = min(max(now + step, 0), buttons.count - 1)
+            for (number, button) in buttons.enumerated() { button.keyEquivalent = number == next ? "\r" : "" }
             return true
         }
     }
@@ -51,17 +57,17 @@ enum EditStyleDialog {
         alert.messageText = "What type of video are you editing?"
         // As wide as the buttons are.
         let width: CGFloat = 228, picture: CGFloat = 30, gap: CGFloat = 8
-        var rows = [[NSView]](), letters = [String: NSButton]()
+        var rows = [[NSView]]()
         for style in EditStyle.allCases {
             let button = alert.addButton(withTitle: style.name)
             // What stands above the buttons is not said when VoiceOver comes to one of them.
             button.setAccessibilityHelp(explain(style))
-            letters[style.name.prefix(1).lowercased()] = button
 
             let symbol = NSImageView(image: NSImage(systemSymbolName: style == .tech ? "desktopcomputer" : "person.2.fill", accessibilityDescription: nil) ?? NSImage())
             symbol.symbolConfiguration = .init(pointSize: 18, weight: .regular)
             symbol.contentTintColor = .controlAccentColor
-            symbol.setAccessibilityElement(false)
+            // It is the picture's cell that VoiceOver would come to.
+            symbol.cell?.setAccessibilityElement(false)
             let name = NSTextField(labelWithString: style.name)
             name.font = .boldSystemFont(ofSize: NSFont.systemFontSize)
             let line = NSTextField(wrappingLabelWithString: explain(style))
@@ -76,7 +82,7 @@ enum EditStyleDialog {
         alert.addButton(withTitle: "Cancel")
 
         let kinds = Kinds(views: rows)
-        kinds.letters = letters
+        kinds.buttons = Array(alert.buttons.prefix(EditStyle.allCases.count))
         (kinds.rowSpacing, kinds.columnSpacing) = (12, gap)
         kinds.column(at: 0).width = picture
         kinds.column(at: 0).xPlacement = .center
