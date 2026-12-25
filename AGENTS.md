@@ -27,13 +27,13 @@
 `Tools/handoff.zsh` replaces everything between the two marks.
 
 <!-- now -->
-**Written 2026-12-25 07:33 EST.**
+**Written 2026-12-25 07:36 EST.**
 
 **One agent is at work**: Claude Code, in the chat of 2026-12-02 on the building Mac. It syncs every ten minutes. If this is older than an hour, assume it has stopped and carry on from here.
 
-- **At this moment:** a video job for the owner on their Mac, not a job on this code. The second version of a finished vlog is exported and its upload (private) is almost through; a review of the finished file runs beside it. **Final Cut belongs to that job** until the owner has been told that it is free. Its brief and every step are in the private half.
+- **At this moment:** a video job for the owner on their Mac, not a job on this code. The second version of a finished vlog is exported and uploaded (private); the last part of its review runs. **Final Cut belongs to that job** until the owner has been told that it is free. Its brief and every step are in the private half.
 - **Beside it:** an Edit Vlog of new footage with the installed 3.5.2 ran through (16:33 to 8:52, nine and a half minutes at max effort). Now its captions are compared with five more readings of the same sound: many captions on voices far from the camera are misheard. What that shows goes into "AI edit".
-- **The rename** goes on in the gaps, on the branch `toolkit-name-2` (made from `toolkit-name`, not pushed yet). The research is finished and its plan decides: the app moves its folders by swapping with a link, names itself when it quits, the installer follows one rule, every release has two archives. Written so far: `Toolkit.moveIn`, `Updater.settle`, the small second program, `Helper/install.zsh`, `Helper/get-model.zsh`, `Tools/make-release.zsh`, `Tools/qa/make-update-feed.zsh`, and the checks for the folders (they pass). The installer's test has its new cases (not run yet). Next: that test, README, version 3.6.0, then updates from 3.3.0, 3.4.2, 3.5.0 and 3.5.2 end to end.
+- **The rename** goes on in the gaps, on the branch `toolkit-name-2` (made from `toolkit-name`, not pushed yet). The research is finished and its plan decides: the app moves its folders by swapping with a link, names itself when it quits, the installer follows one rule, every release has two archives. Written so far: `Toolkit.moveIn`, `Updater.settle`, the small second program, `Helper/install.zsh`, `Helper/get-model.zsh`, `Tools/make-release.zsh`, `Tools/qa/make-update-feed.zsh`, and the checks for the folders (they pass). The installer's test has its new cases and runs for the first time. Next: what it finds, README, version 3.6.0, then updates from 3.3.0, 3.4.2, 3.5.0 and 3.5.2 end to end.
 - **Editing Assistant** (7c08cdf on `toolkit-name`): a review runs.
 - **`main`** is 3.5.2 (build 28), finished, on the owner's Mac, not published. Only notes have changed since.
 - **Waits for the owner:** a yes to publishing 3.5.2, and an answer about zooming in on small devices.
