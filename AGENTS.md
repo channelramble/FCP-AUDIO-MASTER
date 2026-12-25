@@ -27,11 +27,11 @@
 `Tools/handoff.zsh` replaces everything between the two marks.
 
 <!-- now -->
-**Written 2026-12-25 07:05 EST.**
+**Written 2026-12-25 07:12 EST.**
 
 **One agent is at work**: Claude Code, in the chat of 2026-12-02 on the building Mac. It syncs every ten minutes. If this is older than an hour, assume it has stopped and carry on from here.
 
-- **At this moment:** a video job for the owner on their Mac, not a job on this code. A second version of a finished vlog is built and being exported; checking and uploading it come next. **Final Cut belongs to that job** until the owner has been told that it is free. Its brief and every step are in the private half.
+- **At this moment:** a video job for the owner on their Mac, not a job on this code. A second version of a finished vlog is being exported (nearly done); checking the file and uploading it come next. **Final Cut belongs to that job** until the owner has been told that it is free. Its brief and every step are in the private half.
 - **After that:** an Edit Vlog of new footage with the installed 3.5.2, watched from beginning to end. What it shows about the edit goes into "AI edit".
 - **Then:** the rename on `toolkit-name` (see "The rename to FCP Toolkit"). The branch is on GitHub as it stands: the first part of the rename and Editing Assistant, both committed, nothing uncommitted. Every check group passed at 7c08cdf, except `notice`, which only runs on request, and the installer's test, which has not been run since the change. Next step there: a review of the Editing Assistant commit, then `Updater.takeName()`.
 - **`main`** is 3.5.2 (build 28), finished, on the owner's Mac, not published. Only notes have changed since.
