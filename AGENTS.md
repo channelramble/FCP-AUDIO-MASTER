@@ -27,13 +27,14 @@
 `Tools/handoff.zsh` replaces everything between the two marks.
 
 <!-- now -->
-**Written 2026-12-25 07:20 EST.**
+**Written 2026-12-25 07:28 EST.**
 
 **One agent is at work**: Claude Code, in the chat of 2026-12-02 on the building Mac. It syncs every ten minutes. If this is older than an hour, assume it has stopped and carry on from here.
 
 - **At this moment:** a video job for the owner on their Mac, not a job on this code. The second version of a finished vlog is exported and being uploaded (private); a review of the finished file runs beside it. **Final Cut belongs to that job** until the owner has been told that it is free. Its brief and every step are in the private half.
-- **After that:** an Edit Vlog of new footage with the installed 3.5.2, watched from beginning to end. What it shows about the edit goes into "AI edit".
-- **Then:** the rename on `toolkit-name` (see "The rename to FCP Toolkit"). The branch is on GitHub as it stands: the first part of the rename and Editing Assistant, both committed, nothing uncommitted. Every check group passed at 7c08cdf, except `notice`, which only runs on request, and the installer's test, which has not been run since the change. Next step there: a review of the Editing Assistant commit, then `Updater.takeName()`.
+- **Beside it:** an Edit Vlog of new footage with the installed 3.5.2, watched from beginning to end. What it shows about the edit goes into "AI edit".
+- **The rename** goes on in the gaps, on the branch `toolkit-name-2` (made from `toolkit-name`, not pushed yet). The research is finished and its plan decides: the app moves its folders by swapping with a link, names itself when it quits, the installer follows one rule, every release has two archives. Written so far: `Toolkit.moveIn`, `Updater.settle`, the small second program, `Helper/install.zsh`, `Helper/get-model.zsh`, `Tools/make-release.zsh`, `Tools/qa/make-update-feed.zsh`, and the checks for the folders (they pass). Next: the installer's test, README, version 3.6.0, then updates from 3.3.0, 3.4.2, 3.5.0 and 3.5.2 end to end.
+- **Editing Assistant** (7c08cdf on `toolkit-name`): a review runs.
 - **`main`** is 3.5.2 (build 28), finished, on the owner's Mac, not published. Only notes have changed since.
 - **Waits for the owner:** a yes to publishing 3.5.2, and an answer about zooming in on small devices.
 <!-- /now -->
