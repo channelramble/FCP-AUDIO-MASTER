@@ -168,7 +168,8 @@ enum EditDialog {
 
     /// What a longer think costs.
     static func explain(_ effort: EditJudge.Effort, isMetered: Bool = false) -> String? {
-        effort.extra == 0 ? nil : "\(effort.title) effort takes about \(MixReport.count(Int((effort.extra / 60).rounded()), "minute")) longer and \(isMetered ? "costs several times as much" : "uses more of your plan")."
+        if effort == .ultra { return "Ultra effort may take longer and \(isMetered ? "cost more" : "use more of your plan")." }
+        return effort.extra == 0 ? nil : "\(effort.title) effort takes about \(MixReport.count(Int((effort.extra / 60).rounded()), "minute")) longer and \(isMetered ? "costs several times as much" : "uses more of your plan")."
     }
 
     /// How a choice is named in the window. Where there are several models, the one the tool takes by itself is called that.
@@ -299,7 +300,11 @@ enum EditDialog {
             (self.minds, self.standings, self.subject, began) = (minds, standings, subject, offered ?? options.agent)
             // The window can be up again, because a level was wrong. An effort that was set by hand before that still is one.
             hasEffort = options.agent.isSame(as: began) && options.agent.effort != began.effort
-            self.models = Dictionary(uniqueKeysWithValues: minds.map { ($0, models($0)) })
+            var choices = Dictionary(uniqueKeysWithValues: minds.map { ($0, models($0)) })
+            // A saved model may have moved down the list since the last edit. Its version and effort limits still apply.
+            if options.mind == .codex, let id = options.model, choices[.codex]?.contains(where: { $0.id == id }) == false,
+               let saved = EditJudge.reported(id, .codex) { choices[.codex]?.append(saved) }
+            self.models = choices
             let kept = subject.picks.first
             example = "Optional, for example: keep the whole \(style == .vlog ? "talk at the bus stop" : "battery test")"
             func box(_ title: String, _ on: Bool) -> NSButton {
@@ -374,7 +379,7 @@ enum EditDialog {
                 if let errand = EditJudge.errand(for: .init(mind: mind), standings) { offer(errand.title(mind), agent) } else { offer("\(mind.title), \(mind == away ? "being updated" : EditDialog.short(trouble))", nil) }
             }
             efforts.autoenablesItems = false
-            efforts.addItems(withTitles: EditJudge.Effort.allCases.map(\.title))
+            efforts.addItems(withTitles: EditJudge.Effort.common.map(\.title))
             wish = options.agent.effort
             for menu in [popup, efforts] {
                 menu.target = self
@@ -480,10 +485,11 @@ enum EditDialog {
             return [EditDialog.explain(agent.mind, isMetered: isMetered), longer].compactMap { $0 }.joined(separator: " ")
         }
 
-        /// How long a model can think. Codex says so of each of its own, and what it takes by itself is the first of them.
+        /// Only offer Ultra for an explicit Codex model that lists it. For other efforts the default follows the first model.
         private func can(_ agent: EditJudge.Agent) -> [EditJudge.Effort] {
-            let models = models[agent.mind] ?? []
-            return (models.first { $0.id == agent.model } ?? models.first)?.efforts ?? EditJudge.Effort.allCases
+            guard agent.mind == .codex, let list = models[.codex] else { return EditJudge.Effort.common }
+            if let id = agent.model { return list.first { $0.id == id }?.efforts ?? EditJudge.Effort.common }
+            return list.first?.efforts.filter { $0 != .ultra } ?? EditJudge.Effort.common
         }
 
         /// The most of a wished effort that a model can do.
@@ -496,7 +502,10 @@ enum EditDialog {
             if sender as? NSPopUpButton === efforts { (wish, hasEffort) = (EditJudge.Effort.allCases.first { $0.title == efforts.titleOfSelectedItem } ?? .standard, true) }
             guard errand == nil else { makeRoom(); return }
             former = agent
-            for (item, effort) in zip(efforts.itemArray, EditJudge.Effort.allCases) { item.isEnabled = can(agent).contains(effort) }
+            let allowed = can(agent), choices = allowed.contains(.ultra) ? EditJudge.Effort.allCases : EditJudge.Effort.common
+            let titles = choices.map(\.title)
+            if efforts.itemTitles != titles { efforts.removeAllItems(); efforts.addItems(withTitles: titles) }
+            for (item, effort) in zip(efforts.itemArray, choices) { item.isEnabled = allowed.contains(effort) }
             efforts.selectItem(withTitle: agent.effort.title)
             for view in effort { view.isHidden = mind == .own }
             efforts.isEnabled = subject.missing == nil
@@ -532,6 +541,7 @@ enum EditDialog {
             // Somebody who has to sign in first comes with the effort of the last time, which the menu of a stand-in does not show. What is set
             // there by hand counts for more.
             if hasEffort || agent.effort == .standard { agent.effort = nearest(wish, agent) }
+            else if agent.effort == .ultra { agent.effort = nearest(.ultra, agent) }
             return agent
         }
 

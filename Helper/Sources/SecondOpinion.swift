@@ -264,8 +264,8 @@ enum SecondOpinion {
     /// 3.4.2 each had a time of its own. On a long clip or a slow Mac they added up to more than the caption had, and it was
     /// given up on with Apple's words long ready. A long clip is heard in pieces (`pieces`), and one that Whisper does not get
     /// to in time, or fails on, keeps Apple's words.
-    static func words(beside heard: [SpokenWord], media: URL, from start: Double, to end: Double, language: String, until deadline: Date = Date().addingTimeInterval(110)) async -> [SpokenWord]? {
-        guard available, hears(language), needed(heard), end > start else { return nil }
+    static func words(beside heard: [SpokenWord], media: URL, from start: Double, to end: Double, language: String, until deadline: Date = Date().addingTimeInterval(110), alternate: Bool = false) async -> [SpokenWord]? {
+        guard available, hears(language), alternate || needed(heard), end > start else { return nil }
         var words = [SpokenWord](), used = false
         for piece in pieces(heard, from: start, to: end) {
             // The cuts lie in pauses, so a word is on one side or the other. Words timed a little outside the clip count too.
@@ -318,10 +318,13 @@ struct CaptionLimit {
 
     init(began: Date = Date()) { self.began = began }
 
-    private var full: Double { 45 + clip * 0.15 }
+    // The provider has its own deadline. The watchdog remains a backstop while it runs. A repeated
+    // shortcut during that wait must not start another billed request.
+    var reviewWait = 0.0
+    private var full: Double { 45 + clip * 0.15 + reviewWait }
     /// For so many seconds a second press only says that the caption is being made. Later it starts over, because a caption
     /// that old is probably stuck. A long clip's is not: until 3.4.2 a press after 8 seconds threw away all it had heard.
-    var patience: Double { 8 + clip * 0.15 }
+    var patience: Double { reviewWait > 0 ? full : 8 + clip * 0.15 }
     /// When the caption is given up on. Nil while Apple's speech model is being fetched: no limit runs then.
     var ends: Date? { paused == nil ? began.addingTimeInterval(full) : nil }
     /// When Whisper must have answered (`SecondOpinion.words`): early enough to paste what Apple heard. A long clip has

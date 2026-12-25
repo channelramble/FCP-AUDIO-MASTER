@@ -106,14 +106,16 @@ final class CaptionPreview: NSView {
     }
 }
 
-/// The window Customize Captions opens: a font, its style, a size, and how a caption would look.
+/// The window Customize Captions opens for the look of new captions and optional review of their wording.
 @MainActor
 enum CaptionStyleDialog {
     /// The controls of the window, kept alive with it.
+    @MainActor
     final class Choice: NSObject {
         let family = NSPopUpButton(frame: .zero, pullsDown: false)
         let face = NSPopUpButton(frame: .zero, pullsDown: false)
         let size = NSPopUpButton(frame: .zero, pullsDown: false)
+        let reviewer = NSPopUpButton(frame: .zero, pullsDown: false)
         let preview = CaptionPreview(frame: NSRect(x: 0, y: 0, width: 380, height: 120))
         let note = NSTextField(labelWithString: "")
         var faces = [CaptionFonts.Face]()
@@ -127,6 +129,10 @@ enum CaptionStyleDialog {
         }
 
         var percent: Int { size.selectedItem?.tag ?? 100 }
+
+        var selectedReviewer: CaptionReviewer {
+            reviewer.selectedItem?.representedObject as? CaptionReviewer ?? .off
+        }
 
         func fill(_ style: CaptionStyle) {
             let name = style.font ?? CaptionStyle.titleFont
@@ -156,6 +162,13 @@ enum CaptionStyleDialog {
                 size.addItem(withTitle: "\(style.size) %")
                 size.lastItem?.tag = style.size
                 size.selectItem(withTag: style.size)
+            }
+            reviewer.removeAllItems()
+            let saved = CaptionReviewer.saved
+            for option in CaptionReviewer.allCases {
+                reviewer.addItem(withTitle: option.title)
+                reviewer.lastItem?.representedObject = option
+                if option == saved { reviewer.select(reviewer.lastItem) }
             }
             update()
         }
@@ -210,9 +223,18 @@ enum CaptionStyleDialog {
         }
         let (alert, choice) = screen(current)
         NSApp.activate(ignoringOtherApps: true)
-        switch alert.answer() {
-        case .alertFirstButtonReturn: return CaptionStyle(font: choice.font, size: choice.percent)
-        case .alertThirdButtonReturn: return CaptionStyle()
+        return result(alert.answer(), choice: choice)
+    }
+
+    /// Changing a menu never opts the user in. Only Save can enable review.
+    static func result(_ response: NSApplication.ModalResponse, choice: Choice) -> CaptionStyle? {
+        switch response {
+        case .alertFirstButtonReturn:
+            CaptionReviewer.saved = choice.selectedReviewer
+            return CaptionStyle(font: choice.font, size: choice.percent)
+        case .alertThirdButtonReturn:
+            CaptionReviewer.saved = .off
+            return CaptionStyle()
         default: return nil
         }
     }
@@ -220,7 +242,7 @@ enum CaptionStyleDialog {
     static func screen(_ current: CaptionStyle) -> (NSAlert, Choice) {
         let alert = NSAlert()
         alert.messageText = "Customize Captions"
-        alert.informativeText = "The font Generate Quoted Captions gives every new caption."
+        alert.informativeText = "Settings for Generate Quoted Captions."
         alert.addButton(withTitle: "Save")
         alert.addButton(withTitle: "Cancel")
         alert.addButton(withTitle: "Use Default")
@@ -233,11 +255,16 @@ enum CaptionStyleDialog {
         choice.preview.translatesAutoresizingMaskIntoConstraints = false
         choice.preview.widthAnchor.constraint(equalToConstant: 380).isActive = true
         choice.preview.heightAnchor.constraint(equalToConstant: 120).isActive = true
-        choice.note.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
-        choice.note.textColor = .secondaryLabelColor
-        choice.note.preferredMaxLayoutWidth = 380
-        choice.note.lineBreakMode = .byWordWrapping
-        choice.note.maximumNumberOfLines = 3
+        choice.reviewer.setAccessibilityLabel("AI review")
+        choice.reviewer.widthAnchor.constraint(equalToConstant: 300).isActive = true
+        let privacy = NSTextField(wrappingLabelWithString: "AI review sends caption text and alternate transcripts to the provider. Media stays here. It can take minutes and use quota. Editing Assistant uses full review only with the same model and effort.")
+        for note in [choice.note, privacy] {
+            note.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+            note.textColor = .secondaryLabelColor
+            note.preferredMaxLayoutWidth = 380
+            note.lineBreakMode = .byWordWrapping
+            note.maximumNumberOfLines = 0
+        }
         choice.fill(current)
         func label(_ text: String) -> NSTextField {
             let field = NSTextField(labelWithString: text)
@@ -250,16 +277,18 @@ enum CaptionStyleDialog {
             [label("Size:"), choice.size],
             [choice.preview, NSGridCell.emptyContentView],
             [choice.note, NSGridCell.emptyContentView],
+            [label("AI review:"), choice.reviewer],
+            [privacy, NSGridCell.emptyContentView],
         ])
         grid.rowSpacing = 8
         grid.columnSpacing = 6
         grid.column(at: 0).xPlacement = .trailing
-        for row in [3, 4] {
+        for row in [3, 4, 6] {
             grid.mergeCells(inHorizontalRange: NSRange(location: 0, length: 2), verticalRange: NSRange(location: row, length: 1))
-            grid.row(at: row).topPadding = row == 3 ? 6 : 0
+            grid.cell(atColumnIndex: 0, rowIndex: row).xPlacement = row == 3 ? .center : .leading
         }
-        grid.cell(atColumnIndex: 0, rowIndex: 3).xPlacement = .center
-        grid.cell(atColumnIndex: 0, rowIndex: 4).xPlacement = .leading
+        grid.row(at: 3).topPadding = 6
+        grid.row(at: 5).topPadding = 6
         grid.setFrameSize(grid.fittingSize)
         alert.accessoryView = grid
         // The alert keeps the controls alive for as long as it is up.

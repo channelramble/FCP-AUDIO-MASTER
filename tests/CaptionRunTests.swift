@@ -159,11 +159,27 @@ enum Transcriber {
 }
 @MainActor enum SpeechModel { static let notice = "", fault = "" }
 enum SecondOpinion {
-    static let available = false
-    static func hears(_ language: String) -> Bool { false }
+    nonisolated(unsafe) static var available = false
+    static func hears(_ language: String) -> Bool { true }
     static func needed(_ words: [SpokenWord]) -> Bool { false }
-    static func words(beside: [SpokenWord], media: URL, from: Double, to: Double, language: String, until: Date) async -> [SpokenWord]? { nil }
+    static func words(beside: [SpokenWord], media: URL, from: Double, to: Double, language: String, until: Date, alternate: Bool = false) async -> [SpokenWord]? {
+        alternate ? [SpokenWord(text: "Hallway.", start: 0.5, end: 1.2)] : nil
+    }
 }
+extension CaptionReviewer {
+    @MainActor static var passes = 0
+    @MainActor static var alternatives = [CaptionTitle]()
+    @MainActor static var fail = false
+    @MainActor static var meanwhile: () -> Void = {}
+    @MainActor func review(_ titles: [CaptionTitle], alternate: [CaptionTitle], frame: Double, within seconds: Double) async throws -> [Int: String] {
+        Self.passes += 1
+        Self.alternatives = alternate
+        Self.meanwhile()
+        if Self.fail { throw CaptionError("No quota.") }
+        return [0: "Hello, there!", 1: "This is the second time.", 3: "An invented line"]
+    }
+}
+
 enum CaptionFonts { static func installed(_ name: String) -> Bool { true } }
 
 @main @MainActor struct CaptionRunTests {
@@ -235,6 +251,49 @@ enum CaptionFonts { static func installed(_ name: String) -> Bool { true } }
             world.selection = [clip]
             let said = await run()
             expect(said == "Added 2 captions" && new(world) == onClip && world.copied == ["AV-Clip: Talk"], "the clip itself: \(said) \(new(world)) \(world.copied)")
+        }
+
+        do {
+            expect(CaptionReviewer.saved == .off && CaptionReviewer.passes == 0, "review defaults off")
+            defer {
+                CaptionReviewer.saved = .off
+                CaptionReviewer.meanwhile = {}
+                SecondOpinion.available = false
+            }
+            CaptionReviewer.saved = .chatGPT
+            SecondOpinion.available = true
+            let (world, clip, _) = scene()
+            world.selection = [clip]
+            var workflow = CaptionWorkflow(), waits = [CaptionLimit]()
+            workflow.limited = { waits.append($0) }
+            let said = try? await workflow.run()
+            expect(said?.contains(CaptionReviewer.chatGPT.title) == true && new(world) == ["\"Hello, there!\" 12+25", "\"This is the second time.\" 48+44"], "only the wording changes: \(String(describing: said)) \(new(world))")
+            expect(CaptionReviewer.alternatives.map(\.text) == ["\"Hallway.\""], "the other recognizer's words, too")
+            expect(waits.contains { $0.patience > 180 && $0.ends != nil }, "a second press waits for the review")
+            expect(board == "what the editor had copied", "clipboard restored")
+            world.selection = [clip]
+            let again = await run()
+            expect(again.contains("already has captions") && world.titles.count == 2, "a duplicate after review is stopped: \(again)")
+            let (fallback, _, _) = scene()
+            CaptionReviewer.fail = true
+            let failed = await run()
+            CaptionReviewer.fail = false
+            expect(failed.contains("local captions used") && new(fallback) == onVoice, "a failed review leaves local words: \(failed)")
+            let (trimmed, item, _) = scene(film: film24)
+            trimmed.selection = [item]
+            CaptionReviewer.meanwhile = { item.length = 60 }
+            let after = await run()
+            expect(new(trimmed) == ["\"Hello, there!\" 12+25", "\"This is the\" 48+12"], "a review cannot put words back after a trim: \(after) \(new(trimmed))")
+            let (changed, _, _) = scene()
+            CaptionReviewer.meanwhile = { changed.project = "Other" }
+            let moved = await run()
+            expect(moved.contains("timeline changed") && new(changed).isEmpty, "a review cannot paste into another project")
+            let (privateRun, _, _) = scene()
+            CaptionReviewer.meanwhile = {}
+            let passes = CaptionReviewer.passes
+            workflow.rehearsal = file.deletingLastPathComponent().appendingPathComponent("rehearsal")
+            let rehearsal = try? await workflow.run()
+            expect(rehearsal?.contains("Rehearsed") == true && passes == CaptionReviewer.passes && new(privateRun).isEmpty, "a rehearsal never calls the provider")
         }
 
         // Captions there already. One past the edge of the view cannot be selected, and one a few points wide has no timecode: then the next is

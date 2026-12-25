@@ -74,14 +74,22 @@ struct CaptionWorkflow {
             if !SpeechModel.fault.isEmpty { CaptionLog.note("speech model: \(SpeechModel.fault)") }
             throw error
         }
+        let reviewer: CaptionReviewer = rehearsal == nil ? .saved : .off
+        var alternate = [SpokenWord]()
         var words = try await Transcriber.clipWords(in: media, from: clip.mediaStart, to: clip.mediaEnd, language: language)
         // Whisper hears the clip too, when it is on this Mac, and the better of the two hearings is used (`SecondOpinion`).
         var mode = ""
-        if SecondOpinion.available, SecondOpinion.hears(language), SecondOpinion.needed(words) {
+        let useWhisper = SecondOpinion.needed(words)
+        if SecondOpinion.available, SecondOpinion.hears(language), useWhisper || reviewer != .off {
             CaptionLog.note("asking Whisper (\(words.count) words heard)")
-            if let second = await SecondOpinion.words(beside: words, media: media, from: clip.mediaStart, to: clip.mediaEnd, language: language, until: limit.whisperEnds) {
-                words = second
-                mode = " (Whisper)"
+            if let second = await SecondOpinion.words(beside: words, media: media, from: clip.mediaStart, to: clip.mediaEnd, language: language, until: limit.whisperEnds, alternate: reviewer != .off) {
+                if useWhisper {
+                    alternate = words
+                    words = second
+                    mode = " (Whisper)"
+                } else {
+                    alternate = second
+                }
             } else { CaptionLog.note("nothing from Whisper, Apple's words stand") }
         }
         // A caption that was given up on while it listened must not go on to paste over a newer one.
@@ -102,15 +110,42 @@ struct CaptionWorkflow {
         // their place. A caption reworded by hand no longer counts.
         let rate = Int((1 / clip.format.frameDuration.seconds).rounded())
         let origin = MixDriver.frame(of: item.start, rate: rate)
-        let same = titles.filter { title in
-            existing.contains { caption in
-                guard caption.name == "\(title.text) - SF Outline", item.contains(caption) else { return false }
-                guard let origin, let place = MixDriver.frame(of: caption.start, rate: rate) else { return true }
-                return abs(place - origin - title.startFrame) <= rate / 2
+        func checkExisting(_ titles: [CaptionTitle]) throws {
+            let same = titles.filter { title in
+                existing.contains { caption in
+                    guard caption.name == "\(title.text) - SF Outline", item.contains(caption) else { return false }
+                    guard let origin, let place = MixDriver.frame(of: caption.start, rate: rate) else { return true }
+                    return abs(place - origin - title.startFrame) <= rate / 2
+                }
+            }.count
+            guard again || same == 0 || same * 4 < titles.count else {
+                throw CaptionError("“\(item.name)” already has captions. Delete them first to caption it again.")
             }
-        }.count
-        guard again || same == 0 || same * 4 < titles.count else {
-            throw CaptionError("“\(item.name)” already has captions. Delete them first to caption it again.")
+        }
+        try checkExisting(titles)
+        let beforeReview = titles
+        if reviewer != .off {
+            let frame = clip.format.frameDuration.seconds
+            let alternative = CaptionBuilder.titles(words: clip.played(alternate), clipStart: clip.mediaStart, clipFrames: clip.frames, frame: frame)
+            let seconds = min(600.0, 180.0 + clip.duration * 0.3)
+            // Include time for the installed tool to identify its version before the review itself.
+            limit.reviewWait = seconds + 75
+            limited(limit)
+            status("Checking captions with \(reviewer.title)…")
+            let began = Date()
+            do {
+                let fixes = try await reviewer.review(titles, alternate: alternative == titles ? [] : alternative, frame: frame, within: seconds)
+                titles = CaptionReviewer.applying(fixes, to: titles)
+                mode += " (\(reviewer.title))"
+            } catch {
+                try Task.checkCancellation()
+                CaptionLog.note("AI caption review unavailable. Keeping local captions.")
+                mode += " (AI review unavailable, local captions used)"
+            }
+            try Task.checkCancellation()
+            limit.reviewWait = max(0, Date().timeIntervalSince(began))
+            limited(limit)
+            if titles != beforeReview { try checkExisting(titles) }
         }
 
         guard let template = Bundle.main.url(forResource: "ConnectedTitle", withExtension: "plist").flatMap({ try? Data(contentsOf: $0) }) else {
@@ -146,7 +181,11 @@ struct CaptionWorkflow {
         guard let now = found else { throw Self.changed }
         if now.end != item.end, let origin, let end = MixDriver.frame(of: now.end, rate: rate) {
             clip.frames = min(clip.frames, end - origin)
-            titles = captions()
+            let shortened = captions()
+            // Keep corrections only for titles still identical after the trim. Never paste removed words.
+            titles = shortened.enumerated().map { index, local in
+                beforeReview.indices.contains(index) && beforeReview[index] == local ? titles[index] : local
+            }
         }
         guard !titles.isEmpty else { throw Self.changed }
         try await paste(archive(titles), onto: now, titles: titles, clip: clip, in: current)

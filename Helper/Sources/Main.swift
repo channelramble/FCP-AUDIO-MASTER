@@ -312,7 +312,7 @@ final class CaptionService: NSObject, NSApplicationDelegate {
         case "--check":
             // Says which version this is and whether macOS lets it drive Final Cut. It never asks for the permission.
             let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"
-            answer("\(isFormer ? Toolkit.formerName : Toolkit.name) \(version). Accessibility is \(AXIsProcessTrusted() ? "on" : "off"). Captions: \(CaptionFonts.inUse(CaptionStyle.saved)). \(SecondOpinion.state) \(EditJudge.state) \(Updater.state)")
+            answer("\(isFormer ? Toolkit.formerName : Toolkit.name) \(version). Accessibility is \(AXIsProcessTrusted() ? "on" : "off"). Captions: \(CaptionFonts.inUse(CaptionStyle.saved)). AI review: \(CaptionReviewer.saved.title). \(SecondOpinion.state) \(EditJudge.state) \(Updater.state)")
         case "--save-clipboard" where arguments.count > 1:
             let data = NSPasteboard.general.data(forType: NSPasteboard.PasteboardType(finalCutClipboardType))
             let saved = (try? data?.write(to: URL(fileURLWithPath: arguments[1]))) != nil

@@ -25,6 +25,40 @@ import AppKit
         MixPlanner.ride(decision, stretches: stretches, levels: levels, targets: targets)
     }
 
+    /// Exercise the real controls and button responses offscreen, with the same in-memory defaults as the font checks.
+    @MainActor static func captionReviewChoices() {
+        let style = CaptionStyle(font: "NoSuchFont-Nowhere", size: 125)
+        style.save()
+        let options: [CaptionReviewer] = [.off, .chatGPT, .claude]
+        let (alert, initial) = CaptionStyleDialog.screen(CaptionStyle.saved)
+        alert.layout()
+        expect(initial.reviewer.itemTitles == options.map(\.title), "review offers Off, ChatGPT and Claude in order")
+        expect(initial.reviewer.window === alert.window && initial.reviewer.isEnabled && !initial.reviewer.isHiddenOrHasHiddenAncestor && !initial.reviewer.bounds.isEmpty, "the review menu is visible and enabled even with an unavailable font")
+        expect(initial.selectedReviewer == .off && CaptionReviewer.saved == .off, "review starts off")
+        initial.reviewer.selectItem(at: 1)
+        expect(initial.selectedReviewer == .chatGPT && CaptionReviewer.saved == .off, "selecting a provider alone does not opt in")
+        expect(CaptionStyleDialog.result(.alertSecondButtonReturn, choice: initial) == nil && CaptionReviewer.saved == .off, "Cancel leaves review off")
+
+        for provider in [CaptionReviewer.chatGPT, .off, .claude] {
+            let (_, choice) = CaptionStyleDialog.screen(CaptionStyle.saved)
+            choice.reviewer.selectItem(withTitle: provider.title)
+            let saved = CaptionStyleDialog.result(.alertFirstButtonReturn, choice: choice)
+            saved?.save()
+            expect(saved == style && CaptionReviewer.saved == provider, "Save changes the reviewer to \(provider.title) without replacing an unavailable font")
+            let (_, reopened) = CaptionStyleDialog.screen(CaptionStyle.saved)
+            expect(reopened.selectedReviewer == provider && reopened.missing == style.font && reopened.percent == style.size, "the reviewer, unavailable font and size reopen together")
+            reopened.reviewer.selectItem(at: provider == .off ? 1 : 0)
+            reopened.family.selectItem(withTitle: "Helvetica")
+            reopened.familyChanged(nil)
+            expect(CaptionStyleDialog.result(.alertSecondButtonReturn, choice: reopened) == nil && CaptionReviewer.saved == provider && CaptionStyle.saved == style, "Cancel keeps the previous reviewer and style")
+        }
+        let (_, reset) = CaptionStyleDialog.screen(CaptionStyle.saved)
+        let standard = CaptionStyleDialog.result(.alertThirdButtonReturn, choice: reset)
+        standard?.save()
+        let (_, reopened) = CaptionStyleDialog.screen(CaptionStyle.saved)
+        expect(standard == CaptionStyle() && CaptionReviewer.saved == .off && reopened.selectedReviewer == .off && reopened.percent == 100, "Use Default resets review and caption style together")
+    }
+
     static func main() {
         let targets = MixTargets(defaults: UserDefaults(suiteName: "fcp-toolkit-tests-\(UUID().uuidString)")!)
 
@@ -738,6 +772,7 @@ import AppKit
             expect(gone.font?.hasPrefix("Helvetica") == true && gone.missing == nil && gone.family.itemArray.allSatisfy { !$0.title.hasSuffix("(not installed)") }, "until another is picked: \(gone.font ?? "nil")")
             let (_, odd) = CaptionStyleDialog.screen(CaptionStyle(font: "Helvetica", size: 85))
             expect(odd.percent == 85 && odd.size.titleOfSelectedItem == "85 %", "a size from elsewhere is kept and listed")
+            captionReviewChoices()
         }
 
         // Timecode to frames, including drop-frame.

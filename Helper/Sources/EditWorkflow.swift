@@ -993,8 +993,9 @@ struct AIEdit {
         guard !captions.isEmpty, agent.mind != .own else { return (captions, nil) }
         let (lines, places) = Self.asked(project)
         do {
-            // It takes half a minute, and the cut waits for it. One that does not come is not worth a long wait.
-            let fixes = try await EditJudge.proofread(agent, lines, transcript: transcript, within: 240)
+            // Only an explicit match opts a whole edit into a longer review. Never change who receives an edit.
+            let full = CaptionReviewer.saved.agent == agent
+            let fixes = try await EditJudge.proofread(agent, lines, transcript: transcript, fullEffort: full, within: full ? 900 : 240)
             return (zip(captions, places).map { caption, line in
                 guard let text = fixes[line] else { return caption }
                 var caption = caption

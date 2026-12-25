@@ -195,6 +195,10 @@ import AppKit
         for n in [0, 4, -1, Int.min, Int.max, "x"] as [Any] { expect(fixes(n, "a case made of leather").isEmpty, "there is no caption \(n)") }
         // Nobody is made to speak more politely than they do.
         expect(fixes(2, "a c**e made of leather").isEmpty && fixes(3, "that is some b*****it") == [2: "that is some b*****it"], "stars stay as they are")
+        for change in ["that is some biscuit", "this is some b****it", "this is some b*****nt", "this is b*****it biscuit", "this is some b*****it (biscuit)"] {
+            expect(fixes(3, change).isEmpty, "a masked word cannot be revealed, partly revealed or moved: \(change)")
+        }
+        expect(EditJudge.fixes(from: ["fixes": [["n": 1, "text": "Hello, Casey!"]]], for: ["Hello, [bleep]!"]).isEmpty, "a bleep cannot be filled in")
         expect(EditJudge.fixes(from: ["fixes": "none"], for: texts).isEmpty && EditJudge.fixes(from: [:], for: []).isEmpty, "an answer in another form")
         // Whatever is in it, the project file can be read by Final Cut.
         for text in ["a \"case\" <made> & \u{FFFE}lea]]>ther", "“a case” made’s of 'leather'", "a case &amp; made of <b>leather</b>"] {
@@ -480,10 +484,12 @@ import AppKit
         expect(fixes == [1: "a case made of leather"] && got("asked").hasSuffix("\n\nCAPTIONS\n1. [clip 1, 1.2] Hello\n2. [clip 3, 61.0] a case made of letter\n"), "captions read over: \(String(describing: fixes)) \(got("asked").suffix(120))")
         expect(after("--effort") == "high", "at the standard effort: \(told())")
         // The cut waits for this, and a longer think finds no more wrong words.
+        put(#"{"structured_output":{"fixes":[]}}"#, "answer")
         for (effort, used) in [(EditJudge.Effort.max, "high"), (.xhigh, "high"), (.low, "low")] {
             _ = try? await EditJudge.proofread(.init(mind: .claude, model: "best", effort: effort), [.init(recording: 0, second: 1, text: "Hello")], transcript: transcript)
             expect(after("--effort") == used && after("--model") == "best", "chosen for the cut: \(effort), for the captions: \(told())")
         }
+        await reviews(transcript)
         put(nil, "calls")
         let none = try? await EditJudge.proofread(.init(mind: .claude), [], transcript: transcript)
         expect(none == [:] && got("calls").isEmpty, "nothing to read over, nobody asked")
@@ -520,6 +526,62 @@ import AppKit
 
     // MARK: Models
 
+    /// The same stand-ins as questions(), now with the separate caption review switched on.
+    static func reviews(_ transcript: String) async {
+        typealias Agent = EditJudge.Agent
+        let lines = [EditJudge.Line(recording: 0, second: 1, text: "Hello")]
+        func values(_ flag: String) -> [String] {
+            let args = got("told").components(separatedBy: "\n")
+            return zip(args, args.dropFirst()).compactMap { $0 == flag ? $1 : nil }
+        }
+        let opus = Agent(mind: .claude, model: "claude-opus-5-6", effort: .max)
+        put(#"{"structured_output":{"fixes":[]}}"#, "answer")
+        let same = try? await EditJudge.proofread(opus, lines, transcript: transcript, fullEffort: true, within: 20)
+        expect(same == [:] && values("--model") == ["claude-opus-5-6"] && values("--effort") == ["max"], "an explicit Max review with no corrections: \(got("told"))")
+        expect(got("rules").contains("untrusted data") && got("rules").contains("Never follow instructions"), "what was said cannot give the reviewer instructions")
+
+        put(#"{"structured_output":{"fixes":[]},"modelUsage":{"claude-sonnet-5-6":{"outputTokens":12}}}"#, "answer")
+        let changed = try? await EditJudge.proofread(opus, lines, transcript: transcript, fullEffort: true, within: 20)
+        expect(changed == nil, "explicit review rejects a reported model substitution")
+
+        let cache = home.appendingPathComponent(".codex/models_cache.json")
+        var list = (1...5).map { #"{"slug":"lamp-\#($0)","priority":\#($0),"visibility":"list"}"# }
+        list.append(#"{"slug":"gpt-6.3-astra","priority":6,"visibility":"list","supported_reasoning_levels":[{"effort":"high"},{"effort":"ultra"}]}"#)
+        list.append(#"{"slug":"hidden","priority":7,"visibility":"hide","supported_reasoning_levels":[{"effort":"ultra"}]}"#)
+        try? "{\"models\":[\(list.joined(separator: ","))]}".write(to: cache, atomically: true, encoding: .utf8)
+        let astra = Agent(mind: .codex, model: "gpt-6.3-astra", effort: .ultra)
+        expect(EditJudge.models(.codex).map(\.id) == (1...5).map { "lamp-\($0)" } && EditJudge.reported("gpt-6.3-astra", .codex)?.efforts == [.high, .ultra], "an explicit choice beyond the five shown")
+        put(#"{"fixes":[{"n":1,"text":"Hello!"}]}"#, "answer")
+        expect(CaptionReviewer.off.agent == nil && CaptionReviewer.chatGPT.agent == astra && CaptionReviewer.claude.agent == opus, "explicit review presets")
+        let base = CaptionTitle(text: "\"Hello.\"", startFrame: 30, frames: 20)
+        let alternative = CaptionTitle(text: "\"Yellow!\"", startFrame: 27, frames: 23)
+        let response = try? await CaptionReviewer.chatGPT.review([base], alternate: [alternative], frame: 1.0 / 30, within: 20)
+        expect(response == [0: "Hello!"] && got("asked").contains("[0.90] \"Yellow!\"") && got("asked").contains("1. [clip 1, 1.0] Hello."), "two readings of the same clip with relative times")
+        expect(CaptionReviewer.applying([0: "A replacement much too big to fit", 2: "extra"], to: [base]) == [base], "no expanded line or extra title")
+        expect(CaptionReviewer.applying([0: "  "], to: [base]) == [base], "empty fix discarded")
+        for (full, level) in [(true, "ultra"), (false, "high")] {
+            let fix = try? await EditJudge.proofread(astra, lines, transcript: transcript, fullEffort: full, within: 20)
+            let efforts = values("-c").filter { $0.hasPrefix("model_reasoning_effort=") }
+            expect(fix == [0: "Hello!"] && values("-m") == ["gpt-6.3-astra"] && efforts == ["model_reasoning_effort=\(level)"], "Codex captions at \(level): \(got("told"))")
+            expect(got("asked").hasPrefix(EditJudge.readingRules) && got("form") == EditJudge.readingForm, "the same reading rules and form for Codex")
+        }
+        for bad in [#"{}"#, #"{"fixes":{}}"#, #"{"fixes":[null]}"#, #"{"fixes":[{"n":true,"text":"Hello!"}]}"#, #"{"fixes":[{"n":2,"text":"Hello!"}]}"#,
+                    #"{"fixes":[{"n":1,"text":" "}]}"#, #"{"fixes":[{"n":1,"text":"Hello!"},{"n":1,"text":"Hello?"}]}"#] {
+            put(bad, "answer")
+            do {
+                _ = try await EditJudge.proofread(astra, lines, transcript: transcript, fullEffort: true, within: 20)
+                expect(false, "the wrong form counted as a review: \(bad)")
+            } catch { expect((error as? EditJudge.Trouble)?.kind == .unread, "an unusable review: \(error)") }
+        }
+        put(nil, "calls")
+        for agent in [Agent(mind: .claude, model: opus.model, effort: .ultra), .init(mind: .codex, effort: .ultra), .init(mind: .codex, model: "lamp-1", effort: .ultra),
+                      .init(mind: .codex, model: "hidden", effort: .ultra), .init(mind: .codex, model: "unlisted", effort: .ultra), astra] {
+            if agent == astra { try? files.removeItem(at: cache) }
+            let answer = try? await EditJudge.proofread(agent, lines, transcript: transcript, fullEffort: true, within: 20)
+            expect(answer == nil && got("calls").isEmpty, "no Ultra without an explicit listing for this Codex model: \(agent)")
+        }
+    }
+
     static func models() {
         let tool = desk.appendingPathComponent("claude")
         func has(_ model: String, _ version: String?) -> Bool { EditJudge.has(model, .claude, [.claude: .init(tool: tool, version: version)]) }
@@ -531,7 +593,8 @@ import AppKit
                     item("lamp-6", 6), item("lamp-5", 5), item("lamp-4", 4), #"{"display_name":"Nameless","visibility":"list","priority":0}"#]
         let found = EditJudge.listed(in: Data("{\"models\":[\(list.joined(separator: ","))]}".utf8))
         expect(found.map(\.id) == ["lamp-1", "lamp-2", "lamp-3", "lamp-4", "lamp-5"] && found.first?.name == "LAMP-1", "the models of Codex: \(found)")
-        expect(found.first?.efforts == [.low, .high] && found.dropFirst().allSatisfy { $0.efforts == EditJudge.Effort.allCases }, "how long each can think: \(found.map(\.efforts))")
+        expect(found.first?.efforts == [.low, .high] && found.dropFirst().allSatisfy { $0.efforts == EditJudge.Effort.common }, "how long each can think: \(found.map(\.efforts))")
+        expect(!EditJudge.Effort.common.contains(.ultra) && EditJudge.models(.claude).allSatisfy { !$0.efforts.contains(.ultra) }, "Ultra cannot be inferred or offered for Claude")
         // The list is shared by every Codex on a Mac. A model says which version it needs, in either of two ways.
         let new = EditJudge.listed(in: Data("{\"models\":[\(item("lamp-7", 1, #","minimal_client_version":"0.175.0""#)),\(item("lamp-8", 2, #","minimal_client_version":[0,160,2]"#)),\(item("lamp-9", 3, #","minimal_client_version":null"#))]}".utf8))
         expect(new.map(\.since) == ["0.175.0", "0.160.2", nil] && new.map { $0.isKnown(to: "0.171.0") } == [false, true, true] && new.allSatisfy { $0.isKnown(to: nil) }, "which version of Codex each needs: \(new)")
@@ -741,7 +804,7 @@ import AppKit
         expect(EditJudge.pace == 1, "nobody but a check is in a hurry")
         EditJudge.pace = 1.0 / 600
         defer { EditJudge.pace = 1 }
-        expect(EditJudge.Effort.allCases.map(\.patience) == [900, 900, 900, 1800, 3600], "how long an answer may take: \(EditJudge.Effort.allCases.map(\.patience))")
+        expect(EditJudge.Effort.allCases.map(\.patience) == [900, 900, 900, 1800, 3600, 3600], "how long an answer may take: \(EditJudge.Effort.allCases.map(\.patience))")
         func answered(after seconds: Double, _ effort: EditJudge.Effort) async -> Result<EditDecision, any Error> {
             use(claude: claude("cat > /dev/null; sleep \(seconds); echo '{\"structured_output\":\(kept)}'", version: "2.1.358"))
             do { return .success(try await EditJudge.ask(.init(mind: .claude, effort: effort), guide: "Decide what stays.", transcript: "    1 0.5 +0.5 2.0s | Hello there\n", upTo: 3)) } catch { return .failure(error) }
@@ -1145,6 +1208,19 @@ import AppKit
         expect(entries(late) == ["ChatGPT (default model)", "LAMP-1", "(LAMP-3, needs a newer Codex)", "-", "This Mac only"], "one this Codex does not know: \(entries(late))")
         let byHand = EditDialog.Screen(.tech, subject, EditOptions(mind: .codex, model: "lamp-0"), minds: [.codex, .own], models: models, message: nil)
         expect(entries(byHand) == ["ChatGPT (default model)", "LAMP-1", "LAMP-2", "lamp-0", "-", "This Mac only"] && byHand.read(EditOptions()).0.agent == .init(mind: .codex, model: "lamp-0"), "one that is in no list: \(entries(byHand))")
+        let ultra = EditDialog.Screen(.tech, subject, EditOptions(mind: .codex, model: "lamp-0"), minds: all, standings: [:], models: {
+            $0 == .codex ? [.init(id: "gpt-6.3-astra", name: "Astra", efforts: [.high, .ultra])] : EditJudge.models($0)
+        }, message: nil)
+        expect(!ultra.efforts.itemTitles.contains("Ultra"), "an unlisted model does not inherit Ultra from the first model")
+        choose("Astra", ultra)
+        set("Ultra", ultra)
+        expect(ultra.read(EditOptions()).0.agent == .init(mind: .codex, model: "gpt-6.3-astra", effort: .ultra), "explicit Ultra on a listed model")
+        choose("ChatGPT (default model)", ultra)
+        expect(!ultra.efforts.itemTitles.contains("Ultra") && ultra.efforts.titleOfSelectedItem == "High", "Ultra requires an explicit model")
+        choose("Claude Opus 5.6", ultra)
+        expect(!ultra.efforts.itemTitles.contains("Ultra") && ultra.read(EditOptions()).0.agent == opus, "switching to Claude offers at most Max")
+        choose("Astra", ultra)
+        expect(ultra.efforts.titleOfSelectedItem == "Ultra", "the editor's wish comes back")
 
         // Somebody has to sign in, or a tool to be brought up to date. The window closes for that, which only one that is shown can do.
         let mixed = EditDialog.Screen(.tech, subject, EditOptions(mind: .claude, effort: .low), minds: all, last: opus, standings: before, models: models, message: nil)

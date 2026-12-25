@@ -32,8 +32,8 @@ S=Helper/Sources
 O=$(mktemp -d /tmp/fcp-toolkit-tests.XXXXXX) || exit 1
 trap 'rm -rf "$O"' EXIT
 
-caption=($S/{BinaryPlist,KeyedArchive,ClipArchive,MediaLocator,TitleArchive,Captions}.swift)
-common=($S/{Toolkit,CaptionLog,Accessibility,BinaryPlist,KeyedArchive,ClipArchive,MediaLocator,TitleArchive,Captions,MixTimeline,SoundReader,MixLevels,MixPlan,MixReport,MixUndo,MixCurve,MixRides,MixLoudness,MixEcho,MixWorkflow,EchoWorkflow,Speech,SecondOpinion,LevelsDialog,CaptionStyleDialog}.swift)
+caption=($S/{BinaryPlist,KeyedArchive,ClipArchive,MediaLocator,TitleArchive,CaptionReview,Captions}.swift)
+common=($S/{Toolkit,CaptionLog,Accessibility,BinaryPlist,KeyedArchive,ClipArchive,MediaLocator,TitleArchive,CaptionReview,Captions,MixTimeline,SoundReader,MixLevels,MixPlan,MixReport,MixUndo,MixCurve,MixRides,MixLoudness,MixEcho,MixWorkflow,EchoWorkflow,Speech,SecondOpinion,LevelsDialog,CaptionStyleDialog}.swift)
 # The run checks bring a stand-in for these three.
 mix=($common $S/{FinalCut,MixDriver,Clipboard}.swift)
 # Everything but the part that starts the helper, for the checks of the edits.

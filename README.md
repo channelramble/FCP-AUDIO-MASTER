@@ -10,9 +10,9 @@ Tools for Final Cut Pro, in one helper app. It cuts raw footage into a first edi
 | **Reduce Project Echo** | Echo. Measures how echoey the room of your recordings is and sets Final Cut's own Voice Isolation on every speaking clip, at an amount you confirm. |
 | **Undo Audio Balance** | Puts every clip back as it was before any of the three. |
 | **Generate Quoted Captions** (⇧⌘J) | Automatic captions. Transcribes the selected clip on your Mac and adds editable titles with the spoken words in quotation marks. |
-| **Customize Captions…** | Chooses the font, style and size the captions get, with a preview. |
+| **Customize Captions…** | Preview a font, style and size and optionally turn on AI review. |
 
-Everything runs on your Mac. Nothing is uploaded, with one exception: for a vlog, Editing Assistant asks Claude or ChatGPT what stays, and for a tech video it does when you choose it. Then the text of what was said goes there, with the names of the clips and your note. Sound and picture never do.
+Your audio and video stay on this Mac. When Editing Assistant asks Claude or ChatGPT to make a cut, it sends the transcript, clip names and your note. **Generate Quoted Captions** works locally by default. If you turn on [AI review](#optional-ai-review), it sends the selected clip’s caption text, relative times and any alternative reading to the provider you chose.
 
 Until version 3.5.2 the app was called **FCP Audio Master**, and before 2.2 SF Outline Captions. An installed FCP Audio Master becomes FCP Toolkit with its next update, by itself. Links to the old page on GitHub still work. See [Coming from an older name](#coming-from-an-older-name).
 
@@ -30,7 +30,7 @@ Until version 3.5.2 the app was called **FCP Audio Master**, and before 2.2 SF O
    - quit and reopen Final Cut Pro if it was open, so that it loads the commands and the shortcut;
    - if the window says that SF Pro is not on this Mac, install it from [Apple's font page](https://developer.apple.com/fonts/), or choose another font with **Customize Captions…**.
 
-Nothing else has to be installed: the release carries everything it needs, including [Whisper](https://github.com/ggml-org/whisper.cpp) for captions. Only cutting a vlog needs more, [Claude Code or Codex](#who-decides), and the cut of a tech video is better with one of them.
+Nothing else has to be installed: the release carries everything it needs, including [Whisper](https://github.com/ggml-org/whisper.cpp) for captions. For vlog cuts or optional AI caption review, install and sign in to [Claude Code or Codex](#who-decides).
 
 Running the installer again never does harm. It repairs what is missing, and an app that is newer than the one it carries, because it updated itself, is kept.
 
@@ -126,7 +126,7 @@ You would rather have the project straight away? Take the check mark off **Show 
 
 **Signing in needs no Terminal.** When Claude Code or Codex is on the Mac and not signed in, the window has **Sign in to Claude…** or **Sign in to ChatGPT…**: choose it, approve it in your browser, and the window comes back with everything as you left it. When Claude Code is too old, or too old for the model you choose, the window brings it up to date the same way. (One that came from Homebrew is updated there: the window says what to type in Terminal.) A sign-in to Claude Code does not last for ever: when it has run out, the window offers it again. The Claude app has a sign-in of its own: being signed in there does not count for Claude Code. A Codex that came with the ChatGPT app is signed in there.
 
-**The model and the effort** are yours to choose, and are remembered for each type of video. “Default model” is the one the tool takes by itself. The effort is how long it may think, and **High, as it is set, is enough**: over 44 minutes of footage Claude Opus 5.6 took 37 seconds at High, 76 at Extra High and eight and a half minutes at Max, and picked nearly the same lines each time. Max also uses more of your plan. The captions are read over at High at the most. The report says who decided, with which model. That can be another one than you chose: when the safeguards of a model flag something that was said, Claude Code and Codex can go on with another one by themselves. The last message says so too.
+**The model and the effort** are yours to choose, and are remembered for each type of video. “Default model” is the one the tool takes by itself. The effort is how long it may think, and **High, as it is set, is enough**: over 44 minutes of footage Claude Opus 5.6 took 37 seconds at High, 76 at Extra High and eight and a half minutes at Max, and picked nearly the same lines each time. Max also uses more of your plan. Caption proofreading is capped at High unless the model and effort match your [AI review](#optional-ai-review) choice. The report says who decided, with which model. That can be another one than you chose: when the safeguards of a model flag something that was said, Claude Code and Codex can go on with another one by themselves. The last message says so too.
 
 The oldest that are asked are Claude Code 2.1.101 and Codex 0.145.0. The question counts against your own plan with that service, or costs money when you are signed in with an API key (with Claude up to two dollars for a long shoot at High, and several times that at Max): one question for each edit, with a transcript as long as the footage is, and a second one when there are captions to read over. Codex is asked without your `config.toml`, so a provider set up there is not used. Without either, a tech video can still be cut, with rules learned from finished videos instead of an understanding of what is said: they choose no teaser, read no note, and leave more to fix by hand. A vlog needs one of the two.
 
@@ -239,7 +239,7 @@ Setting a clip takes two to three seconds, so a first balance of a long project 
 
 The titles are bold white SF Pro Display with a black outline, and the words sit inside straight double quotation marks, like `"What's going on?"`. Words the speaker quotes get single ones inside them. Long phrases wrap upward from the bottom of the frame. In an upright or square video they are set smaller, so that they fit the frame.
 
-### Choose the font
+### Customize captions
 
 **Final Cut Pro → Services → Customize Captions…** opens a small window:
 
@@ -247,9 +247,19 @@ The titles are bold white SF Pro Display with a black outline, and the words sit
 - **Size**: from 60 % to 200 % of the standard size. The outline grows and shrinks with it.
 - A preview of a caption in that font, white with a black outline.
 
-**Save** keeps it for every caption made from then on. **Use Default** goes back to SF Pro Display Bold at the standard size. The choice is written into each new caption the way Final Cut writes a font you change by hand in the Text inspector, so you can still change any single caption there afterwards. Captions already in your projects, and the SF Outline title itself, are left as they are.
+**Save** keeps it for every caption made from then on. **Use Default** goes back to SF Pro Display Bold at the standard size and switches AI review off. The choice is written into each new caption the way Final Cut writes a font you change by hand in the Text inspector, so you can still change any single caption there afterwards. Captions already in your projects, and the SF Outline title itself, are left as they are.
 
 If the chosen font is later removed from the Mac, new captions get SF Pro Display Bold and the message says so. `--check` shows the font in use, and names one that is missing. The setting is `captionFont` (a PostScript name, such as `AvenirNext-Heavy`) and `captionSize` (a percentage) in `com.channelramble.sf-outline-captions.quotes`.
+
+### Optional AI review
+
+In **Customize Captions… → AI review**, choose **GPT-6.3 Astra · Ultra** with Codex or **Claude Opus 5.6 · Max** with Claude Code, then click **Save**. Your signed-in account needs access to the chosen model and effort. Codex must list Ultra for that model. Each review can take several minutes and counts toward your plan or API bill. Choose **Off — this Mac only** to stop sending text.
+
+When you press **⇧⌘J**, the provider gets the words and relative times of the selected clip, including a second transcription when available. Even a misheard line can contain sensitive information. File and project names are left out. The reviewer can correct wording within the existing titles. It cannot listen to the sound, separate overlapping voices or add a missed line. Check names, numbers and jokes in the Text inspector.
+
+If the tool is unavailable, times out, reports a model substitution or returns a malformed answer, the helper keeps the local captions and says so. A rehearsal of this command always stays local.
+
+**Editing Assistant** keeps the provider you selected for the edit. It uses the higher effort for its existing transcript review only when its provider, model and effort all match the saved AI review choice. A local edit stays local.
 
 ### A second listener: Whisper
 
@@ -305,7 +315,7 @@ Start with this, which says what the helper finds on your Mac:
 "/Applications/FCP Toolkit.app/Contents/MacOS/FCPToolkit" --check
 ```
 
-It prints the version, whether the Accessibility permission is on, the font captions get, whether Whisper and its model are ready, which of Claude Code and Codex can be asked, and whether updates are on.
+It prints the version, whether the Accessibility permission is on, the caption font and AI review setting, whether Whisper and its model are ready, which of Claude Code and Codex can be asked, and whether updates are on.
 
 - **The installer stops at “Could not write domain … com.apple.FinalCutApp; exiting”.** Versions before 3.4.1 did, on Macs that do not let Terminal into other apps' data. They stopped before the helper app was installed. Download the latest release and run its **Install.command**: it goes on without that setting. Nothing has to be removed first.
 - **The installer says “This is the source code, which holds no app”.** The green Code button and the files called “Source code” give the project without the app in it. Download the file named FCP-Toolkit-….zip from [the latest release](https://github.com/channelramble/FCP-TOOLKIT/releases/latest).
@@ -422,7 +432,7 @@ tests/test-installer.zsh "/path/to/Subtitle.moti" "/tmp/FCP Toolkit.app"
 
 The helper has flags for trying things without changing a project. Run it as `"/Applications/FCP Toolkit.app/Contents/MacOS/FCPToolkit" <flag>`:
 
-- `--check` prints the installed version, whether the Accessibility permission is on, whether Whisper and its model are ready, the font of the captions, which of Claude Code and Codex can be asked, and whether an update is waiting.
+- `--check` prints the installed version, whether the Accessibility permission is on, whether Whisper and its model are ready, the caption font and AI review setting, which of Claude Code and Codex can be asked, and whether an update is waiting.
 - `--update` looks for a newer release now and puts it in place.
 - `--customize-captions [picture.png]` opens the Customize Captions window, or saves a picture of it.
 - `--hear <file.wav>` says what Whisper hears in a 16 kHz sound file, through the same server the captions use.
