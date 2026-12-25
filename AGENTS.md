@@ -27,11 +27,11 @@
 `Tools/handoff.zsh` replaces everything between the two marks.
 
 <!-- now -->
-**Written 2026-12-25 10:21 EST.**
+**Written 2026-12-25 10:33 EST.**
 
 **One agent is at work**: Claude Code, in the chat of 2026-12-02 on the building Mac. It syncs every ten minutes. If this is older than an hour, assume it has stopped and carry on from here.
 
-- **At this moment (2026-12-25, 10:21):** a video job for the owner on their Mac, not a job on this code. The corrected version is exported and checked and is being uploaded as a draft, never made public. Final Cut is free again. The brief and every step are in the private half.
+- **At this moment (2026-12-25 10:33):** the video job for the owner is done (uploaded as a draft); nothing is running. Final Cut is free. Open work is listed below and in the private half.
 - **A fault of every version up to 3.5.2, found and being mended:** a balance that is started while a caption is selected sees no clips. Final Cut's Select All means "all titles" while only titles are selected (143 of 475 things in the test project). The mend is in `MixDriver.copyTimeline` on `toolkit-name-2` (nothing is selected when Select All is chosen); its check in `tests/DriverTests.swift` is being written. Until it is out: click an empty place of the timeline before starting a balance.
 - **Beside it:** an Edit Vlog of new footage with the installed 3.5.2 ran through (16:33 to 8:52, nine and a half minutes at max effort). Its captions are being compared with nine more readings of the same sound, line by line: many captions on voices far from the camera are misheard, and short windows of 4 to 12 seconds that begin and end in a pause hear far more than whole-clip readings. What that shows goes into "AI edit".
 - **The rename** is on the branch `toolkit-name-2` (made from `toolkit-name`, local, not pushed yet; it holds Editing Assistant too): 3.6.0, build 29. Built, documented in this file on that branch, every check group and the installer's test pass. **Updates pass end to end** (174 checks, on a Mac without Final Cut: a stand-in with its identifier calls the real Services commands): 3.3.0, 3.4.2, 3.5.0 and 3.5.2 to 3.6.0, 3.6.0 and 3.5.0 to a later one, and an old copy beside the new one. A review runs now: three readers, one that breaks the code to see whether the checks notice, one checker. Then: its findings, push, merge to `main`.
