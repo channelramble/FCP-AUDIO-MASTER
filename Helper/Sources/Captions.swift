@@ -173,7 +173,7 @@ enum CaptionBuilder {
     private static let ordinals = ["1st": "first", "2nd": "second", "3rd": "third", "4th": "fourth", "5th": "fifth", "6th": "sixth", "7th": "seventh", "8th": "eighth", "9th": "ninth", "10th": "tenth"]
 
     /// A word as it is written in a caption: "1st" as "first", and the editor's own spellings. Punctuation and a capital stay.
-    static func written(_ text: String) -> String {
+    static func written(_ text: String, caseOnly: Bool = false) -> String {
         guard !text.contains("*") else { return text }
         if text.contains("["), ["[bleep]", "[censored]", "[redacted]"].contains(where: { text.lowercased().contains($0) }) { return text }
         let letters = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "'’"))
@@ -182,10 +182,22 @@ enum CaptionBuilder {
         let core = String(String.UnicodeScalarView(scalars[head...tail]))
         let name = key(core)
         guard var swap = spellings[name] ?? ordinals[name] else { return text }
+        if caseOnly && key(swap) != name { return text }
         if core.first?.isUppercase == true && !swap.prefix(while: { !$0.isWhitespace }).contains(where: \.isUppercase) {
             swap = swap.prefix(1).uppercased() + swap.dropFirst()
         }
         return String(String.UnicodeScalarView(scalars[..<head])) + swap + String(String.UnicodeScalarView(scalars[(tail + 1)...]))
+    }
+
+    /// The reviewer saw the editor's spellings already. Apply them only to new words. Otherwise
+    /// "pro" → "Pro Max" repeats "Max" even when a different word changed. A case-only spelling
+    /// such as "iPhone" still wins over a reviewer's "iphone", including next to new punctuation.
+    static func reviewed(_ words: [String], replacing original: String) -> String {
+        func token(_ word: String) -> String { key(word.trimmingCharacters(in: .punctuationCharacters)) }
+        let prior = original.split(whereSeparator: \.isWhitespace).map { token(String($0)) }
+        var existing = Set(words.indices)
+        for case let .insert(index, _, _) in words.map(token).difference(from: prior) { existing.remove(index) }
+        return words.indices.map { written(words[$0], caseOnly: existing.contains($0)) }.joined(separator: " ")
     }
 
     /// Words that are spoken inside the clip. A word cut by an edit counts when at least half of it is heard.

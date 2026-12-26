@@ -1029,7 +1029,7 @@ struct AIEdit {
         return (zip(captions, places).map { caption, line in
             guard let text = fixes[line] else { return caption }
             var caption = caption
-            caption.text = EditCaptions.quoted(text, inOpening: project.pieces[caption.piece].isOpening)
+            caption.text = EditCaptions.quoted(text, inOpening: project.pieces[caption.piece].isOpening, replacing: caption.text)
             return caption
         }, remark)
     }

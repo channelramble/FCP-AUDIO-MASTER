@@ -227,6 +227,13 @@ import Foundation
         let placed = try KeyedArchive(data: parent["ffpasteboardobject"]?.data ?? Data())
         expect(placed.objects.indices.contains { placed.string($0, "displayName") == wide + " - SF Outline" }, "the paste keeps its single-line title name")
 
+        // A variation selector is part of the preceding Character. XML still sees a bare ampersand or quote.
+        let decorated = "AT&\u{FE0F}T <\u{FE0F}3 >\u{FE0F} \"\u{FE0F}."
+        let escaped = TitleArchive.xmlEscaped(decorated)
+        let parsed = try? XMLDocument(xmlString: "<a name=\"\(escaped)\">\(escaped)</a>")
+        expect(parsed?.rootElement()?.attribute(forName: "name")?.stringValue == decorated && parsed?.rootElement()?.stringValue == decorated, "a decorated punctuation mark stays literal in both the scene name and the words")
+        expect(TitleArchive.xmlEscaped("a\u{0}\n\u{FFFF}") == "a\u{FFFD}\n\u{FFFD}", "invalid XML scalars keep their place in the style range")
+
         let standard = scene(of: data)
         let plain = standard.first ?? ""
         expect(plain.contains("<font>SFProDisplay-Bold</font>") && plain.contains("<defaultFont>SFProDisplay-Bold</defaultFont>"), "with nothing chosen the caption keeps the title's font")
@@ -286,6 +293,15 @@ import Foundation
         expect(CaptionBuilder.written("APPL!") == "Apple!" && CaptionBuilder.written("Couldn’t") == "Could not" && CaptionBuilder.written("x-ray") == "X-ray", "case and keyboard apostrophes do not change the key")
         expect(CaptionBuilder.written("5th.") == "5th." && CaptionBuilder.written("1st") == "first", "a custom spelling can override one ordinal")
         expect(CaptionBuilder.written("f***") == "f***", "a spelling cannot change a masked word")
+        CaptionBuilder.spellings = ["pro": "Pro Max", "max": "Maxwell", "eyephone": "iPhone"]
+        let spokenLine = CaptionBuilder.text([word("My", 0, 1), word("pro", 1, 2), word("is", 2, 3), word("rode.", 3, 4)])
+        let original = CaptionTitle(text: CaptionBuilder.quoted(spokenLine), startFrame: 0, frames: 120)
+        let corrected = CaptionReviewer.applying([0: "My Pro Max, is red."], to: [original])
+        expect(corrected[0].text == "\"My Pro Max, is red.\"", "a fix does not expand an earlier spelling again: \(corrected)")
+        let added = CaptionReviewer.applying([0: "My Pro Max or Eyephone?"], to: [original])
+        expect(added[0].text == "\"My Pro Max or iPhone?\"", "a genuinely new word still gets its spelling: \(added)")
+        CaptionBuilder.spellings = ["iphone": "iPhone", "pro": "Pro Max"]
+        expect(CaptionBuilder.reviewed(["An", "iphone", "Pro", "Max,", "Pro?"], replacing: "An iPhone Pro Max.") == "An iPhone Pro Max, Pro Max?", "case-only preferences and an added occurrence after a phrase")
         CaptionBuilder.spellings = ["THERE": "legacy", "there": "preferred", "other": "   "]
         expect(CaptionBuilder.written("there") == "preferred" && CaptionBuilder.written("other") == "other", "a lowercase Terminal key takes priority and a blank cannot erase a word")
         CaptionBuilder.spellings = [:]

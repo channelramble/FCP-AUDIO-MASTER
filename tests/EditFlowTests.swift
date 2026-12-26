@@ -382,12 +382,18 @@ final class Host: NSObject, NSApplicationDelegate {
             let place = room.appendingPathComponent("Saved with captions")
             try FileManager.default.createDirectory(at: place, withIntermediateDirectories: true)
             defer { try? FileManager.default.removeItem(at: place) }
+            let spellings = CaptionBuilder.spellings
+            defer { CaptionBuilder.spellings = spellings }
+            CaptionBuilder.spellings = ["you": "you please"]
+            put(#"{"structured_output":{"fixes":[{"n":1,"text":"Can you please pass me the table?"}]}}"#, "fixes.json")
             put(nil, "fixes.calls")
-            _ = try await edit.build(initial, thought, savedIn: place)
+            let fresh = try await edit.build(initial, thought, savedIn: place)
+            expect(fresh.project.captions.first?.text == "\"Can you please pass me the table?\"", "a reviewed phrase was expanded twice: \(fresh.project.captions)")
             initial.options.leaveCuts = true
             put(#"{"is_error":true,"result":"Overloaded"}"#, "fixes.json")
             let again = try await edit.build(initial, thought, savedIn: place)
             expect(got("fixes.calls") == "x" && again.project.captions.contains { $0.text.contains("table") }, "changing only the disabled clips spent another review or lost a correction")
+            expect(again.project.captions.first?.text == "\"Can you please pass me the table?\"", "a cached phrase was expanded twice: \(again.project.captions)")
             // A different transcript cannot inherit a correction even if the same caption and its timing survive.
             var other = thought
             other.phrases[0].words[0].text += " More."
@@ -402,11 +408,16 @@ final class Host: NSObject, NSApplicationDelegate {
             let agent = initial.options.agent
             var proof = EditReviews.Proof(in: place, agent: agent, fullEffort: false, transcript: "A")
             proof.record(line, correction: "Can you pass me the table?")
+            let numbered = EditJudge.Line(recording: 1, second: 19, text: "1 is the winner.")
+            let answer = ["fixes": [["n": 2, "text": "1. It is the winner."] as [String: Any]]]
+            let fixed = EditJudge.fixes(from: answer, for: [line.text, numbered.text])
+            proof.record(numbered, correction: fixed[1])
             try proof.save(in: place)
             func reread(_ agent: EditJudge.Agent, full: Bool = false) -> EditReviews.Proof {
                 EditReviews.Proof(in: place, agent: agent, fullEffort: full, transcript: "A")
             }
             expect(reread(agent).correction(line)?.contains("table") == true, "a matching review is reused")
+            expect(reread(agent).correction(numbered) == "1. It is the winner.", "a spoken number must survive validation after leaving its numbered batch")
             var changed = line
             changed.second += 1
             expect(reread(agent).correction(changed) == nil, "identical words elsewhere are independent")

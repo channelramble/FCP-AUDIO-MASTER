@@ -636,7 +636,7 @@ enum EditJudge {
 
     /// The new wordings that can be believed. One with many words more or fewer is a retelling and would not fit the sound, and
     /// a masked word must never be revealed, changed or introduced.
-    static func fixes(from answer: [String: Any], for texts: [String]) -> [Int: String] {
+    static func fixes(from answer: [String: Any], for texts: [String], strippingLabels: Bool = true) -> [Int: String] {
         (answer["fixes"] as? [[String: Any]] ?? []).reduce(into: [:]) { found, item in
             guard let number = numbers(item["n"], upTo: texts.count).first, let text = item["text"] as? String else { return }
             // Also bound bytes. A long run of combining marks can be a single visible character.
@@ -647,7 +647,7 @@ enum EditJudge {
             }
             // The number and the place in front, given back with the text.
             let bare = text.replacingOccurrences(of: #"^\s*(\#(number)\.\s+)?(\[clip [^\]]*\]\s*)?"#, with: "", options: .regularExpression)
-            let old = words(texts[number - 1]), new = words(old.first == "\(number)." ? text : bare)
+            let old = words(texts[number - 1]), new = words(!strippingLabels || old.first == "\(number)." ? text : bare)
             func masks(_ words: [String]) -> [Int: String] {
                 var result = [Int: String]()
                 for (i, word) in words.enumerated() {

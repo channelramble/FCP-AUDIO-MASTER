@@ -256,13 +256,17 @@ enum TitleArchive {
 
     static func xmlEscaped(_ text: String) -> String {
         var result = ""
-        for character in text {
-            switch character {
+        // A combining mark can share a Character with an XML delimiter. Escape the scalar
+        // itself, and keep the style's UTF-16 length even for an invalid control in old settings.
+        for scalar in text.unicodeScalars {
+            switch scalar {
             case "&": result += "&amp;"
             case "<": result += "&lt;"
             case ">": result += "&gt;"
             case "\"": result += "&quot;"
-            default: result.append(character)
+            case "\t", "\n", "\r": result.unicodeScalars.append(scalar)
+            case "\u{FFFE}", "\u{FFFF}": result.append("\u{FFFD}")
+            default: result.unicodeScalars.append(scalar.value < 32 ? "\u{FFFD}" : scalar)
             }
         }
         return result

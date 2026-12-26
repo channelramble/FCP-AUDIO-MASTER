@@ -25,7 +25,7 @@ enum CaptionReviewer: String, CaseIterable {
         var result = titles
         for (index, text) in fixes where titles.indices.contains(index) {
             let original = titles[index].text
-            let line = text.split(whereSeparator: \.isWhitespace).map { CaptionBuilder.written(String($0)) }.joined(separator: " ")
+            let line = CaptionBuilder.reviewed(text.split(whereSeparator: \.isWhitespace).map(String.init), replacing: original)
             let quoted = CaptionBuilder.quoted(line)
             guard quoted.count > 2, quoted.count <= max(original.count + 8, original.count * 5 / 4),
                   quoted.count <= max(original.count, CaptionBuilder.maxCharacters + 5),

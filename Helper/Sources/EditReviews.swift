@@ -154,7 +154,9 @@ struct EditReviews {
             guard let text = checked[key(line)] else { return nil }
             if text.isEmpty { return text }
             let answer = ["fixes": [["n": 1, "text": text] as [String: Any]]]
-            guard EditJudge.fixes(from: answer, for: [line.text])[0] == text else { return nil }
+            // Labels were stripped in the original batch. A leading "1." here is dialogue,
+            // even though this isolated check temporarily numbers every line as the first.
+            guard EditJudge.fixes(from: answer, for: [line.text], strippingLabels: false)[0] == text else { return nil }
             return text
         }
 
