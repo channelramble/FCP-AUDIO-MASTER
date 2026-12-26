@@ -30,7 +30,7 @@ fail() { print "FAILED: $1"; (( failures += 1 )); }
 run() {
   HOME="$root/$1" reply="${2:-ok}" available="${3:-3000000}" /bin/zsh -f "$root/model.zsh" > "$root/$1/log" 2>&1
 }
-for case in new carry nosupport wrong complete damaged offline blocked other duplicate full linked denied skip; do
+for case in new carry nosupport wrong complete damaged offline blocked other duplicate repair full linked denied skip; do
   d="$root/$case"; support="$d/Library/Application Support"; folder="$support/FCP Toolkit/models"
   model="$folder/$name"; before="$support/FCP Audio Master"
   /bin/mkdir -p "$folder"
@@ -91,6 +91,13 @@ for case in new carry nosupport wrong complete damaged offline blocked other dup
       print -n right > "$model"
       run $case
       [[ ! -e "$d/requests" && "$before/models/$name" -ef "$model" ]] || fail 'two existing support folders need just one copy of the model' ;;
+    repair)
+      /bin/mkdir -p "$before/models"
+      print -n wrong > "$before/models/$name"
+      print -n right > "$model"
+      run $case refused 1
+      [[ ! -e "$d/requests" && "$before/models/$name" -ef "$model" && "$(< "$model")" == right ]] ||
+        fail 'a verified second model repairs a damaged one offline even with no room to download' ;;
     full)
       run $case ok 1
       [[ ! -e "$d/requests" ]] || fail 'the free space check runs before the download' ;;

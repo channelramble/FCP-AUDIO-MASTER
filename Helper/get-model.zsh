@@ -39,11 +39,20 @@ finish() {
 [[ -w "$folder" && ! -d "$model" && ! -L "$model" && ! -L "$part" && ! -d "$part" ]] || cannot_store
 # The transfer can have finished just before installation stopped. No network or free space is needed.
 if verified "$part"; then finish; fi
-# If both names exist, share the verified file in place, just as Toolkit.moveIn does on the first command.
-if [[ "$folder" != "$preferred" && ! -e "$model" && ! -L "$preferred/$name" ]] && verified "$preferred/$name" &&
-   /bin/ln "$preferred/$name" "$model" 2>/dev/null; then
-  print 'The speech model for captions is already here.'
-  exit 0
+# A previous install may already have the verified model in the other folder. Link it under a
+# temporary name first so a failed repair never leaves the active folder without its old file.
+if [[ "$folder" != "$preferred" && ! -L "$preferred/$name" ]] && verified "$preferred/$name"; then
+  share=$(/usr/bin/mktemp -d "$folder/.fcp-toolkit-model.XXXXXXXX" 2>/dev/null) || share=''
+  if [[ -n "$share" ]]; then
+    if /bin/ln "$preferred/$name" "$share/model" 2>/dev/null && [[ ! -d "$model" && ! -L "$model" ]] &&
+       /bin/mv -f "$share/model" "$model" 2>/dev/null; then
+      /bin/rmdir "$share"
+      print 'The speech model for captions is already here.'
+      exit 0
+    fi
+    /bin/rm -f "$share/model"
+    /bin/rmdir "$share"
+  fi
 fi
 free=$(/bin/df -k "$folder" | /usr/bin/awk 'NR == 2 { print $4 }')
 # Keep an interrupted download. A full but invalid part cannot be resumed.
