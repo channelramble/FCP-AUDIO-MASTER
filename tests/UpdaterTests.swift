@@ -11,6 +11,13 @@ import Foundation
         expect(Updater.isNewer("3.2.1", than: "3.2.0") && Updater.isNewer("3.10.0", than: "3.9.9") && Updater.isNewer("4.0", than: "3.99.99") && Updater.isNewer("3.2.0.1", than: "3.2.0"), "newer is newer, number by number")
         expect(!Updater.isNewer("3.2.0", than: "3.2.0") && !Updater.isNewer("3.2", than: "3.2.0") && !Updater.isNewer("3.1.9", than: "3.2.0") && !Updater.isNewer("", than: "3.2.0"), "the same or older is not")
 
+        func replaces(_ version: String, _ build: String?) -> Bool {
+            Updater.supersedes("3.6.0", build: "29", former: version, build: build)
+        }
+        expect(replaces("3.5.2", "99") && replaces("3.6", "29") && replaces("3.6.0", "28.1"), "remove only superseded builds")
+        expect(!replaces("3.6.0", "30") && !replaces("3.6", "29.1") && !replaces("3.7", "1"), "preserve a newer build under the former name")
+        expect(!replaces("3.6.0", nil) && !replaces("3.6.0", "29beta") && !replaces("?", "3"), "an uncertain comparison never removes an app")
+
         func feed(tag: String = "v3.3.0", draft: Bool = false, pre: Bool = false, name: String = "FCP-Toolkit-3.3.0.zip",
                   url: String = "https://github.com/channelramble/FCP-TOOLKIT/releases/download/v3.3.0/FCP-Toolkit-3.3.0.zip", digest: String? = "sha256:abc123") -> Data {
             var asset: [String: Any] = ["name": name, "browser_download_url": url, "size": 5_000_000]

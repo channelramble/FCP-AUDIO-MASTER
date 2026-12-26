@@ -55,6 +55,18 @@ enum Updater {
         return false
     }
 
+    /// Match the installer's ordering when clearing a leftover app under the former name.
+    /// A reissued build may have the same marketing version. Preserve it if the order is unknown.
+    static func supersedes(_ version: String, build: String?, former: String, build old: String?) -> Bool {
+        func valid(_ value: String) -> Bool {
+            value.split(separator: ".", omittingEmptySubsequences: false).allSatisfy { $0.allSatisfy(\.isNumber) && Int($0) != nil }
+        }
+        guard valid(version), valid(former) else { return false }
+        if isNewer(version, than: former) { return true }
+        guard !isNewer(former, than: version), let build, let old, valid(build), valid(old) else { return false }
+        return !isNewer(old, than: build)
+    }
+
     /// The release a feed describes: GitHub's answer for a repository's latest release. Drafts and pre-releases are
     /// not updates. The archive is the release's ZIP, over https, and nothing else will do. `lenient` also lets an archive
     /// be a file on this Mac: only for a feed that was set by hand for a test (`updateFeed`), never for GitHub's.
@@ -381,7 +393,7 @@ enum Updater {
             return fstat(descriptor, &held) == 0 && lstat(url.path, &found) == 0 &&
                 held.st_dev == found.st_dev && held.st_ino == found.st_ino
         }
-        let flags = O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC
+        let flags = O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC
         let candidate = open(beside.path, flags), original = open(target.path, flags)
         var cleanup = candidate
         defer {
@@ -438,8 +450,11 @@ enum Updater {
             CaptionLog.note("“\(formerAppName)” is “\(appName)” from now on")
             tell(of: own, seconds: 5)
         } else if here.lastPathComponent == appName, signed(former, as: wanted),
-                  let version = NSDictionary(contentsOf: former.appendingPathComponent("Contents/Info.plist"))?["CFBundleShortVersionString"] as? String,
-                  !isNewer(version, than: current), (try? FileManager.default.removeItem(at: former)) != nil {
+                  let info = NSDictionary(contentsOf: former.appendingPathComponent("Contents/Info.plist")),
+                  let version = info["CFBundleShortVersionString"] as? String,
+                  supersedes(current, build: Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String,
+                             former: version, build: info["CFBundleVersion"] as? String),
+                  (try? FileManager.default.removeItem(at: former)) != nil {
             CaptionLog.note("removed “\(formerAppName)” \(version) beside this one")
         }
     }
