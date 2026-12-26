@@ -74,6 +74,14 @@ import AppKit
             let made = quiet(heard).map(\.text)
             expect(made == wanted, "\(heard) became \(made), not \(wanted)")
         }
+        // A quick reply with a real pause gets more reading time. Where the next speaker
+        // starts straight away, it should not stay over their line.
+        let quick = quiet("No!", seconds: 0.17)
+        expect(quick.count == 1 && quick[0].end - quick[0].first == 54, "a short reply in a pause: \(quick)")
+        let voices = sound(12, [(0, 3, -20), (6, 6.2, -46), (6.45, 10, -20)])
+        let short = said("Right!", from: 6, to: 6.2) + said("I can take it.", from: 6.45, to: 10)
+        let together = EditCaptions.captions(for: [EditPiece(recording: 0, first: 0, end: 720, phrases: [])], phrases: [], sounds: [0: voices], words: [0: short], fps: fps)
+        expect(together.count == 1 && together[0].end <= Int(6.45 * fps), "no extension over the loud speaker: \(together)")
         // A word that gets a tone is not spelled out, and in the teaser the F-word is one of them.
         let swear = String("shpxvat".unicodeScalars.map { Character(UnicodeScalar(($0.value - 97 + 13) % 26 + 97)!) })
         expect(quiet("That is \(swear) cold.").first?.text.contains(swear) == true, "swearing in the video stays")
@@ -149,6 +157,14 @@ import AppKit
         expect(hidden?.attribute(forName: "enabled")?.stringValue == "0", "a caption on what is switched off")
         let look = hidden?.elements(forName: "text-style-def").first?.elements(forName: "text-style").first
         expect(look?.attribute(forName: "fontSize")?.stringValue == "231.25" && look?.attribute(forName: "font")?.stringValue != "NoSuchFont-Bold", "one and a half times the size, and a font that is there: \(String(describing: look))")
+        let wide = EditCaption(piece: 0, first: 0, end: 60, text: "\"One more window, one more window.\"")
+        let balanced = read(EditCaptions.title(wide, id: 8, look: .init(CaptionStyle(font: "Menlo-Bold", size: 115)), offset: "0s", start: "3600s", duration: "1s", isOn: true))
+        let styled = balanced?.elements(forName: "text").first?.elements(forName: "text-style").first
+        expect(styled?.stringValue == "\"One more window,\none more window.\"", "FCPXML retains the paragraph break")
+        expect(balanced?.attribute(forName: "name")?.stringValue == wide.text + " - SF Outline", "the name stays on one line")
+        let type = balanced?.elements(forName: "text-style-def").first?.elements(forName: "text-style").first
+        let gap = balanced?.elements(forName: "param").first { $0.attribute(forName: "name")?.stringValue == "Line Spacing" }
+        expect(type?.attribute(forName: "lineSpacing")?.stringValue == "6" && gap?.attribute(forName: "value")?.stringValue == "6", "both spacing values leave room for the outline")
         // In a storyline a title has no lane, and it can be moved. What moves it comes after its text styles: Final Cut refuses
         // a file where the order is another.
         let placed = read(EditCaptions.title(caption, id: 5, look: .init(CaptionStyle()), lane: nil, place: ("-58.7 98.2", "1.33 1.33"), offset: "0s", start: "3600s", duration: "1s", isOn: true))

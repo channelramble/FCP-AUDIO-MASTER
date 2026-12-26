@@ -1,4 +1,5 @@
 import Foundation
+import CoreText
 
 /// One caption title, placed relative to the first frame of the captioned clip.
 struct CaptionTitle: Equatable {
@@ -45,6 +46,58 @@ struct CaptionStyle: Equatable {
     }
 }
 
+/// Keep the text the editor sees in the timeline on one line. A line break belongs only to the
+/// rendered words, after spelling corrections and any review. Otherwise duplicate detection and
+/// paste verification would depend on the font chosen when a caption was made.
+struct CaptionLayout {
+    private let font: CTFont
+    private let limit: Double
+
+    init(font name: String?, size: Int, share: Double) {
+        let points = 154.1667 * Double(size) / 100 * share.squareRoot()
+        let face = name ?? CaptionStyle.titleFont
+        let candidate = CTFontCreateWithName(face as CFString, points, nil)
+        if CTFontCopyPostScriptName(candidate) as String != face,
+           let fallback = CTFontCreateUIFontForLanguage(.emphasizedSystem, points, nil) {
+            font = fallback
+        } else { font = candidate }
+        // SF Outline wraps earlier than the distance between its margins would suggest. In a
+        // 3840-wide project the measured safe width for a line including both quotes was about 2580.
+        limit = 2580 * share
+    }
+
+    private func width(_ text: String) -> Double {
+        let attributes = [NSAttributedString.Key(kCTFontAttributeName as String): font]
+        let line = CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: attributes))
+        return CTLineGetTypographicBounds(line, nil, nil, nil)
+    }
+
+    /// Balance the two lines, favouring a pause or clause boundary. If either line would still
+    /// wrap, let Motion fit the paragraph itself. Never change the chosen font or size.
+    func wrapped(_ text: String) -> String {
+        guard text.contains(" "), !text.contains(where: \.isNewline) else { return text }
+        let total = width(text)
+        guard total > limit, total <= limit * 2 + width(" ") else { return text }
+        var best: String.Index?, lowest = Double.infinity
+        for gap in text.indices where text[gap] == " " {
+            let left = text[..<gap], right = text[text.index(after: gap)...]
+            guard let last = left.last, let first = right.first, !last.isWhitespace, !first.isWhitespace else { continue }
+            let a = width(String(left))
+            guard a <= limit else { continue }
+            let b = width(String(right))
+            guard b <= limit else { continue }
+            var score = abs(a - b)
+            if ",;:—–.?!".contains(last) { score -= 0.22 * limit }
+            if let word = left.split(separator: " ").last, ["a", "an", "the", "my", "your", "of", "to"].contains(word.lowercased()) { score += 0.16 * limit }
+            if score < lowest { lowest = score; best = gap }
+        }
+        guard let best else { return text }
+        var result = text
+        result.replaceSubrange(best...best, with: "\n")
+        return result
+    }
+}
+
 /// Builds clipboard data for connected SF Outline titles.
 ///
 /// `ConnectedTitle.plist` is the archive Final Cut itself writes when one SF Outline
@@ -74,6 +127,8 @@ enum TitleArchive {
         func time(_ frames: Int) -> String { "(\(Int64(frames) * perFrame)/\(scale))" }
         let origin = "(\(titleStart * scale)/\(scale))"
 
+        let share = format.frameSize.map(CaptionStyle.share) ?? 1
+        let layout = CaptionLayout(font: style.font, size: style.size, share: share)
         var copies = [Int]()
         for title in titles {
             let copy = archive.clone(prototype)
@@ -87,14 +142,22 @@ enum TitleArchive {
             guard let stack = archive.reference(copy, "effectStack"),
                   let effect = archive.reference(stack, "customEffect"),
                   let value = archive.members(archive.reference(effect, "effectValues")).first,
-                  let scene = archive.field(value, "data")?.data,
-                  let xml = String(data: scene, encoding: .utf8),
+                  let data = archive.field(value, "data")?.data,
+                  let xml = String(data: data, encoding: .utf8),
                   xml.contains(textToken), xml.contains(lengthToken) else {
                 throw CaptionError("The caption template inside FCP Toolkit is damaged. Reinstall it.")
             }
-            let filled = styled(xml
-                .replacingOccurrences(of: textToken, with: xmlEscaped(title.text))
-                .replacingOccurrences(of: lengthToken, with: String(title.text.utf16.count)), style, share: format.frameSize.map(CaptionStyle.share) ?? 1)
+            let rendered = layout.wrapped(title.text)
+            var scene = xml.replacingOccurrences(of: lengthToken, with: String(rendered.utf16.count))
+            if rendered != title.text {
+                // Increase the gap between heavy outlines. The style and the paragraph both carry this value.
+                scene = scene.replacingOccurrences(of: #"(<parameter name="Line Spacing" id="404"[^>]*?) value="[^"]*""#,
+                                                   with: #"$1 value="6""#, options: .regularExpression)
+            }
+            // Replace the payload last so a spelling containing a placeholder stays literal.
+            scene = scene.replacingOccurrences(of: "name=\"\(textToken)\"", with: "name=\"\(xmlEscaped(title.text))\"")
+            scene = scene.replacingOccurrences(of: "<text>\(textToken)</text>", with: "<text>\(xmlEscaped(rendered))</text>")
+            let filled = styled(scene, style, share: share)
             archive.set(value, "data", archive.add(.data(Data(filled.utf8))))
             if let size = format.frameSize {
                 archive.set(effect, "cachedVideoWidth", .real(size.width))

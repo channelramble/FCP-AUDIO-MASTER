@@ -30,6 +30,36 @@ import Foundation
             if index > 0 { expect(long[index - 1].startFrame + long[index - 1].frames <= title.startFrame, "no overlap at \(index)") }
         }
 
+        // A quick reply holds in a real pause. In continuous speech a stretched word used to
+        // push the answer completely off the cut.
+        let quick = CaptionBuilder.titles(words: words([(1, 1.12, "No!")]), clipStart: 0, clipFrames: 180, frame: frame)
+        expect(quick == [CaptionTitle(text: "\"No!\"", startFrame: 60, frames: 54)], "a quick reply in silence: \(quick)")
+        let nearCut = CaptionBuilder.titles(words: words([(0, 2, "Where?"), (1.55, 2, "There.")]), clipStart: 0, clipFrames: 120, frame: frame)
+        expect(nearCut.map(\.text) == ["\"Where?\"", "\"There.\""] && nearCut[1].frames >= 24 && nearCut[1].startFrame + nearCut[1].frames == 120, "the reply survives: \(nearCut)")
+        let oneFrame = CaptionBuilder.titles(words: words([(0, 0.01, "Who?"), (0, 0.01, "You.")]), clipStart: 0, clipFrames: 1, frame: frame)
+        expect(oneFrame == [CaptionTitle(text: "\"Who?\" \"You.\"", startFrame: 0, frames: 1)], "a one-frame cut loses no words: \(oneFrame)")
+
+        // Tight exchanges, overlapping recognizer times and tails at the cut. A hard minimum
+        // would leave the last few titles seconds behind in a fast conversation.
+        for fps in [23.976, 25, 29.97, 50, 59.94, 60] {
+            for step in [0.15, 0.26, 0.5, 1.0] {
+                var talk = [SpokenWord]()
+                for i in 0..<20 {
+                    let time = Double(i) * step
+                    talk.append(SpokenWord(text: "Line\(i).", start: time, end: min(20 * step, time + 0.45)))
+                }
+                let frames = Int((20 * step * fps).rounded())
+                let titles = CaptionBuilder.titles(words: talk, clipStart: 0, clipFrames: frames, frame: 1/fps)
+                expect(titles.map(\.text) == talk.map { "\"\($0.text)\"" }, "all the answers at \(fps) and \(step)")
+                var free = 0
+                for (title, word) in zip(titles, talk) {
+                    expect(abs(Double(title.startFrame) / fps - word.start) <= 0.20, "a reply moved away from the words: \(title)")
+                    expect(title.startFrame >= free && title.frames > 0 && title.startFrame + title.frames <= frames, "inside cut and separate: \(title)")
+                    free = title.startFrame + title.frames
+                }
+            }
+        }
+
         // A long sentence is split near its middle, and silence starts a new caption.
         let sentence = words([(0.0, 0.2, "yeah,"), (0.2, 0.4, "hi,"), (0.4, 0.5, "I"), (0.5, 0.7, "just"), (0.7, 0.9, "want"), (0.9, 1.0, "to"),
                               (1.0, 1.2, "ring"), (1.2, 1.4, "this"), (1.4, 1.6, "up,"), (1.6, 2.0, "please."), (4.0, 4.3, "okay")])
@@ -175,6 +205,28 @@ import Foundation
                   let close = xml.range(of: "\"", range: key.upperBound..<end.lowerBound) else { return nil }
             return String(xml[key.upperBound..<close.lowerBound])
         }
+        // The chosen font, size and frame shape decide whether a line needs breaking. Only the
+        // text in the scene wraps. Final Cut uses the single-line display name to verify a paste.
+        let wide = "\"One more window, one more window.\""
+        let face = "Menlo-Bold"
+        let wrapped = CaptionLayout(font: face, size: 115, share: 1).wrapped(wide)
+        expect(wrapped == "\"One more window,\none more window.\"", "split at the clause: \(wrapped)")
+        expect(CaptionLayout(font: face, size: 60, share: 1).wrapped(wide) == wide, "a line that already fits")
+        let portrait = CaptionStyle.share(width: 1080, height: 1920)
+        expect(CaptionLayout(font: face, size: 60, share: portrait).wrapped(wide) == wrapped, "a narrower frame")
+        let branding = String(repeating: "W", count: 45)
+        expect(CaptionLayout(font: face, size: 100, share: 1).wrapped(branding) == branding, "no break inside a name")
+        let styledTitle = CaptionTitle(text: wide, startFrame: 5, frames: 65)
+        let balanced = try TitleArchive.clipboard(template: template, titles: [styledTitle], clipFrames: 90, format: format, templateFile: URL(fileURLWithPath: "/tmp/SF Outline.moti"), style: CaptionStyle(font: face, size: 115))
+        let rendered = scene(of: balanced).first ?? ""
+        expect(rendered.contains("<text>\(TitleArchive.xmlEscaped(wrapped))</text>"), "the scene contains a line break")
+        expect(rendered.contains("<scenenode name=\"\(TitleArchive.xmlEscaped(wide))\""), "the scene name has no break")
+        expect(rendered.contains("offset=\"0\" length=\"\(wrapped.utf16.count)\"/>"), "style covers both lines")
+        expect(rendered.components(separatedBy: "name=\"Line Spacing\" id=\"404\"").dropFirst().filter { $0.prefix(90).contains("value=\"6\"") }.count == 2, "both spacing values")
+        let parent = try BinaryPlist.read(balanced).dict ?? [:]
+        let placed = try KeyedArchive(data: parent["ffpasteboardobject"]?.data ?? Data())
+        expect(placed.objects.indices.contains { placed.string($0, "displayName") == wide + " - SF Outline" }, "the paste keeps its single-line title name")
+
         let standard = scene(of: data)
         let plain = standard.first ?? ""
         expect(plain.contains("<font>SFProDisplay-Bold</font>") && plain.contains("<defaultFont>SFProDisplay-Bold</defaultFont>"), "with nothing chosen the caption keeps the title's font")

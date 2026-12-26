@@ -87,11 +87,6 @@ enum EditCaptions {
     /// captions linger. Of those made with these times they left four in five as they were.
     static let lead = 0.05
     static let tail = 0.20
-    /// A single short word stays this long when nothing comes after it, and at least this long when something does.
-    static let shortest = 0.6
-    static let least = 0.4
-    /// The picture is never without a caption for less than this, between two captions or beside a cut. It would flicker.
-    static let flicker = 0.2
     /// No word counts for longer than this. Now and then a recognizer draws one out over the silence after it. A long number is
     /// one word too, and can take nearly two seconds to say.
     static let longestWord = 2.0
@@ -114,7 +109,8 @@ enum EditCaptions {
             var near = said.filter { $0.end > from - 1 && $0.start < to + 1 }
             for index in near.indices { near[index].end = min(near[index].end, near[index].start + longestWord) }
             let lines = sentences(CaptionBuilder.inched(CaptionBuilder.words(near, from: from, to: to)))
-            var wanted = [(start: Double, end: Double, text: String)]()
+            var wanted = [CaptionBuilder.Cue]()
+            func offset(_ time: Double) -> Int { Int((time * fps).rounded()) - piece.first }
             for (index, line) in lines.enumerated() {
                 guard isFaint(EditStretch(start: max(from, line[0].start), end: min(to, line[line.count - 1].end)), in: sound), !saysNothing(line) else { continue }
                 // "I" and a cut, and "mean it" is gone. Of twenty such words in the two vlogs the author captioned three.
@@ -124,34 +120,17 @@ enum EditCaptions {
                 let after = index + 1 < lines.count ? lines[index + 1][0].start : to
                 let parts = CaptionBuilder.phrases(withoutFalseStarts(line))
                 for (place, part) in parts.enumerated() {
-                    wanted.append((max(before, part[0].start - lead), min(after, part[part.count - 1].end + tail),
-                                   wording(part, opens: place == 0, closes: place == parts.count - 1, inOpening: piece.isOpening)))
+                    let text = wording(part, opens: place == 0, closes: place == parts.count - 1, inOpening: piece.isOpening)
+                    wanted.append(CaptionBuilder.Cue(start: offset(max(before, part[0].start - lead)),
+                                                     end: offset(min(after, part[part.count - 1].end + tail)),
+                                                     text: text, earliest: offset(before), latest: offset(after)))
                 }
             }
-            return placed(wanted, from: from, to: to).compactMap { caption in
-                let first = max(piece.first, Int((caption.start * fps).rounded())), end = min(piece.end, Int((caption.end * fps).rounded()))
-                return end > first ? EditCaption(piece: number, first: first, end: end, text: caption.text) : nil
+            return CaptionBuilder.placed(wanted, clipFrames: piece.frames, frame: 1 / fps, vlog: true).map { title in
+                let first = piece.first + title.startFrame
+                return EditCaption(piece: number, first: first, end: first + title.frames, text: title.text)
             }
         }
-    }
-
-    /// Captions one after another between two cuts: each long enough to be read, and no flicker.
-    private static func placed(_ wanted: [(start: Double, end: Double, text: String)], from: Double, to: Double) -> [(start: Double, end: Double, text: String)] {
-        var out = wanted, free = from
-        // Where there is no room for that, they share what there is.
-        let least = min(Self.least, (to - from) / Double(max(1, wanted.count)))
-        for index in out.indices {
-            // From here on the time before the cut belongs to the captions after this one. A word right before a cut would
-            // have its caption for a frame or two, or none at all.
-            let latest = to - least * Double(out.count - 1 - index)
-            let start = max(free, min(wanted[index].start, latest - least))
-            out[index].start = start - free < flicker ? free : start
-            let next = index + 1 < out.count ? min(latest, max(wanted[index + 1].start, out[index].start + least)) : to
-            let end = max(wanted[index].end, out[index].start + shortest)
-            out[index].end = next - end < flicker ? next : end
-            free = out[index].end
-        }
-        return out
     }
 
     // MARK: Wording
@@ -246,6 +225,7 @@ enum EditCaptions {
     /// once for all of them. Again for each of 8,000 it took up to a quarter of a second.
     struct Look {
         fileprivate let attributes: String, settings: String
+        fileprivate let layout: CaptionLayout
 
         /// `share` is how much of the title's width the project's frame shows (`CaptionStyle.share`).
         init(_ style: CaptionStyle, share: Double = 1) {
@@ -256,6 +236,7 @@ enum EditCaptions {
             let size = Double(style.size) / 100 * share.squareRoot()
             // A font that has gone from this Mac gives way to the title's own, as in the helper's other captions.
             let name = [style.font, CaptionStyle.titleFont].compactMap { $0 }.first(where: CaptionFonts.installed)
+            layout = CaptionLayout(font: name, size: style.size, share: share)
             let font = name.flatMap(CaptionFonts.place) ?? (family: "SF Pro Display", style: "Bold")
             let traits = name.flatMap { NSFont(name: $0, size: 12)?.fontDescriptor.symbolicTraits } ?? .bold
             var look = "font=\"\(EditProject.escaped(font.family))\" fontSize=\"\(String(format: "%g", 154.1667 * size))\" fontColor=\"1 1 1 1\""
@@ -276,12 +257,16 @@ enum EditCaptions {
     /// In a storyline a title has no `lane` of its own. `place` moves it away from the foot of the picture and scales it, in
     /// Final Cut's own numbers.
     static func title(_ caption: EditCaption, id: Int, look: Look, lane: Int? = 1, place: (position: String, scale: String)? = nil, offset: String, start: String, duration: String, isOn: Bool) -> String {
-        let text = EditProject.escaped(caption.text)
+        let name = EditProject.escaped(caption.text)
+        let rendered = look.layout.wrapped(caption.text)
+        let multiline = rendered != caption.text
+        let text = multiline ? rendered.components(separatedBy: "\n").map(EditProject.escaped).joined(separator: "\n") : name
+        let attributes = multiline ? look.attributes.replacingOccurrences(of: #"lineSpacing="-16""#, with: #"lineSpacing="6""#) : look.attributes
         let edge = String(repeating: " ", count: 24)
-        var out = "\(edge)<title ref=\"\(effectID)\"\(lane.map { " lane=\"\($0)\"" } ?? "") offset=\"\(offset)\" name=\"\(text) - SF Outline\" start=\"\(start)\" duration=\"\(duration)\" role=\"\(role)\"\(isOn ? "" : " enabled=\"0\"")>\n"
-        out += look.settings
+        var out = "\(edge)<title ref=\"\(effectID)\"\(lane.map { " lane=\"\($0)\"" } ?? "") offset=\"\(offset)\" name=\"\(name) - SF Outline\" start=\"\(start)\" duration=\"\(duration)\" role=\"\(role)\"\(isOn ? "" : " enabled=\"0\"")>\n"
+        out += multiline ? look.settings.replacingOccurrences(of: #"/404" value="-16""#, with: #"/404" value="6""#) : look.settings
         out += "\(edge)    <text>\n\(edge)        <text-style ref=\"ts\(id)\">\(text)</text-style>\n\(edge)    </text>\n"
-        out += "\(edge)    <text-style-def id=\"ts\(id)\">\n\(edge)        <text-style \(look.attributes)/>\n\(edge)    </text-style-def>\n"
+        out += "\(edge)    <text-style-def id=\"ts\(id)\">\n\(edge)        <text-style \(attributes)/>\n\(edge)    </text-style-def>\n"
         if let place { out += "\(edge)    <adjust-transform position=\"\(place.position)\" scale=\"\(place.scale)\"/>\n" }
         return out + "\(edge)</title>\n"
     }
