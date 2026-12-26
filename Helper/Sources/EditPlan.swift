@@ -325,6 +325,16 @@ enum EditPlanner {
         return (rows, order.last(where: spoken.contains))
     }
 
+    /// Candidates in the next of a series of non-overlapping ranges. A line spanning two ranges must be
+    /// offered to both. Only advance past it when it is wholly behind us. An out-of-order transcript still
+    /// gets the full scan, in the order it came in.
+    private static func candidates<T>(_ rest: inout ArraySlice<T>, in range: Range<Int>, ordered: Bool,
+                                      start: (T) -> Double, end: (T) -> Double) -> ArraySlice<T> {
+        guard ordered else { return rest }
+        while let first = rest.first, end(first) <= Double(range.lowerBound) { rest.removeFirst() }
+        return rest.prefix { start($0) < Double(range.upperBound) }
+    }
+
     /// The pieces of the lines that stay, in the order of the recordings. `last` ends the video. Lines in `elsewhere` are in it too,
     /// at another place, so they part what is around them and are not left here a second time. For lines that are `isMoved` themselves
     /// the shots without words do the same.
@@ -339,43 +349,47 @@ enum EditPlanner {
                 if !decision.dropped.contains(index) { out += whole(isOn: true) } else if leaveCuts { out += whole(isOn: false) }
                 continue
             }
-            var found = [EditPiece]()
+            var found = [EditPiece](), remaining = own[...]
+            let divided = parts.count > 1 && zip(own, own.dropFirst()).allSatisfy { $0.stretch.start <= $1.stretch.start }
+            let wordless = leaveCuts && own.allSatisfy(\.isSilent)
+            let shots = leaveCuts && rhythm.shot < .infinity
+            let away = shots && !elsewhere.isEmpty ? own.filter { elsewhere.contains($0.id) }.map { (first: Int(shoot.place(of: $0.stretch.start, in: index)), end: Int(shoot.place(of: $0.stretch.end, in: index).rounded(.up))) } : []
             for part in parts {
-                let lines = lines(own, of: index, in: part, of: shoot, decision, withShots: !isMoved), kept = runs(lines, in: part, rhythm, fps: shoot.fps, last: last)
+                let from = found.count
+                let local = candidates(&remaining, in: part, ordered: divided, start: { shoot.place(of: $0.stretch.start, in: index) }, end: { shoot.place(of: $0.stretch.end, in: index) })
+                let lines = lines(local, of: index, in: part, of: shoot, decision, withShots: !isMoved), kept = runs(lines, in: part, rhythm, fps: shoot.fps, last: last)
                 func piece(_ run: Run, isOn: Bool) -> EditPiece {
                     let said = run.lines.filter { $0.id > 0 }
                     return EditPiece(recording: index, first: run.first, end: run.end, isOn: isOn, phrases: said.map(\.id), begins: said.map { Int($0.start) })
                 }
                 found += kept.map { piece($0, isOn: true) }
                 guard leaveCuts else { continue }
-                // What goes, in the room the kept pieces leave. So nothing said is missing, and nothing is there twice.
-                for (low, high) in zip([part.lowerBound] + kept.map(\.end), kept.map(\.first) + [part.upperBound]) where high > low {
-                    let gone = lines.filter { !$0.stays }.compactMap { line -> Line? in
-                        var line = line
-                        (line.start, line.end, line.stays) = (max(line.start, Double(low)), min(line.end, Double(high)), !elsewhere.contains(line.id))
-                        return line.end - line.start < 0.5 ? nil : line
+                // A wordless recording appears in full, one disabled piece for each part that the editor has not put back.
+                if wordless, kept.isEmpty {
+                    found.append(EditPiece(recording: index, first: part.lowerBound, end: part.upperBound, isOn: false, phrases: []))
+                } else {
+                    // The review window needs this after every change. Scan the rejected lines once instead of once per gap.
+                    var rejected = lines.filter { !$0.stays }[...]
+                    let ordered = zip(rejected, rejected.dropFirst()).allSatisfy { $0.start <= $1.start }
+                    for (low, high) in zip([part.lowerBound] + kept.map(\.end), kept.map(\.first) + [part.upperBound]) where high > low {
+                        let gone = candidates(&rejected, in: low..<high, ordered: ordered, start: { $0.start }, end: { $0.end }).compactMap { line -> Line? in
+                            var line = line
+                            (line.start, line.end, line.stays) = (max(line.start, Double(low)), min(line.end, Double(high)), !elsewhere.contains(line.id))
+                            return line.end - line.start < 0.5 ? nil : line
+                        }
+                        let apart = EditRhythm(pause: 0.8, lead: 0.08, tail: 0.12, shortest: rhythm.shortest, ending: 0)
+                        found += runs(gone, in: low..<high, apart, fps: shoot.fps, longest: 12).map { piece($0, isOn: false) }
                     }
-                    let apart = EditRhythm(pause: 0.8, lead: 0.08, tail: 0.12, shortest: rhythm.shortest, ending: 0)
-                    found += runs(gone, in: low..<high, apart, fps: shoot.fps, longest: 12).map { piece($0, isOn: false) }
                 }
-            }
-            found.sort { $0.first < $1.first }
-            // A shot in which nobody speaks has no lines to leave. Without it nothing in the timeline would say that there was one. The same
-            // for each part of it, when somebody has put another part back.
-            if leaveCuts, own.allSatisfy(\.isSilent) {
-                let left = whole(isOn: false).filter { part in !found.contains { $0.isOn && $0.first < part.end && $0.end > part.first } }
-                found = (found.filter { piece in !left.contains { $0.first < piece.end && $0.end > piece.first } } + left).sorted { $0.first < $1.first }
-            }
-            if leaveCuts, rhythm.shot < .infinity {
-                let away = own.filter { elsewhere.contains($0.id) }.map { (first: Int(shoot.place(of: $0.stretch.start, in: index)), end: Int(shoot.place(of: $0.stretch.end, in: index).rounded(.up))) }
-                for part in parts {
-                    let there = (found.map { (first: $0.first, end: $0.end) } + away.filter { place in part.contains(place.first) }).filter { part.contains($0.first) }.sorted { $0.first < $1.first }
+                // Fill the long pauses of this part before moving on. Other parts have no pieces in it.
+                if shots {
+                    let there = (found[from...].map { (first: $0.first, end: $0.end) } + away.filter { part.contains($0.first) }).sorted { $0.first < $1.first }
                     for (low, high) in zip([part.lowerBound] + there.map(\.end), there.map(\.first) + [part.upperBound]) where Double(high - low) >= rhythm.shot * shoot.fps {
                         found.append(EditPiece(recording: index, first: low, end: high, isOn: false, phrases: []))
                     }
                 }
-                found.sort { $0.first < $1.first }
             }
+            found.sort { $0.first < $1.first }
             out += found
         }
         return out
@@ -384,7 +398,7 @@ enum EditPlanner {
     /// The phrases of a recording that lie in a part of it: what is said, and the noises that stay. Words that go part the lines
     /// around them, and so does a noise that somebody has taken out. Any other goes or stays with the pause it is in. A shot that was put
     /// in is a line without a number.
-    private static func lines(_ own: [EditPhrase], of recording: Int, in part: Range<Int>, of shoot: EditShoot, _ decision: EditDecision, withShots: Bool) -> [Line] {
+    private static func lines(_ own: ArraySlice<EditPhrase>, of recording: Int, in part: Range<Int>, of shoot: EditShoot, _ decision: EditDecision, withShots: Bool) -> [Line] {
         let low = Double(part.lowerBound), high = Double(part.upperBound), fps = shoot.fps
         var out = [Line](), silence = 0.0, reached: Double?
         for phrase in own {

@@ -401,6 +401,15 @@ import AVFoundation
         let half = shoot(frame, [file("A")], parts: [[EditStretch(start: 9.92, end: 12.2), EditStretch(start: 30, end: 40)]])
         check(["0: 248-305", "0: 750-835"], said([("One", 10, 12), ("Two", 30, 31)]), keep(1, 2), in: half, "at the ends of a part")
 
+        // A single phrase that crosses a cut still belongs to both parts of the selection.
+        let split = EditPlanner.pieces(half, phrases: said([("Long", 10, 31)]), decision: keep(), rhythm: slow, leaveCuts: true)
+        expect(told(split) == ["0: 248-305 off", "0: 750-778 off"] && split.map(\.phrases) == [[1], [1]], "one phrase crosses parts: \(split)")
+        // Overlapping or out-of-order recognition times must not lose a reject on either side of a kept piece.
+        let spanning = EditPlanner.pieces(one, phrases: said([("Long", 1, 9), ("Keep", 4, 5)]), decision: keep(2), rhythm: slow, leaveCuts: true)
+        expect(told(spanning) == ["0: 23-100 off", "0: 100-185", "0: 185-228 off"] && spanning.map(\.begins) == [[25], [100], [185]], "one reject in two gaps: \(spanning)")
+        let early = EditPlanner.pieces(one, phrases: said([("Late", 12, 13), ("Early", 1, 2), ("Keep", 4, 5)]), decision: keep(3), rhythm: slow, leaveCuts: true)
+        expect(told(early) == ["0: 23-53 off", "0: 100-185", "0: 298-328 off"] && early.map(\.phrases) == [[2], [3], [1]], "out of order: \(early)")
+
         // The same file twice, each time with its own lines, and in the order of the footage.
         let twice = shoot(frame, [file("A"), file("B"), file("A")], parts: [[EditStretch(start: 30, end: 40)], [EditStretch(start: 0, end: 60)], [EditStretch(start: 0, end: 20)]])
         check(["0: 770-835", "1: 120-160", "2: 245-360"], said([("One", 31, 33)]) + said([("Two", 5, 6)], in: 1, from: 2) + said([("Three", 10, 12)], in: 2, from: 3), keep(1, 2, 3), in: twice, "the same file twice")
@@ -1445,6 +1454,8 @@ extension EditProjectTests {
             let phrases = phrases(shoot, &dice), decision = decision(phrases, &dice), rhythm = EditRhythm.of(dice.one(of: EditStyle.allCases)), leaveCuts = dice.chance(0.5)
             let opening = EditPlanner.opening(shoot, phrases: phrases, decision: decision, rhythm: rhythm)
             let pieces = EditPlanner.joined(opening, EditPlanner.pieces(shoot, phrases: phrases, decision: decision, rhythm: rhythm, leaveCuts: leaveCuts))
+            let other = EditPlanner.joined(opening, EditPlanner.pieces(shoot, phrases: phrases, decision: decision, rhythm: rhythm, leaveCuts: !leaveCuts))
+            if pieces.filter(\.isOn) != other.filter(\.isOn) { note(["keeping disabled clips changed the picks or their timing"]) }
             guard !pieces.isEmpty else { return }
             note(broken(pieces, shoot, phrases, decision, rhythm, leaveCuts: leaveCuts))
             // An edit of which nothing would be left makes no project.
