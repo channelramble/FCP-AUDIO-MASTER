@@ -27,9 +27,9 @@
 `Tools/handoff.zsh` replaces everything between the two marks.
 
 <!-- now -->
-**Written 2026-12-25 14:07 EST.**
+**Written 2026-12-25 21:51 EST.**
 
-**Checkpoint.** Private timeline revision verified in Final Cut. A text-width estimate missed real collisions when SF Outline wrapped sooner than expected. A single active title with explicit breaks for short exchanges passed a 4K render check, including through a dissolve. Compare rendered captions and read back the saved timeline before claiming placement. No code or release changes in this pass. Refresh this section every ten minutes during work and at handoff.
+**Toolkit maintenance.** The owner asked to keep improving the toolkit. Working on toolkit-name-2. Two new tests reproduced incomplete timeline copies with a selected title outside the viewport. Checking that fix, caption timing, opt-in review and upgrades. No release, installation, live editor or external AI tests. Refresh this section every ten minutes during work and at handoff.
 
 - **Editing Assistant:** A live project confirmed that disabled primary clips still occupy time. For a continuous first cut, turn off “Leave the cut parts in the timeline”. On an existing cut, omitting disabled primary clips and subtracting their cumulative duration from subsequent primary offsets (including transitions) and the sequence duration worked. Keep connected offsets in source time. Confirmed by reading back the result in Final Cut. No app code changed in this step.
 - **A fault of every version up to 3.5.2, found and being mended:** a balance that is started while a caption is selected sees no clips. Final Cut's Select All means "all titles" while only titles are selected (143 of 475 things in the test project). The mend is in `MixDriver.copyTimeline` on `toolkit-name-2` (nothing is selected when Select All is chosen); its check in `tests/DriverTests.swift` is being written. Until it is out: click an empty place of the timeline before starting a balance.
