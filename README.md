@@ -259,11 +259,11 @@ In **Customize Captions… → AI review**, choose **GPT-6.3 Astra · Ultra** wi
 
 When you press **⇧⌘J**, the provider gets the words and relative times of the selected clip, including a second transcription when available. Even a misheard line can contain sensitive information. File and project names are left out. The reviewer can correct wording within the existing titles. It cannot listen to the sound, separate overlapping voices or add a missed line. Check names, numbers and jokes in the Text inspector.
 
-If the tool is unavailable, times out, reports a model substitution or returns a malformed answer, the helper keeps the local captions and says so. A rehearsal of this command always stays local.
+If the tool is unavailable, times out, reports a model substitution or returns a malformed answer, the helper uses the local captions. The notice can explain what happened, including a usage limit, a timeout or a sign-in problem. A rehearsal of this command always stays local.
 
 **Editing Assistant** keeps the provider you selected for the edit. It uses the higher effort for its existing transcript review only when its provider, model and effort all match the saved AI review choice. A local edit stays local.
 
-When you use the picks window, a successful caption review is saved on your Mac with those picks, including lines that needed no correction. Making another project with the same transcript, model, review settings and caption lines reuses it. If there are new lines to check, those lines go to the chosen provider with the **full transcript** and can use quota. A different transcript, a different review setting or a missing review file can require a fresh review. A failed review will be retried the next time you make a project. The review file expires with the saved picks.
+A successful Editing Assistant caption review is saved on your Mac with the picks, including lines that needed no correction. Making another project with the same transcript, model, review settings and caption lines reuses it. If there are new lines to check, those lines go to the chosen provider with the **full transcript** and can use quota. A different transcript, a different review setting or a missing review file can require a fresh review. A failed review will be retried the next time you make a project. The review file expires with the saved picks.
 
 ### A second listener: Whisper
 
@@ -287,11 +287,18 @@ Each sentence becomes one title. A sentence longer than about 40 characters is s
 
 The first and last words of a clip are checked twice. The helper hears the sentence around the clip, which is how it gets the words right, and then the clip by itself, which shows which words are really inside the cut. Ordinals are written out ("first", not "1st").
 
-If you always respell a word, tell the helper once, and it writes it your way from then on:
+### Teach the helper a spelling
 
-```sh
-defaults write com.channelramble.sf-outline-captions.quotes captionSpellings -dict dog dawg little "lil'"
-```
+Choose **Final Cut Pro → Services → Customize Captions… → Spellings…**. Enter one word under **Heard as** and what you want to see under **Show in captions**. For example, enter `eyephone` and `iPhone`, or `fcp` and `Final Cut Pro`. Click **Done**, then **Save** in Customize Captions.
+
+- Matching ignores case and treats straight and curly apostrophes alike. It works on whole words, so `pod` leaves `podcast` alone. The replacement can be a phrase.
+- The helper uses your spellings for new quoted captions and Editing Assistant captions. Existing titles stay as you edited them. This changes the wording of captions only, without training a speech model.
+- To remove an entry, use its minus button, then **Done** and **Save**. **Cancel** discards pending changes. **Use Default** leaves your saved spellings in place.
+- Spellings previously set with the `captionSpellings` preference are available in the same list. A Terminal command using `-dict` replaces the whole list.
+
+### Timing and line breaks
+
+The helper gives short replies about 0.9 seconds when there is room, keeping each title inside its clip. A faster exchange can require shorter captions. When a line is wide enough to wrap, the helper measures the chosen font and size and tries to break near a pause or between phrases. The title name in the timeline stays on one line. Separate caption commands on different stacked clips can still put titles on top of one another.
 
 No recognizer gets everything. On a hard project (a quiet voice off camera, in a noisy shop) about four captions in ten needed no edit at all. A clear voice near the microphone does much better.
 
@@ -408,7 +415,9 @@ FCP_TOOLKIT_SIGN_ID="<your signing identity>" Helper/build.zsh "/tmp/FCP Toolkit
 Tools/make-release.zsh /tmp/release "/tmp/FCP Toolkit.app"
 ```
 
-`build-whisper.zsh` needs git, cmake and ninja. It builds two programs that link against nothing but macOS itself, and `Helper/build.zsh` puts them inside the app and signs them with it. Without them the helper is built with no Whisper of its own, and uses a Homebrew `whisper-cpp` if it finds one. Without a signing identity the build is signed ad hoc, and macOS will ask for the Accessibility permission again after every build.
+`build-whisper.zsh` needs git, cmake and ninja. It builds two programs that link against nothing but macOS itself, and `Helper/build.zsh` puts them inside the app and signs them with it. Development builds can use Homebrew `whisper-cpp` when the bundled programs are absent. Release packaging requires both bundled programs and the licence. Without a signing identity the build is signed ad hoc, and macOS will ask for the Accessibility permission again after every build.
+
+Use an empty folder on a local volume that supports hard links for packaging. Both the current and the legacy update archive are extracted, checked and compared with the signed app before either is delivered. The packager refuses to overwrite existing output files.
 
 ## Credits and licences
 
@@ -421,13 +430,15 @@ Tools/make-release.zsh /tmp/release "/tmp/FCP Toolkit.app"
 Run these from the repository root on a Mac. None of them needs Final Cut Pro open or changes anything on the Mac.
 
 ```sh
-tests/run.zsh                # builds the checks, runs them side by side and says how each went, in about a minute
+tests/run.zsh                # offline checks, including the model installer and a synthetic XML title
 tests/run.zsh caption plan   # only some of them: the head of the script lists all
 ```
 
 Whole balances, echo runs and Undo are checked against a stand-in for Final Cut Pro (`tests/StandIn.swift`): a timeline that is read, changed, cut and stopped halfway like a real one.
 
-Two more need the `Subtitle.moti` from inside your copy of Final Cut Pro. The first checks the caption title. The second runs `Install.command` through a new Mac, one that keeps Terminal out of Final Cut's settings, one that holds the downloaded app back, one with the app under its former names and others, each in a temporary home folder:
+Test both release archives and failure recovery with `tests/test-package.zsh "/tmp/FCP Toolkit.app"`. The tests run in temporary folders.
+
+Two more checks need the `Subtitle.moti` from inside your copy of Final Cut Pro. The first checks the caption title. The second runs `Install.command` through a new Mac, one that keeps Terminal out of Final Cut's settings, one that holds the downloaded app back, one with the app under its former names and others, each in a temporary home folder:
 
 ```sh
 python3 tests/test_style.py "/path/to/Subtitle.moti"
