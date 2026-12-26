@@ -27,9 +27,9 @@
 `Tools/handoff.zsh` replaces everything between the two marks.
 
 <!-- now -->
-**Written 2026-12-25 22:30 EST.**
+**Written 2026-12-25 22:34 EST.**
 
-**Toolkit maintenance.** The 3.6.0 source branch toolkit-name-2 is at 2ab94a1. New fixes cover conflicting speech models, linked tones, simultaneous installs, saving newer builds, repeated words after review and expiry of saved edits. The individual regression tests pass. The final full offline suite, signed candidate and developer probe are building on the test Mac. No release or live installation. Refresh this section every ten minutes during work and at handoff.
+**Toolkit maintenance.** Completed on toolkit-name-2 at 2ab94a1, 3.6.0 build 29. Signed on the test Mac. All 21 offline groups passed with 1,500 simulated shoots. Separate timing stress test across eight frame rates and both modes covered 80,000 sequences with no lost, overlapping or out-of-clip text. Both package layouts matched this commit and the signed app byte for byte. The installer matrix, signature checks against four prior builds, simulated manual-install conflict and signed rollback passed. The developer probe compiled. No installation, release or live provider requests. Next, verify the factory Motion title, notification, real Accessibility, caption rendering, Services and both edit modes on a scratch project when the owner gives the word. Refresh this section every ten minutes during work and at handoff.
 
 - **Picks window.** Disabled primary clips occupy timeline time. Turn off **Keep disabled clips** for a continuous cut. This choice applies to one project. A successful proofread of identical lines can be reused from the picks folder. A new line may send the whole transcript again.
 - **Timeline selection.** Selecting a title can limit Select All to titles, even when the title has scrolled out of view. Fixed in 9404364 on toolkit-name-2 with driver tests for hidden selections and changes during copying. Confirm the fix with a real editor on a scratch project before publishing.
