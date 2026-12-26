@@ -35,6 +35,18 @@ import AppKit
         expect(initial.reviewer.itemTitles == options.map(\.title), "review offers Off, ChatGPT and Claude in order")
         expect(initial.reviewer.window === alert.window && initial.reviewer.isEnabled && !initial.reviewer.isHiddenOrHasHiddenAncestor && !initial.reviewer.bounds.isEmpty, "the review menu is visible and enabled even with an unavailable font")
         expect(initial.selectedReviewer == .off && CaptionReviewer.saved == .off, "review starts off")
+        expect(initial.privacy.stringValue.contains("on this Mac"), "the local choice explains that the clip stays local")
+        for percent in CaptionStyle.sizes {
+            initial.preview.size = percent
+            let layout = CaptionLayout(font: initial.preview.font, size: percent, share: 1)
+            expect(initial.preview.rendered == layout.wrapped(initial.preview.sample), "the preview uses the actual caption's line breaks at \(percent)%")
+        }
+        for (reviewer, name) in [(CaptionReviewer.chatGPT, "ChatGPT"), (.claude, "Claude")] {
+            initial.reviewer.selectItem(withTitle: reviewer.title)
+            _ = initial.reviewer.sendAction(initial.reviewer.action, to: initial.reviewer.target)
+            expect(initial.privacy.stringValue.contains(name) && initial.privacy.stringValue.contains("quota"), "the selected provider, before saving")
+            expect(initial.privacy.cell!.cellSize(forBounds: NSRect(x: 0, y: 0, width: 380, height: 500)).height <= 43, "the privacy text fits")
+        }
         initial.reviewer.selectItem(at: 1)
         expect(initial.selectedReviewer == .chatGPT && CaptionReviewer.saved == .off, "selecting a provider alone does not opt in")
         expect(CaptionStyleDialog.result(.alertSecondButtonReturn, choice: initial) == nil && CaptionReviewer.saved == .off, "Cancel leaves review off")

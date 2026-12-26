@@ -77,6 +77,8 @@ final class CaptionPreview: NSView {
     var size = 100 { didSet { needsDisplay = true } }
     var sample = "\"Here's how your captions look\""
 
+    var rendered: String { CaptionLayout(font: font, size: size, share: 1).wrapped(sample) }
+
     override var isFlipped: Bool { true }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -85,15 +87,16 @@ final class CaptionPreview: NSView {
         let paragraph = NSMutableParagraphStyle()
         paragraph.alignment = .center
         paragraph.lineBreakMode = .byWordWrapping
-        let area = bounds.insetBy(dx: 12, dy: 8)
+        let area = bounds.insetBy(dx: 12, dy: 8), wordsToShow = rendered
         func text(_ points: CGFloat) -> NSAttributedString {
             let face = NSFont(name: font, size: points) ?? NSFont.boldSystemFont(ofSize: points)
-            return NSAttributedString(string: sample, attributes: [
+            return NSAttributedString(string: wordsToShow, attributes: [
                 .font: face, .foregroundColor: NSColor.white, .strokeColor: NSColor.black, .strokeWidth: -7, .paragraphStyle: paragraph,
             ])
         }
         // Sizes in proportion, as long as the words fit the frame. A very large size is shown as large as fits.
-        var points = max(8, bounds.height * 0.2 * CGFloat(size) / 100)
+        // The preview represents the title's safe text width, not the whole image.
+        var points = max(8, (area.width - 6) * CaptionLayout.standardPoints / CaptionLayout.lineWidth * CGFloat(size) / 100)
         var words = text(points)
         while points > 8, words.boundingRect(with: NSSize(width: area.width, height: .greatestFiniteMagnitude), options: [.usesLineFragmentOrigin, .usesFontLeading]).height > area.height {
             points -= 1
@@ -289,6 +292,7 @@ enum CaptionStyleDialog {
         let face = NSPopUpButton(frame: .zero, pullsDown: false)
         let size = NSPopUpButton(frame: .zero, pullsDown: false)
         let reviewer = NSPopUpButton(frame: .zero, pullsDown: false)
+        let privacy = NSTextField(wrappingLabelWithString: "")
         let preview = CaptionPreview(frame: NSRect(x: 0, y: 0, width: 380, height: 120))
         let note = NSTextField(labelWithString: "")
         let spellings = NSButton(title: "Spellings…", target: nil, action: nil)
@@ -402,6 +406,13 @@ enum CaptionStyleDialog {
         func update() {
             preview.font = font ?? CaptionStyle.titleFont
             preview.size = percent
+            switch selectedReviewer {
+            case .off:
+                privacy.stringValue = "Generate Quoted Captions keeps dialogue on this Mac. Editing Assistant uses the provider you choose for each edit."
+            case .claude, .chatGPT:
+                let who = selectedReviewer == .claude ? "Claude" : "ChatGPT"
+                privacy.stringValue = "Review sends captions and alternate transcripts to \(who). Audio and video stay here. This can take minutes and use quota. Matching edits also use this review effort."
+            }
             if let missing, font == missing {
                 note.stringValue = CaptionFonts.missingNote(missing)
             } else if let font, !CaptionFonts.installed(font) {
@@ -475,7 +486,11 @@ enum CaptionStyleDialog {
         choice.preview.heightAnchor.constraint(equalToConstant: 120).isActive = true
         choice.reviewer.setAccessibilityLabel("AI review")
         choice.reviewer.widthAnchor.constraint(equalToConstant: 300).isActive = true
-        let privacy = NSTextField(wrappingLabelWithString: "AI review sends caption text and alternate transcripts to the provider. Media stays here. It can take minutes and use quota. Editing Assistant uses full review only with the same model and effort.")
+        choice.reviewer.target = choice
+        choice.reviewer.action = #selector(Choice.changed(_:))
+        let privacy = choice.privacy
+        // Keep the alert stable when the explanation changes after choosing a provider.
+        privacy.heightAnchor.constraint(equalToConstant: 42).isActive = true
         for note in [choice.note, privacy] {
             note.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
             note.textColor = .secondaryLabelColor

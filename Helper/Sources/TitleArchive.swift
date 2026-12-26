@@ -50,11 +50,13 @@ struct CaptionStyle: Equatable {
 /// rendered words, after spelling corrections and any review. Otherwise duplicate detection and
 /// paste verification would depend on the font chosen when a caption was made.
 struct CaptionLayout {
+    static let standardPoints = 154.1667
+    static let lineWidth = 2580.0
     private let font: CTFont
     private let limit: Double
 
     init(font name: String?, size: Int, share: Double) {
-        let points = 154.1667 * Double(size) / 100 * share.squareRoot()
+        let points = Self.standardPoints * Double(size) / 100 * share.squareRoot()
         let face = name ?? CaptionStyle.titleFont
         let candidate = CTFontCreateWithName(face as CFString, points, nil)
         if CTFontCopyPostScriptName(candidate) as String != face,
@@ -63,7 +65,7 @@ struct CaptionLayout {
         } else { font = candidate }
         // SF Outline wraps earlier than the distance between its margins would suggest. In a
         // 3840-wide project the measured safe width for a line including both quotes was about 2580.
-        limit = 2580 * share
+        limit = Self.lineWidth * share
     }
 
     private func width(_ text: String) -> Double {
