@@ -376,27 +376,46 @@ final class Host: NSObject, NSApplicationDelegate {
         expect(said == ["Edit Vlog: Claude is reading what was said. This takes a minute or two…", "Edit Vlog: Claude is checking 1 caption…"], "what it said: \(said)")
         // Same saved shoot, different project output. Only the first copy needs a review.
         do {
-            var edit = AIEdit(style: .vlog), initial = job(.vlog) { $0.captions = true }
+            let edit = AIEdit(style: .vlog)
+            var initial = job(.vlog) { $0.captions = true }
             let thought = try await edit.think(initial)
             let place = room.appendingPathComponent("Saved with captions")
             try FileManager.default.createDirectory(at: place, withIntermediateDirectories: true)
             defer { try? FileManager.default.removeItem(at: place) }
-            edit.making = place
             put(nil, "fixes.calls")
-            _ = try await edit.build(initial, thought)
+            _ = try await edit.build(initial, thought, savedIn: place)
             initial.options.leaveCuts = true
             put(#"{"is_error":true,"result":"Overloaded"}"#, "fixes.json")
-            let again = try await edit.build(initial, thought)
+            let again = try await edit.build(initial, thought, savedIn: place)
             expect(got("fixes.calls") == "x" && again.project.captions.contains { $0.text.contains("table") }, "changing only the disabled clips spent another review or lost a correction")
             // A different transcript cannot inherit a correction even if the same caption and its timing survive.
             var other = thought
             other.phrases[0].words[0].text += " More."
-            let failed = try await edit.build(initial, other)
+            let failed = try await edit.build(initial, other, savedIn: place)
             expect(got("fixes.calls") == "xx" && failed.project.captions.contains { $0.text.contains("cable") }, "reused the review of different speech")
             put(#"{"structured_output":{"fixes":[]}}"#, "fixes.json")
-            _ = try await edit.build(initial, other)
-            _ = try await edit.build(initial, other)
+            _ = try await edit.build(initial, other, savedIn: place)
+            _ = try await edit.build(initial, other, savedIn: place)
             expect(got("fixes.calls") == "xxx", "failed reviews retry and a valid empty answer lasts")
+            // Another model or effort must not silently inherit the last one's answer.
+            let line = EditJudge.Line(recording: 1, second: 15.9, text: "Can you pass me the cable?")
+            let agent = initial.options.agent
+            var proof = EditReviews.Proof(in: place, agent: agent, fullEffort: false, transcript: "A")
+            proof.record(line, correction: "Can you pass me the table?")
+            try proof.save(in: place)
+            func reread(_ agent: EditJudge.Agent, full: Bool = false) -> EditReviews.Proof {
+                EditReviews.Proof(in: place, agent: agent, fullEffort: full, transcript: "A")
+            }
+            expect(reread(agent).correction(line)?.contains("table") == true, "a matching review is reused")
+            var changed = line
+            changed.second += 1
+            expect(reread(agent).correction(changed) == nil, "identical words elsewhere are independent")
+            expect(reread(agent, full: true).correction(line) == nil && reread(.init(mind: .codex)).correction(line) == nil, "new effort and provider need a new review")
+            proof.record(line, correction: "Entirely unrelated.")
+            try proof.save(in: place)
+            expect(reread(agent).correction(line) == nil, "a damaged cache is not trusted")
+            try Data("incomplete".utf8).write(to: place.appendingPathComponent("proofreading.json"))
+            expect(reread(agent).correction(line) == nil, "malformed review files are optional")
         }
         // When that fails, the captions are as they were heard, and the edit is none the worse.
         put("{\"is_error\": true, \"result\": \"Overloaded\"}", "fixes.json")

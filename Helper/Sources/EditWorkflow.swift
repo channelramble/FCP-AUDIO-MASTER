@@ -178,7 +178,7 @@ struct AIEdit {
                     if job.options.review { thought.notes.append("The picks could not be saved, so there was no window to look them over: \(error.localizedDescription)") }
                 }
             }
-            result = try await build(job, thought)
+            result = try await build(job, thought, savedIn: folder)
             result.cut = folder
         } catch is CancellationError { throw CaptionError("\(style.title) stopped. Nothing was changed, and \(folder == nil ? "what was heard so far is kept." : "the picks are kept: choose \(style.way), on the same clips to look them over.")") }
         guard let rehearsal else { return try await deliver(result, of: job) }
@@ -223,7 +223,7 @@ struct AIEdit {
         let cut = try await Task.detached { try reviews.open(place) }.value
         var job = cut.job
         if let reviewLeaveCuts { job.options.leaveCuts = reviewLeaveCuts }
-        var result = try await build(job, cut.thought, looked: cut.review)
+        var result = try await build(job, cut.thought, looked: cut.review, savedIn: place)
         (result.isLookedOver, result.cut) = (true, place)
         return try await deliver(result, of: job)
     }
@@ -853,7 +853,7 @@ struct AIEdit {
     private static let whole = " and is in the video whole."
 
     /// Makes the project of what stays: as it was decided, or as the editor has left it after looking it over.
-    func build(_ job: Job, _ thought: Thought, looked: EditReview? = nil) async throws -> Result {
+    func build(_ job: Job, _ thought: Thought, looked: EditReview? = nil, savedIn folder: URL? = nil) async throws -> Result {
         let shoot = thought.shoot, phrases = thought.phrases, heard = thought.heard, agent = job.options.agent, mind = agent.mind, decision = looked?.decision ?? thought.decision, rhythm = looked?.rhythm ?? .of(style)
         let text = EditTranscript(recordings: shoot.recordings.map { .init(name: $0.name, seconds: $0.seconds) }, phrases: phrases).text
         var notes = thought.notes, sounds = [Int: EditSound](), hasTrouble = Self.another(than: agent, thought.decision) != nil
@@ -902,7 +902,7 @@ struct AIEdit {
         try await withThrowingTaskGroup(of: Part.self) { group in
             var isReading = toRead > 0
             if job.options.balance { group.addTask { let (sounds, unread) = try await balance(bare, levels: job.options.levels); return .sounds(sounds, unread: unread) } } else if isReading { say(reading) }
-            if isReading { group.addTask { let (captions, remark) = try await proofread(bare, transcript: text, agent: agent); return .captions(captions, remark: remark) } }
+            if isReading { group.addTask { let (captions, remark) = try await proofread(bare, transcript: text, agent: agent, savedIn: folder); return .captions(captions, remark: remark) } }
             for try await part in group {
                 switch part {
                 case .sounds(let sounds, let unread):
@@ -992,13 +992,13 @@ struct AIEdit {
 
     /// Has the captions read over by whoever decided on the cut. When that fails they stay as they were heard: a wrong word is
     /// no reason to lose an edit.
-    private func proofread(_ project: EditProject, transcript: String, agent: EditJudge.Agent) async throws -> (captions: [EditCaption], remark: String?) {
+    private func proofread(_ project: EditProject, transcript: String, agent: EditJudge.Agent, savedIn folder: URL?) async throws -> (captions: [EditCaption], remark: String?) {
         let captions = project.captions
         guard !captions.isEmpty, agent.mind != .own else { return (captions, nil) }
         let (lines, places) = Self.asked(project)
         // Only an explicit match opts a whole edit into a longer review. Never change who receives an edit.
         let full = CaptionReviewer.saved.agent == agent
-        var proof = EditReviews.Proof(in: making, agent: agent, fullEffort: full, transcript: transcript)
+        var proof = EditReviews.Proof(in: folder, agent: agent, fullEffort: full, transcript: transcript)
         var fixes = [Int: String](), pending = [Int](), remark: String?
         for (index, line) in lines.enumerated() {
             if let text = proof.correction(line) {
@@ -1014,8 +1014,8 @@ struct AIEdit {
                     fixes[index] = reply[slot]
                     proof.record(lines[index], correction: reply[slot])
                 }
-                if let making {
-                    do { try proof.save(in: making) } catch {
+                if let folder {
+                    do { try proof.save(in: folder) } catch {
                         remark = "The corrections are in this project, but could not be saved with the picks. Making another project may use another caption review."
                     }
                 }
