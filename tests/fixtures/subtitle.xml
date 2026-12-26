@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- A synthetic XML tree for the style tests. This is not an installable Motion title. -->
+<ozml>
+  <scene>
+    <sceneSettings><width>3840</width><height>2160</height></sceneSettings>
+    <layer id="1">
+      <scenenode name="Text" id="2">
+        <style id="3">
+          <parameter name="Font"><font>Test</font><defaultFont>Test</defaultFont></parameter>
+          <parameter name="Size" value="40"/>
+          <parameter name="Face" flags="8"><parameter name="Color" flags="8"/></parameter>
+          <parameter name="Outline" flags="32776">
+            <parameter name="Color" flags="8"/><parameter name="Width" value="1"/>
+          </parameter>
+          <parameter name="Line Spacing" value="0"/>
+        </style>
+        <styleRun style="3" length="4"/>
+        <paragraphStyle><parameter name="Alignment" value="1"/></paragraphStyle>
+        <paragraphMarginsCached cached="1" left="-1680" right="1680" top="840" bottom="-840"/>
+        <parameter name="Object">
+          <parameter name="Text"><text>Test</text></parameter>
+          <parameter name="Left Margin" value="-1680"><curve value="-1680"/></parameter>
+          <parameter name="Right Margin" value="1680"><curve value="1680"/></parameter>
+          <parameter name="Bottom Margin" value="-840"><curve value="-840"/></parameter>
+          <parameter name="Top Margin" value="840"/>
+          <parameter name="Alignment"><parameter name="Vertical Alignment" value="2"/></parameter>
+        </parameter>
+        <behavior id="4"><target ref="2"/><timing start="0" duration="20"/></behavior>
+      </scenenode>
+      <scenenode name="Shape" id="5">
+        <parameter name="Properties"><parameter name="Opacity" value="1"/></parameter>
+      </scenenode>
+      <scenenode name="Animation Style" id="6">
+        <parameter name="Object"><parameter name="Animation Style" value="1"/></parameter>
+      </scenenode>
+    </layer>
+  </scene>
+</ozml>
