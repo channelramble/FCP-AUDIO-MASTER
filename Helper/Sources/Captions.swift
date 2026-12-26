@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// One recognized word with its position in the media file, in seconds.
 struct SpokenWord: Equatable, Codable {
@@ -143,17 +144,47 @@ enum CaptionBuilder {
     }
 
     /// Spellings the editor prefers, as "heard: wanted". From the `captionSpellings` setting.
-    static var spellings: [String: String] = (UserDefaults.standard.dictionary(forKey: "captionSpellings") as? [String: String]) ?? [:]
+    private static func key(_ word: String) -> String {
+        word.lowercased().replacingOccurrences(of: "’", with: "'")
+    }
+
+    /// Existing defaults can contain mixed case and two keys for the same word. Prefer
+    /// the spelling the prior helper found by a direct lookup, independent of enumeration order.
+    private static func normalized(_ entries: [String: String]) -> [String: String] {
+        var result = [String: String]()
+        for heard in entries.keys.sorted() {
+            let name = key(heard)
+            guard !name.isEmpty, let value = entries[heard], !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
+            if result[name] == nil || name == heard { result[name] = value }
+        }
+        return result
+    }
+
+    /// A long-lived helper can show the settings while a background edit is preparing its captions.
+    private static let custom = OSAllocatedUnfairLock(initialState: normalized(UserDefaults.standard.dictionary(forKey: "captionSpellings") as? [String: String] ?? [:]))
+    static var spellings: [String: String] {
+        get { custom.withLock { $0 } }
+        set {
+            let values = normalized(newValue)
+            custom.withLock { $0 = values }
+        }
+    }
+
     private static let ordinals = ["1st": "first", "2nd": "second", "3rd": "third", "4th": "fourth", "5th": "fifth", "6th": "sixth", "7th": "seventh", "8th": "eighth", "9th": "ninth", "10th": "tenth"]
 
     /// A word as it is written in a caption: "1st" as "first", and the editor's own spellings. Punctuation and a capital stay.
     static func written(_ text: String) -> String {
+        guard !text.contains("*") else { return text }
+        if text.contains("["), ["[bleep]", "[censored]", "[redacted]"].contains(where: { text.lowercased().contains($0) }) { return text }
         let letters = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "'’"))
         let scalars = Array(text.unicodeScalars)
         guard let head = scalars.firstIndex(where: { letters.contains($0) }), let tail = scalars.lastIndex(where: { letters.contains($0) }) else { return text }
         let core = String(String.UnicodeScalarView(scalars[head...tail]))
-        guard var swap = ordinals[core.lowercased()] ?? spellings[core.lowercased()] else { return text }
-        if let first = core.first, first.isUppercase, !(core.first?.isNumber ?? false) { swap = swap.prefix(1).uppercased() + swap.dropFirst() }
+        let name = key(core)
+        guard var swap = spellings[name] ?? ordinals[name] else { return text }
+        if core.first?.isUppercase == true && !swap.prefix(while: { !$0.isWhitespace }).contains(where: \.isUppercase) {
+            swap = swap.prefix(1).uppercased() + swap.dropFirst()
+        }
         return String(String.UnicodeScalarView(scalars[..<head])) + swap + String(String.UnicodeScalarView(scalars[(tail + 1)...]))
     }
 

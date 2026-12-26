@@ -281,6 +281,13 @@ import Foundation
         expect(CaptionBuilder.written("1st") == "first" && CaptionBuilder.written("3rd,") == "third," && CaptionBuilder.written("52") == "52", "ordinals are written out, other numbers stay")
         expect(CaptionBuilder.written("dog?") == "dawg?" && CaptionBuilder.written("Dog") == "Dawg" && CaptionBuilder.written("little") == "lil'" && CaptionBuilder.written("dogs") == "dogs", "the editor's spellings are used, whole words only")
         expect(CaptionBuilder.text([word("That's", 0, 1), word("the", 1, 2), word("1st", 2, 3), word("thing,", 3, 4), word("dog.", 4, 5)]) == "That's the first thing, dawg.", "a caption is written with them")
+        CaptionBuilder.spellings = ["appl": "Apple", "eyephone": "iPhone", "couldn't": "could not", "X-RAY": "X-ray", "5th": "5th", "f": "name"]
+        expect(CaptionBuilder.written("Eyephone?") == "iPhone?" && CaptionBuilder.written("“Eyephone,”") == "“iPhone,”", "mixed case brands keep their casing and punctuation")
+        expect(CaptionBuilder.written("APPL!") == "Apple!" && CaptionBuilder.written("Couldn’t") == "Could not" && CaptionBuilder.written("x-ray") == "X-ray", "case and keyboard apostrophes do not change the key")
+        expect(CaptionBuilder.written("5th.") == "5th." && CaptionBuilder.written("1st") == "first", "a custom spelling can override one ordinal")
+        expect(CaptionBuilder.written("f***") == "f***", "a spelling cannot change a masked word")
+        CaptionBuilder.spellings = ["THERE": "legacy", "there": "preferred", "other": "   "]
+        expect(CaptionBuilder.written("there") == "preferred" && CaptionBuilder.written("other") == "other", "a lowercase Terminal key takes priority and a blank cannot erase a word")
         CaptionBuilder.spellings = [:]
 
         // What Final Cut copies for a selected clip, read back: which file, where in it, how long.

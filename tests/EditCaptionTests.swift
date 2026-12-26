@@ -51,6 +51,11 @@ import AppKit
     // MARK: Captions
 
     static func captions() {
+        let saved = CaptionBuilder.spellings
+        CaptionBuilder.spellings = ["eyephone": "iPhone", "bleep": "do not substitute"]
+        expect(quiet("Eyephone cases are slippery.").first?.text == "\"iPhone cases are slippery.\"", "spelling in an ordinary caption")
+        expect(EditCaptions.quoted("Eyephone or [bleep]?", inOpening: false) == "\"iPhone or [bleep]?\"", "reviewed wording uses spellings and respects a mask")
+        CaptionBuilder.spellings = saved
         // Only the quiet line gets one, from a moment before its first word to a moment after its last.
         let one = quiet("Can we go home now?")
         expect(one.map(\.text) == ["\"Can we go home now?\""], "one quiet line: \(one)")

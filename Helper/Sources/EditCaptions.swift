@@ -176,7 +176,7 @@ enum EditCaptions {
 
     /// A new wording for a caption, written like the others: in quotation marks, and with stars in a word that gets a tone.
     static func quoted(_ text: String, inOpening: Bool) -> String {
-        CaptionBuilder.quoted(text.split(separator: " ").map { starred(String($0), inOpening: inOpening) }.joined(separator: " "))
+        CaptionBuilder.quoted(text.split(separator: " ").map { CaptionBuilder.written(starred(String($0), inOpening: inOpening)) }.joined(separator: " "))
     }
 
     /// A word that gets a tone is not spelled out in the caption either. The author puts stars in its middle.
