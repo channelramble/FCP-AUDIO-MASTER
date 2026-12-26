@@ -27,9 +27,9 @@
 `Tools/handoff.zsh` replaces everything between the two marks.
 
 <!-- now -->
-**Written 2026-12-25 22:17 EST.**
+**Written 2026-12-25 22:23 EST.**
 
-**Toolkit maintenance.** Branch toolkit-name-2 is pushed through e42cf9f. The Spellings editor, shared caption layout, AI fallback messages, faster disabled-clip counting and both archive checks are included. The new default offline suite includes model and synthetic style tests. Checking misplaced paste recovery and preparing a signed development build. No release, install or live editor test. Refresh this section every ten minutes during work and at handoff.
+**Toolkit maintenance.** Source branch toolkit-name-2 is pushed through 05f383f. The signed build passed all 21 default offline checks, both installer archives, signing compatibility against four older builds and a signed swap and rollback in isolated folders. Additional tests reproduced conflicting models, relative tone links, and a concurrent manual installation during rollback. Fixes are in progress. The GitHub release and installed helper are unchanged. Refresh this section every ten minutes during work and at handoff.
 
 - **Picks window.** Disabled primary clips occupy timeline time. Turn off **Keep disabled clips** for a continuous cut. This choice applies to one project. A successful proofread of identical lines can be reused from the picks folder. A new line may send the whole transcript again.
 - **Timeline selection.** Selecting a title can limit Select All to titles, even when the title has scrolled out of view. Fixed in 9404364 on toolkit-name-2 with driver tests for hidden selections and changes during copying. Confirm the fix with a real editor on a scratch project before publishing.
