@@ -60,7 +60,7 @@ macOS starts the helper when you choose one of its commands. It stays running fo
 | The picks of each edit with your changes, for a month | `~/Library/Application Support/FCP Toolkit/reviews` |
 | A log of how long each caption took, with the clip's name and the words of a single caption | `~/Library/Logs/FCP Toolkit.log` |
 
-To remove it, delete those and take **FCP Toolkit** out of the Accessibility list. If the app was once called FCP Audio Master on your Mac, there is also a link of that name in `~/Library/Application Support`. It leads to the same folder, for projects with a bleep from that time. Titles already in your projects keep working as long as the caption title stays. Projects with a bleep play `Bleep.wav` from that Application Support folder: keep the file as long as you need them.
+To uninstall, quit Final Cut, remove the helper app and take **FCP Toolkit** out of the Accessibility list. Keep the **SF Outline** title if projects use it. Keep your edit projects, reports and Application Support folders unless you are sure you no longer need them. Projects with bleeps can still depend on the original path to `Bleep.wav`. That includes the **FCP Audio Master** link or folder left by an upgrade.
 
 ## Cut raw footage
 
@@ -358,13 +358,15 @@ It prints the version, whether the Accessibility permission is on, the caption f
 
 **FCP Audio Master** (version 3.3 to 3.5.2) becomes FCP Toolkit with its next update, and there is nothing for you to do. The app in Applications gets the new name when the helper quits after its first command, and the folder with its things moves along. If updates are switched off, or the version is older than that, run the new **Install.command**. It installs **FCP Toolkit** and removes the app under its former names, **FCP Audio Master** and **SF Outline Quotes**, so the Services menu lists each command once.
 
-What stays the same, so nothing you have set up breaks:
+If you run an installer again, it keeps the newest installed version or the download, whichever is newer. For equal versions the build number breaks the tie. When the two support folders have conflicting tones, separate copies of the same model, or links that could break in a merge, the helper can continue using the earlier folder. Leave both in place.
+
+These settings and project resources carry over.
 
 - The Accessibility permission carries over. You do not need to grant it again.
 - The ⇧⌘J shortcut, the `defaults write` settings above, the speech model, your rules for edits, and the saved records that Undo Audio Balance uses.
 - The caption title is still called **SF Outline**, in **Titles → Outline Captions**. Projects that already use it open as before.
 
-What is different: Edit Tech and Edit Vlog are one command since 3.6, **Editing Assistant**, which asks for the type of video. If you had given one of the two a keyboard shortcut of your own, give it to Editing Assistant in **System Settings → Keyboard → Keyboard Shortcuts → Services**. If the Services menu still shows the old commands, quit Final Cut and open it again.
+In 3.6, **Editing Assistant** replaces Edit Tech and Edit Vlog. It asks which type of video you’re editing. If you had given one of the two a keyboard shortcut of your own, give it to Editing Assistant in **System Settings → Keyboard → Keyboard Shortcuts → Services**. If the Services menu still shows the old commands, quit Final Cut and open it again.
 
 The settings domain keeps its old name, `com.channelramble.sf-outline-captions.quotes`, because macOS ties the permission and the shortcut to it.
 
@@ -438,7 +440,7 @@ tests/run.zsh caption plan   # only some of them: the head of the script lists a
 
 Whole balances, echo runs and Undo are checked against a stand-in for Final Cut Pro (`tests/StandIn.swift`): a timeline that is read, changed, cut and stopped halfway like a real one.
 
-Test both release archives and failure recovery with `tests/test-package.zsh "/tmp/FCP Toolkit.app"`. With the same `FCP_TOOLKIT_SIGN_ID` as the build, run `tests/test-signed-update.zsh "/tmp/FCP Toolkit.app"` to check the real signature, replacement and rollback code on temporary copies. Neither test installs the helper.
+Test both release archives and failure recovery with `tests/test-package.zsh "/tmp/FCP Toolkit.app"`. With the same `FCP_TOOLKIT_SIGN_ID` as the build, run `tests/test-signed-update.zsh "/tmp/FCP Toolkit.app"` to check the real signature, replacement and rollback code on temporary copies, including a manual installation during rollback. Neither test installs the helper.
 
 Two more checks need the `Subtitle.moti` from inside your copy of Final Cut Pro. The first checks the caption title. The second runs `Install.command` through a new Mac, one that keeps Terminal out of Final Cut's settings, one that holds the downloaded app back, one with the app under its former names and others, each in a temporary home folder:
 
