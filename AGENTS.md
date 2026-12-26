@@ -27,15 +27,15 @@
 `Tools/handoff.zsh` replaces everything between the two marks.
 
 <!-- now -->
-**Written 2026-12-25 21:51 EST.**
+**Written 2026-12-25 22:00 EST.**
 
-**Toolkit maintenance.** The owner asked to keep improving the toolkit. Working on toolkit-name-2. Two new tests reproduced incomplete timeline copies with a selected title outside the viewport. Checking that fix, caption timing, opt-in review and upgrades. No release, installation, live editor or external AI tests. Refresh this section every ten minutes during work and at handoff.
+**Toolkit maintenance.** On toolkit-name-2 the picks window now lets editors check the timeline duration and choose whether to include disabled footage. Window and whole-edit checks passed. Integrating caption, AI review and upgrade fixes. No release or installation. Refresh this section every ten minutes during work and at handoff.
 
 - **Editing Assistant:** A live project confirmed that disabled primary clips still occupy time. For a continuous first cut, turn off “Leave the cut parts in the timeline”. On an existing cut, omitting disabled primary clips and subtracting their cumulative duration from subsequent primary offsets (including transitions) and the sequence duration worked. Keep connected offsets in source time. Confirmed by reading back the result in Final Cut. No app code changed in this step.
-- **A fault of every version up to 3.5.2, found and being mended:** a balance that is started while a caption is selected sees no clips. Final Cut's Select All means "all titles" while only titles are selected (143 of 475 things in the test project). The mend is in `MixDriver.copyTimeline` on `toolkit-name-2` (nothing is selected when Select All is chosen); its check in `tests/DriverTests.swift` is being written. Until it is out: click an empty place of the timeline before starting a balance.
+- **Timeline selection.** Selecting a title can limit Select All to titles, even when the title has scrolled out of view. Fixed in 9404364 on toolkit-name-2 with driver tests for hidden selections and changes during copying. Confirm the fix with a real editor on a scratch project before publishing.
 - **Caption quality:** Automatic captions on distant voices can be wrong. Short readings of 4 to 12 seconds that start and end in pauses are worth evaluating against whole-recording transcripts.
-- **The rename** is on the branch `toolkit-name-2` (pushed to GitHub and includes Editing Assistant): 3.6.0, build 29. The previous build passed its installer and update tests before the optional AI review change. A fresh signed build and package tests remain. **Updates pass end to end** (174 checks, on a Mac without Final Cut: a stand-in with its identifier calls the real Services commands): 3.3.0, 3.4.2, 3.5.0 and 3.5.2 to 3.6.0, 3.6.0 and 3.5.0 to a later one, and an old copy beside the new one. Review status needs checking before merge. Local changes to MixDriver, Probe and DriverTests are still uncommitted.
-- **Editing Assistant**: two of three readers' findings are mended (e8a5b16 on that branch): arrows in place of the letters T and V, which are Final Cut's own keys; the right one of two open Final Cut editions; more patience with a Final Cut that comes back from another desktop. Check the last review before merging.
+- **The rename** is on toolkit-name-2 (3.6.0, build 29). The earlier build passed installer and upgrade checks. Run them again with this round of changes and test the signed app in Final Cut before merging.
+- **Editing Assistant.** The earlier review findings are covered in the keyboard, window activation and help changes. Verify both modes via Services in a scratch library before release.
 - **`main`** is 3.5.2 (build 28), finished, on the owner's Mac, not published. Only notes have changed since.
 - **Waits for the owner:** a yes to publishing 3.5.2, and an answer about zooming in on small devices.
 <!-- /now -->
