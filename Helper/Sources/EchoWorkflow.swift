@@ -521,7 +521,7 @@ enum EchoDialog {
     }
 
     /// The radio buttons and the field of the screen. Choosing a preset greys the field out, and typing in the field chooses "Custom".
-    final class Choice: NSObject, NSTextFieldDelegate {
+    @MainActor final class Choice: NSObject, NSTextFieldDelegate {
         var buttons = [NSButton]()
         let custom = NSButton(radioButtonWithTitle: "Custom:", target: nil, action: nil)
         let field = NSTextField(string: "")

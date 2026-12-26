@@ -194,7 +194,7 @@ struct EditReview {
     static let talk = 15.0
 
     private static func talks(_ lines: [EditLine], _ phrases: [EditPhrase], _ decided: EditDecision) -> [EditLine] {
-        let known = Dictionary(phrases.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first }), several = lines.filter { $0.takes.count > 1 }, apart = Set(several.flatMap(\.ids)), pause = EditRhythm.of(.vlog).pause
+        let several = lines.filter { $0.takes.count > 1 }, apart = Set(several.flatMap(\.ids)), pause = EditRhythm.of(.vlog).pause
         // An exchange that was named goes and comes back by itself.
         let named = Dictionary(decided.once.enumerated().flatMap { number, cut in cut.ids.map { ($0, number) } }, uniquingKeysWith: { first, _ in first })
         var runs = [[EditPhrase]](), before: EditPhrase?

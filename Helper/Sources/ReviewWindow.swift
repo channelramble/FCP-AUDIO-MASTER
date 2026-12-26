@@ -524,7 +524,8 @@ final class ReviewWindow: NSObject {
         let mine = filming, shoot = review.shoot, sources = sources, sounds = sounds
         if !plays { screen.pause() }
         tick(seconds)
-        DispatchQueue.global(qos: .userInteractive).async {
+        DispatchQueue.global(qos: .userInteractive).async { [weak self] in
+            guard self != nil else { return }
             let film = ReviewFilm.make(wanted.pieces, shoot, sources: sources, heard: sounds)
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.filming == mine, let start = self.coming else { return }

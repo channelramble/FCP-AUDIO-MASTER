@@ -214,7 +214,7 @@ enum SecondOpinion {
         process.arguments = ["-m", model.path, "-f", sound.path, "-l", code(for: language), "-np", "-nt", "-oj", "-of", base.path]
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
-        nonisolated(unsafe) let running = process
+        let running = process
         let status: Int32 = try await withCheckedThrowingContinuation { continuation in
             running.terminationHandler = { continuation.resume(returning: $0.terminationStatus) }
             do { try running.run() } catch { running.terminationHandler = nil; continuation.resume(throwing: error); return }
