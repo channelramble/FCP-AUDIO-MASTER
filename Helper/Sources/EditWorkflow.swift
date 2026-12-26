@@ -47,6 +47,8 @@ struct AIEdit {
     var opensReview: (@MainActor (URL, _ spot: EditReview.Spot?, _ isWanted: Bool) -> Bool)?
     /// A cut that was looked over. The project is made of it, and nothing is read, asked or listened to.
     var making: URL?
+    /// The review window's choice applies to this project only, not future edits or saved picks.
+    var reviewLeaveCuts: Bool?
     var reviews = EditReviews()
     /// Where Final Cut puts what is copied.
     var board = NSPasteboard.general
@@ -219,9 +221,11 @@ struct AIEdit {
         status("\(style.title): making the project from your picks…")
         let reviews = reviews
         let cut = try await Task.detached { try reviews.open(place) }.value
-        var result = try await build(cut.job, cut.thought, looked: cut.review)
+        var job = cut.job
+        if let reviewLeaveCuts { job.options.leaveCuts = reviewLeaveCuts }
+        var result = try await build(job, cut.thought, looked: cut.review)
         (result.isLookedOver, result.cut) = (true, place)
-        return try await deliver(result, of: cut.job)
+        return try await deliver(result, of: job)
     }
 
     /// What comes of Final Cut's first turn.

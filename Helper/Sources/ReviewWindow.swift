@@ -77,6 +77,8 @@ final class ReviewWindow: NSObject {
     private let table = ReviewTable(), scroll = NSScrollView()
     private let length = ReviewLook.label("", .monospacedDigitSystemFont(ofSize: 30, weight: .semibold), .labelColor), since = ReviewLook.label("", .systemFont(ofSize: 12))
     private let views = NSSegmentedControl(), search = NSSearchField()
+    private let disabledClips = NSButton(checkboxWithTitle: "Keep disabled clips", target: nil, action: nil)
+    var includesDisabledClips: Bool { disabledClips.state == .on }
     private let veil = ReviewLook.label("", .systemFont(ofSize: 13)), clock = ReviewLook.label("", ReviewLook.digits)
     private var playButton = NSButton(), speedButton = NSButton()
     private let details = ReviewStack(), detailScroll = NSScrollView()
@@ -119,6 +121,13 @@ final class ReviewWindow: NSObject {
         window.contentView = content
         func add(_ view: NSView, _ constraints: [NSLayoutConstraint]) { view.translatesAutoresizingMaskIntoConstraints = false; if view.superview == nil { content.addSubview(view) }; NSLayoutConstraint.activate(constraints) }
 
+        disabledClips.controlSize = .small
+        disabledClips.font = .systemFont(ofSize: 12)
+        disabledClips.state = cut.job.options.leaveCuts ? .on : .off
+        disabledClips.target = self
+        disabledClips.action = #selector(outputChanged)
+        disabledClips.toolTip = "Off makes a continuous cut. On leaves rejected clips in the timeline, where they take up time. Press V in Final Cut to restore a clip. Your saved picks stay available either way."
+        length.toolTip = "Length of the picks you can play here, excluding disabled clips."
         views.segmentCount = ReviewList.View.allCases.count
         views.trackingMode = .selectOne
         views.target = self
@@ -218,14 +227,17 @@ final class ReviewWindow: NSObject {
 
         let line = NSBox(), foot = NSBox()
         for box in [line, foot] { box.boxType = .separator }
-        for view in [length, since, views, search, line, scroll, screen, veil, transport, speedButton, detailScroll, foot, told, showMe, hints, pausesName, pauses, later, make] as [NSView] { content.addSubview(view) }
+        for view in [length, since, disabledClips, views, search, line, scroll, screen, veil, transport, speedButton, detailScroll, foot, told, showMe, hints, pausesName, pauses, later, make] as [NSView] { content.addSubview(view) }
         let side = NSLayoutGuide()
         content.addLayoutGuide(side)
         // Not as strong as the wish of a window to be as large as it was made.
         let wide = side.widthAnchor.constraint(equalTo: content.widthAnchor, multiplier: 0.38)
         wide.priority = .init(490)
         add(length, [length.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 18), length.topAnchor.constraint(equalTo: content.topAnchor, constant: 10)])
-        add(since, [since.leadingAnchor.constraint(equalTo: length.trailingAnchor, constant: 12), since.lastBaselineAnchor.constraint(equalTo: length.lastBaselineAnchor)])
+        add(since, [since.leadingAnchor.constraint(equalTo: length.trailingAnchor, constant: 12), since.bottomAnchor.constraint(equalTo: length.centerYAnchor, constant: -1)])
+        add(disabledClips, [disabledClips.leadingAnchor.constraint(equalTo: since.leadingAnchor), disabledClips.topAnchor.constraint(equalTo: length.centerYAnchor, constant: 1), disabledClips.trailingAnchor.constraint(lessThanOrEqualTo: views.leadingAnchor, constant: -10)])
+        since.lineBreakMode = .byTruncatingTail
+        since.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         add(search, [search.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -16), search.centerYAnchor.constraint(equalTo: length.centerYAnchor), search.widthAnchor.constraint(equalToConstant: 190)])
         add(views, [views.trailingAnchor.constraint(equalTo: search.leadingAnchor, constant: -14), views.centerYAnchor.constraint(equalTo: length.centerYAnchor), since.trailingAnchor.constraint(lessThanOrEqualTo: views.leadingAnchor, constant: -12)])
         add(line, [line.leadingAnchor.constraint(equalTo: content.leadingAnchor), line.trailingAnchor.constraint(equalTo: content.trailingAnchor), line.topAnchor.constraint(equalTo: length.bottomAnchor, constant: 8)])
@@ -255,14 +267,30 @@ final class ReviewWindow: NSObject {
 
     // MARK: Showing
 
+    /// The preview always skips rejects. In Final Cut those same pieces consume timeline
+    /// time if disabled. Use the project planner so this estimate follows trims and pauses.
+    @objc private func outputChanged() {
+        let now = run.seconds, before = cut.seconds
+        // The difference between the two lengths as they are shown, or 17:45 and one second less would be "−0:00".
+        let change = Int(now.rounded(.down)) - Int(before.rounded(.down)), footage = ReviewList.clock(cut.job.shoot.seconds)
+        let summary = review.changes == 0 ? "as picked, from \(footage)" : "\(MixReport.count(review.changes, "change"))\(change == 0 ? "" : ", \(change < 0 ? "−" : "+")\(ReviewList.clock(Double(abs(change))))")"
+        if includesDisabledClips {
+            let frames = review.pieces(leaveCuts: true).reduce(0) { $0 + $1.frames }
+            since.stringValue = "Timeline " + ReviewList.clock(Double(frames) / review.shoot.fps)
+            since.toolTip = "Including disabled clips. The preview is \(ReviewList.clock(now)) (\(summary))."
+        } else {
+            since.stringValue = summary
+            since.toolTip = "Continuous timeline matching the preview. " + summary
+        }
+        disabledClips.setAccessibilityHelp(disabledClips.toolTip)
+    }
+
     /// Brings everything in line with the cut as it is now. The list keeps its place.
     private func refresh() {
         run = review.run()
-        let now = run.seconds, before = cut.seconds
+        let now = run.seconds
         length.stringValue = ReviewList.clock(now)
-        // The difference between the two lengths as they are shown, or 17:45 and one second less would be "−0:00".
-        let change = Int(now.rounded(.down)) - Int(before.rounded(.down)), footage = ReviewList.clock(cut.job.shoot.seconds)
-        since.stringValue = review.changes == 0 ? "as picked, from \(footage)" : "\(MixReport.count(review.changes, "change"))\(change == 0 ? "" : ", \(change < 0 ? "−" : "+")\(ReviewList.clock(Double(abs(change))))")"
+        outputChanged()
         let left = review.places.indices.filter { !isDone($0) }.count, takes = ReviewList.count(.takes, review)
         for view in ReviewList.View.allCases {
             views.setLabel(["The Video", "Worth a Look \(left > 0 || review.places.isEmpty ? "\(left)" : "✓")", "Other Takes \(takes)", "Everything"][view.rawValue], forSegment: view.rawValue)
@@ -1228,7 +1256,7 @@ final class ReviewWindow: NSObject {
         guard !isLeaving, !isOver else { return }
         guard run.seconds > 0 else { say("There is nothing in the video."); return }
         quiet()
-        (isLeaving, make.isEnabled) = (true, false)
+        (isLeaving, make.isEnabled, disabledClips.isEnabled) = (true, false, false)
         // A drive that is asleep takes seconds to say what is on it.
         let missing = missing, job = cut.job, pieces = run.pieces
         Task.detached { [weak self] in
@@ -1239,7 +1267,7 @@ final class ReviewWindow: NSObject {
 
     private func make(without missing: AIEdit.Missing?, _ job: AIEdit.Job) {
         guard !isOver else { return }
-        (isLeaving, make.isEnabled) = (false, run.seconds > 0)
+        (isLeaving, make.isEnabled, disabledClips.isEnabled) = (false, run.seconds > 0, true)
         switch missing {
         case .footage(let clips): say(clips.isEmpty ? "Connect the drive with the footage first. If it has another name now, close this window and choose \(review.style.way), on the same clips again." : "Connect the drive with \(AIEdit.listed(clips)) first, or take out what is from there.", for: 15)
         case .library: say("Connect the drive with the library “\(job.home.library.deletingPathExtension().lastPathComponent)” first. If you have moved it, close this window and choose \(review.style.way), on the same clips again.", for: 15)

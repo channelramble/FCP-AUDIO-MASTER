@@ -14,6 +14,7 @@ final class ReviewApp: NSObject, NSApplicationDelegate {
     static let flag = "--review"
     /// What it says to the helper as it goes: the editor wants the project. 0 is a window that was closed, anything else an accident.
     nonisolated static let make: Int32 = 10
+    nonisolated static let makeWithDisabled: Int32 = 14
     /// The picks could not be opened.
     nonisolated static let unreadable: Int32 = 11
     /// It did not answer any more, and made an end of itself. For the helper that is an accident like any other.
@@ -47,7 +48,12 @@ final class ReviewApp: NSObject, NSApplicationDelegate {
         guard let window = Self.window(folder) else { Self.end(Self.unreadable) }
         self.window = window
         NSApp.mainMenu = Self.menu(window)
-        window.ended = { Self.end($0 == .make ? Self.make : $0 == .unsaved ? Self.unsaved : 0) }
+        window.ended = { [weak window] end in
+            if end == .make, let window {
+                Self.end(window.includesDisabledClips ? Self.makeWithDisabled : Self.make)
+            }
+            Self.end(end == .unsaved ? Self.unsaved : 0)
+        }
         let center = NSWorkspace.shared.notificationCenter
         for name in [NSWorkspace.willUnmountNotification, NSWorkspace.didUnmountNotification, NSWorkspace.didMountNotification] { center.addObserver(window, selector: #selector(ReviewWindow.drivesChanged), name: name, object: nil) }
         // Where it was left the last time, or in the middle.
@@ -209,7 +215,7 @@ protocol ReviewHandle: AnyObject {
 final class ReviewRun: ReviewHandle {
     enum End: Equatable {
         /// The editor wants the project.
-        case make
+        case make(leaveCuts: Bool)
         /// It was closed. The picks are kept.
         case later
         /// It was closed, and the last changes are lost.
@@ -235,7 +241,7 @@ final class ReviewRun: ReviewHandle {
         _ = fcntl(pipe.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
         child.terminationHandler = { [began] child in
             let code = child.terminationStatus, isOrderly = child.terminationReason == .exit, atOnce = ProcessInfo.processInfo.systemUptime - began < 10
-            let known: [Int32: End] = [ReviewApp.make: .make, 0: .later, ReviewApp.unsaved: .unsaved, ReviewApp.unreadable: .unreadable]
+            let known: [Int32: End] = [ReviewApp.make: .make(leaveCuts: false), ReviewApp.makeWithDisabled: .make(leaveCuts: true), 0: .later, ReviewApp.unsaved: .unsaved, ReviewApp.unreadable: .unreadable]
             AIEdit.later { ended((isOrderly ? known[code] : nil) ?? .lost(atOnce: atOnce)) }
         }
         do { try child.run() } catch { return nil }

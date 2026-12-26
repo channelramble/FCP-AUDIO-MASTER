@@ -529,7 +529,7 @@ final class CaptionService: NSObject, NSApplicationDelegate {
 
     /// `making` is the folder with the picks the project is to be made of. Then nothing is read, asked or listened to, and Final Cut is only
     /// needed at the end.
-    private func startEdit(_ style: EditStyle, rehearsal: URL?, making: URL? = nil) {
+    private func startEdit(_ style: EditStyle, rehearsal: URL?, making: URL? = nil, leaveCuts: Bool? = nil) {
         guard job == nil || making != nil, edit == nil else { return }
         exit?.invalidate()
         telling?.cancel()
@@ -552,6 +552,7 @@ final class CaptionService: NSObject, NSApplicationDelegate {
             run.rehearsal = rehearsal
             run.onlyProject = onlyProject
             run.making = making
+            run.reviewLeaveCuts = leaveCuts
             if !noWindow || showsPicks, rehearsal == nil { run.opensReview = { [weak self] place, spot, isWanted in self?.openReview(place, style, at: spot, isWanted: isWanted) ?? false } }
             run.ask = { [weak self] style, subject, minds in
                 if self?.noWindow == true { return EditOptions.remembered(style, minds: minds) }
@@ -600,10 +601,10 @@ final class CaptionService: NSObject, NSApplicationDelegate {
             tell("FCP Toolkit has to restart first. Your picks are kept: in a few seconds, choose \(review.style.way), on the same clips, and press Open Last Picks.", lasting: 8, idle: idle)
             quit(after: 7)
             return
-        case .make:
+        case .make(let leaveCuts):
             // It can take minutes until there is anything to see of it.
             if job != nil || asking { notice.show("The project is being made. It goes to Final Cut as soon as the other command has finished.", lasting: 5) }
-            startEdit(review.style, rehearsal: nil, making: place)
+            startEdit(review.style, rehearsal: nil, making: place, leaveCuts: leaveCuts)
             return
         case .later: say(kept, lasting: 6)
         case .unsaved: say("The last changes to your picks could not be saved.", lasting: 8)

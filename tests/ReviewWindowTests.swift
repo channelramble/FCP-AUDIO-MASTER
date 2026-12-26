@@ -22,6 +22,7 @@ import os
         places()
         words()
         try window()
+        outputDuration()
         try buttons()
         try meant()
         try ticked()
@@ -256,6 +257,39 @@ import os
         window.missing = { _, _ in nil }
         window.window.makeFirstResponder(window.window.initialFirstResponder)
         return window
+    }
+
+    @MainActor static func outputDuration() {
+        for enabled in [false, true] {
+            var original = cut()
+            original.job.options.leaveCuts = enabled
+            let window = open(original)
+            defer { window.leave(.later) }
+            window.window.setContentSize(NSSize(width: 900, height: 560))
+            let content = window.window.contentView!
+            guard let toggle = find(NSButton.self, in: content, { $0.title == "Keep disabled clips" }),
+                  let views = find(NSSegmentedControl.self, in: content) else {
+                expect(false, "missing project layout choice")
+                continue
+            }
+            let preview = window.run.seconds
+            expect(window.includesDisabledClips == enabled, "starts with the option from the edit window")
+            func checkHeader() {
+                content.layoutSubtreeIfNeeded()
+                let frames = window.review.pieces(leaveCuts: true).reduce(0) { $0 + $1.frames }
+                let label = "Timeline " + ReviewList.clock(Double(frames) / window.review.shoot.fps)
+                expect(text(window).contains(label) == window.includesDisabledClips, "actual timeline duration when disabled clips are on: \(text(window))")
+                expect(toggle.frame.maxX < views.frame.minX && toggle.frame.width >= toggle.intrinsicContentSize.width - 1, "room at the minimum width: \(toggle.frame) and \(views.frame)")
+            }
+            checkHeader()
+            toggle.performClick(nil)
+            expect(window.includesDisabledClips != enabled && window.run.seconds == preview && window.review.changes == 0, "the output choice does not change picks or playback")
+            checkHeader()
+            if !window.includesDisabledClips { toggle.performClick(nil) }
+            window.select(.line(1))
+            press(window, 9, "v")
+            checkHeader()
+        }
     }
 
     @MainActor static func window() throws {

@@ -1807,6 +1807,7 @@ final class Host: NSObject, NSApplicationDelegate {
         // The edit is over when the window is there. No project is made, and other commands work as always.
         begin()
         CaptionService.linger = 0.3
+        chosen?.leaveCuts = true
         let first = await edit()
         expect(first.shown == 0 && projects().isEmpty && kept().isEmpty && count() == 1, "it comes up and takes nothing away: \(first.shown) \(projects())")
         expect(Notice.said.last?.hasSuffix("No window in sight? Choose Editing Assistant again.") == true, "and says how to find it: \(Notice.said)")
@@ -1827,11 +1828,19 @@ final class Host: NSObject, NSApplicationDelegate {
         CaptionWorkflow.work = { await sleep(0.8); return "Added late" }
         helper.caption()
         Notice.said = []
-        first.ends(.make)
+        first.ends(.make(leaveCuts: false))
         await comes("the project from the picks: \(Notice.said)") { has("is ready") }
         CaptionWorkflow.work = { "Added" }
         expect(Notice.said.firstIndex(of: "Added late") ?? 99 < Notice.said.firstIndex { $0.contains("handing") } ?? 0, "after the other command: \(Notice.said)")
         expect(first.isStopped && projects() == ["Lamps – Edit Tech"] && count() == 1 && last() == "“Lamps – Edit Tech” is ready: x from 1:00. It is in the event “Day 1:2”. To change a pick, stop at it there and choose Editing Assistant, then Tech.", "from the picks: \(Notice.said) \(count())")
+        func documentHasDisabledClips() -> Bool {
+            let file = kept().first { $0.hasSuffix(".fcpxml") }
+            let data = file.flatMap { try? String(contentsOf: EditReport.folder.appendingPathComponent($0), encoding: .utf8) }
+            expect(data != nil, "there is a project file")
+            return data?.contains("enabled=\"0\"") == true
+        }
+        let original = try EditReviews().open(first.place)
+        expect(original.job.options.leaveCuts && !documentHasDisabledClips() && !report().contains("Its timeline is"), "a continuous project from a review with disabled clips initially on")
         let told = report()
         expect(told.contains("Decided by Claude, looked over by you: 2 changes.") && told.contains("Back in: \(price)") && told.contains("Out: “It has three levels and a clip.”") && told.contains("It had gone with the reason: an opinion that is not needed"), "the report says what was changed:\n\(told)")
         expect(!told.contains("  \(price) an opinion"), "and does not list it as gone")
@@ -1863,8 +1872,10 @@ final class Host: NSObject, NSApplicationDelegate {
         StandIn.clips[1].frames = 600
         let third = await edit(again: true)
         expect(subjects.last?.picks.first?.found == .made && third.place.path == first.place.path, "from the finished project: \(String(describing: subjects.last?.picks))")
-        third.ends(.make)
+        third.ends(.make(leaveCuts: true))
         await comes("made once more: \(Notice.said)") { has("“Lamps – Edit Tech 2” is ready") }
+        let reopened = try EditReviews().open(third.place)
+        expect(!reopened.job.options.leaveCuts && documentHasDisabledClips() && report().contains("Its timeline is") && count() == 0, "an extended timeline from a continuous cut without asking the model again")
         let archive = library.appendingPathComponent("Finished")
         for folder in [archive, archive.appendingPathComponent("Lamps – Edit Tech 3")] { try store(folder) }
         expect(EditLibrary.names(in: library).contains("Lamps – Edit Tech 3") && EditLibrary.freeName("Lamps", .tech, taken: EditLibrary.names(in: library)) == "Lamps – Edit Tech 4", "a name that is taken in another event: \(EditLibrary.names(in: library))")
@@ -1890,7 +1901,7 @@ final class Host: NSObject, NSApplicationDelegate {
         windows.last?.ends(.lost(atOnce: false))
         await comes("and then no more: \(Notice.said)") { Notice.said.last == "The window with the picks closed by itself. Your picks are kept. Choose Editing Assistant, then Tech, on the same clips to go on." }
         // What an old window has to say does not count any more.
-        fourth.ends(.make)
+        fourth.ends(.make(leaveCuts: chosen?.leaveCuts ?? false))
         await sleep(0.3)
         expect(windows.count == 6 && !has("making the project"), "an old one: \(Notice.said)")
         // After two of those there would be no window for it any more, which has checks of its own.
@@ -1930,7 +1941,7 @@ final class Host: NSObject, NSApplicationDelegate {
         // window does.
         SoundReader.isStuck = true
         Notice.said = []
-        fifth.ends(.make)
+        fifth.ends(.make(leaveCuts: chosen?.leaveCuts ?? false))
         await comes("the project has to wait: \(Notice.said)", within: 3) { Notice.said.last?.hasPrefix("FCP Toolkit has to restart first. Your picks are kept") == true }
         expect(projects().isEmpty, "and is not made")
         SoundReader.isStuck = false
@@ -1986,7 +1997,7 @@ final class Host: NSObject, NSApplicationDelegate {
         opens = 0
         helper.edit("vlog")
         await comes("with nobody to ask: \(Notice.said)") { windows.count == 2 && windows[1].shown == 1 }
-        windows[1].ends(.make)
+        windows[1].ends(.make(leaveCuts: chosen?.leaveCuts ?? false))
         await comes("and the project of it: \(Notice.said)") { has("“Lamps – Edit Vlog” is ready") }
 
         // Stopped before the window is there, because somebody types on: nothing opens any more, and the picks are kept.
@@ -2243,7 +2254,7 @@ final class Host: NSObject, NSApplicationDelegate {
         try installTitle()
         begin()
         let first = await picks(helper)
-        first.ends(.make)
+        first.ends(.make(leaveCuts: chosen?.leaveCuts ?? false))
         await comes("the project: \(Notice.said)") { has("is ready") }
 
         // Now it is open. Its clips are pieces of the footage, one of them is switched off.
@@ -2341,7 +2352,7 @@ final class Host: NSObject, NSApplicationDelegate {
         let gone = files()[0], aside = room.appendingPathComponent("Aside.wav")
         try FileManager.default.moveItem(at: gone, to: aside)
         Notice.said = []
-        window.ends(.make)
+        window.ends(.make(leaveCuts: chosen?.leaveCuts ?? false))
         await comes("without a file nobody needs: \(Notice.said)") { has("is ready") }
         expect(!projects().isEmpty && reports == 0 && !report().contains("is not in the timeline"), "nothing of it was to be there: \(report().prefix(700))")
         // With what goes left in the timeline.
@@ -2350,7 +2361,7 @@ final class Host: NSObject, NSApplicationDelegate {
         chosen?.leaveCuts = true
         window = await picks(helper, opening: 0)
         try FileManager.default.moveItem(at: gone, to: aside)
-        window.ends(.make)
+        window.ends(.make(leaveCuts: chosen?.leaveCuts ?? false))
         await comes("and without what is switched off of it: \(Notice.said)") { has("is ready") }
         let document = (try? FileManager.default.contentsOfDirectory(at: EditReport.folder, includingPropertiesForKeys: nil))?.first { $0.pathExtension == "fcpxml" }.flatMap { try? String(contentsOf: $0, encoding: .utf8) } ?? ""
         expect(reports == 1 && report().contains("What went of IMG_1 is not in the timeline, because its file is not there any more.") && document.contains("lamp-2.wav") && !document.contains("lamp-1.wav"), "it says so: \(reports) \(report().prefix(900))")
@@ -2360,7 +2371,7 @@ final class Host: NSObject, NSApplicationDelegate {
         window = await picks(helper, opening: 0)
         try window.change { $0.startOver() }
         try FileManager.default.moveItem(at: gone, to: aside)
-        window.ends(.make)
+        window.ends(.make(leaveCuts: chosen?.leaveCuts ?? false))
         await comes("a file that is needed: \(Notice.said)") { has("but the file of IMG_1 could not be found. Connect the drive, then open the project file in Movies › AI Edits.") }
         expect(reports == 1 && projects().isEmpty, "and its report opens: \(reports)")
         try FileManager.default.moveItem(at: aside, to: gone)
@@ -2380,7 +2391,7 @@ final class Host: NSObject, NSApplicationDelegate {
         CaptionWorkflow.work = { await sleep(1.2); return "Added late" }
         helper.caption()
         Notice.said = []
-        window.ends(.make)
+        window.ends(.make(leaveCuts: chosen?.leaveCuts ?? false))
         expect(Notice.said.last == "The project is being made. It goes to Final Cut as soon as the other command has finished.", "at once: \(Notice.said)")
         await comes("and it is made: \(Notice.said)") { has("is ready") }
         CaptionWorkflow.work = { "Added" }
