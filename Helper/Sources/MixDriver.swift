@@ -108,7 +108,9 @@ final class MixDriver {
 
     // MARK: Reading the whole timeline
 
-    /// Copies the entire timeline and returns Final Cut's clipboard data for it. The selection is put back afterwards.
+    /// With only titles selected, Final Cut's Select All takes only titles. A title outside the
+    /// viewport can still be selected even when AXSelectedChildren is empty. Clear the selection
+    /// before every whole-timeline copy, then put back the selection Final Cut reported.
     static func copyTimeline(_ fcp: FinalCut) async throws -> Data {
         let pasteboard = NSPasteboard.general
         let type = NSPasteboard.PasteboardType(finalCutClipboardType)
@@ -117,20 +119,33 @@ final class MixDriver {
         for attempt in 0..<4 {
             try Task.checkCancellation()
             try check(fcp.projectName)
-            _ = fcp.area.set("AXFocused", kCFBooleanTrue)
             var data: Data?
             var failure: Error?
             var again = false
             do {
+                guard await deselect(fcp) else {
+                    throw CaptionError("Final Cut could not clear the timeline selection. Click an empty part of the timeline and try again.")
+                }
+                try Task.checkCancellation()
+                try check(fcp.projectName)
                 do {
-                    try await fcp.choose(["Edit", "Select All"])
+                    try await fcp.choose(["Edit", "Select All"], inTimeline: true)
                 } catch let error as CaptionError {
                     // Final Cut can be slow to take the keyboard. Unless a window is in the way, or this was the last try, try again.
                     if fcp.blockingWindow != nil || attempt == 3 { throw error }
                     again = true
                 }
                 if !again {
-                    try await Task.sleep(nanoseconds: 700_000_000)
+                    // A click as Final Cut settles used to turn a whole-project read into a single
+                    // clip. A growing selection is expected on a busy timeline. A shrinking one isn't.
+                    let initial = fcp.selected.count
+                    try await Task.sleep(nanoseconds: 200_000_000)
+                    let selecting = max(initial, fcp.selected.count)
+                    try await Task.sleep(nanoseconds: 500_000_000)
+                    try check(fcp.projectName)
+                    guard fcp.selected.count >= selecting else {
+                        throw CaptionError("The selection changed while reading the timeline. Try again without clicking or scrolling until the copy finishes.")
+                    }
                     let change = pasteboard.changeCount
                     try await fcp.choose(["Edit", "Copy"])
                     for _ in 0..<80 where pasteboard.changeCount == change { try await Task.sleep(nanoseconds: 100_000_000) }
@@ -139,7 +154,8 @@ final class MixDriver {
             } catch {
                 failure = error
             }
-            // However this ended, even stopped halfway, the whole timeline must not stay selected.
+            // Restore even after cancellation, but never apply the old selection to a new project.
+            try check(fcp.projectName)
             await Self.restore(before, in: fcp)
             if let failure { throw failure }
             if again {
@@ -158,12 +174,40 @@ final class MixDriver {
     /// a whole 300-clip timeline was once left selected, one stray key away from being deleted. So the result is
     /// checked, and Final Cut's own Deselect All is the fallback.
     static func restore(_ selection: [AXUIElement], in fcp: FinalCut) async {
-        if !selection.isEmpty, fcp.select(selection) { return }
+        if !selection.isEmpty, fcp.select(selection) {
+            // A successful AX write can still leave everything selected. Check before returning.
+            await Task { @MainActor in try? await Task.sleep(nanoseconds: 150_000_000) }.value
+            if fcp.selected.count <= selection.count { return }
+            guard (try? FinalCut())?.projectName == fcp.projectName else { return }
+        }
+        await deselect(fcp)
+    }
+
+    /// AX can acknowledge a clear without changing anything. Give focus time to move from
+    /// the browser and use Final Cut's own menu if it still has something to deselect.
+    /// Cleanup also runs after cancellation, so it needs an uncancelled task.
+    @discardableResult
+    private static func deselect(_ fcp: FinalCut) async -> Bool {
         _ = fcp.select([])
-        try? await Task.sleep(nanoseconds: 150_000_000)
-        guard !fcp.selected.isEmpty else { return }
-        // A stopped run is a cancelled task, in which menu commands fail at once. A task of its own is not.
-        await Task { @MainActor in _ = try? await fcp.choose(["Edit", "Deselect All"]) }.value
+        return await Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 150_000_000)
+            let path = ["Edit", "Deselect All"]
+            let enabled = (fcp.menuItem(path)?.attribute("AXEnabled") as? NSNumber)?.boolValue == true
+            if enabled || !fcp.selected.isEmpty {
+                guard (try? FinalCut())?.projectName == fcp.projectName else { return false }
+                do { try await fcp.choose(path) } catch {
+                    // AX may have completed the clear while the command was being validated.
+                    return fcp.blockingWindow == nil && fcp.selected.isEmpty &&
+                        (fcp.menuItem(path)?.attribute("AXEnabled") as? NSNumber)?.boolValue == false
+                }
+                for _ in 0..<6 {
+                    try? await Task.sleep(nanoseconds: 50_000_000)
+                    if fcp.selected.isEmpty { return true }
+                }
+                return false
+            }
+            return true
+        }.value
     }
 
     // MARK: Zoom and scroll

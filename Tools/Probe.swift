@@ -894,6 +894,32 @@ import AppKit
                 }
                 saved.restore(to: pasteboard)
                 _ = fcp.select(before)
+            case "selectall":
+                // What the helper's copy of the whole timeline holds when something was selected before, and what is selected afterwards.
+                // Changes nothing but the selection: selectall <project> <text in a label, or "" for nothing> [how many] [where to scroll to then, 0 to 1]
+                guard rest.count > 1, fcp.projectName == rest[0] else { lines.append("refused: timeline shows \(fcp.projectName)"); break }
+                var parent = fcp.area.element("AXParent")
+                while let current = parent, current.role != "AXScrollArea" { parent = current.element("AXParent") }
+                let bar = parent?.element("AXHorizontalScrollBar")
+                let items = rest[1].isEmpty ? [] : Array(fcp.items { $0.contains(rest[1]) }.prefix(max(0, rest.count > 2 ? Int(rest[2]) ?? 1 : 1)))
+                lines.append("selecting \(items.count): \(fcp.select(items))")
+                try await Task.sleep(nanoseconds: 300_000_000)
+                lines.append("selected \(fcp.selected.count): \(fcp.selected.prefix(3).map { $0.string("AXDescription") }.joined(separator: " | "))")
+                if rest.count > 3, let place = Double(rest[3]), let bar {
+                    _ = bar.set("AXValue", place as CFNumber)
+                    try await Task.sleep(nanoseconds: 700_000_000)
+                    lines.append("scrolled to \(bar.attribute("AXValue").map { "\($0)" } ?? "?"): selected \(fcp.selected.count)")
+                }
+                lines.append("Deselect All can be chosen: \(fcp.menuItem(["Edit", "Deselect All"])?.attribute("AXEnabled").map { "\($0)" } ?? "?")")
+                let saved = ClipboardSnapshot(NSPasteboard.general)
+                let began = Date()
+                do {
+                    let data = try await MixDriver.copyTimeline(fcp)
+                    let timeline = try MixTimeline(clipboard: data)
+                    lines.append(String(format: "copied %d bytes in %.1f s: %d clips, %d titles", data.count, Date().timeIntervalSince(began), timeline.clips.count, timeline.titles.count))
+                } catch { lines.append("error: \(error.localizedDescription)") }
+                saved.restore(to: NSPasteboard.general)
+                lines.append("selected afterwards \(fcp.selected.count): \(fcp.selected.prefix(3).map { $0.string("AXDescription") }.joined(separator: " | "))")
             case "geometry":
                 // Every clip with its on-screen frame, nesting depth and order, as tab-separated lines.
                 var order = 0
