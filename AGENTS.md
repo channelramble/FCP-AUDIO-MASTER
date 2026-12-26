@@ -27,13 +27,13 @@
 `Tools/handoff.zsh` replaces everything between the two marks.
 
 <!-- now -->
-**Written 2026-12-25 22:00 EST.**
+**Written 2026-12-25 22:08 EST.**
 
-**Toolkit maintenance.** On toolkit-name-2 the picks window now lets editors check the timeline duration and choose whether to include disabled footage. Window and whole-edit checks passed. Integrating caption, AI review and upgrade fixes. No release or installation. Refresh this section every ten minutes during work and at handoff.
+**Toolkit maintenance.** Progress is on toolkit-name-2 through 4d3ec3d. All 19 offline groups passed on the combined fixes. The later proofread reuse and slow drive changes passed the edit, review and window groups. Working on custom spellings, long edit performance and release packaging. No deployment. Refresh this section every ten minutes during work and at handoff.
 
-- **Editing Assistant:** A live project confirmed that disabled primary clips still occupy time. For a continuous first cut, turn off “Leave the cut parts in the timeline”. On an existing cut, omitting disabled primary clips and subtracting their cumulative duration from subsequent primary offsets (including transitions) and the sequence duration worked. Keep connected offsets in source time. Confirmed by reading back the result in Final Cut. No app code changed in this step.
+- **Picks window.** Disabled primary clips occupy timeline time. Turn off **Keep disabled clips** for a continuous cut. This choice applies to one project. A successful proofread of identical lines can be reused from the picks folder. A new line may send the whole transcript again.
 - **Timeline selection.** Selecting a title can limit Select All to titles, even when the title has scrolled out of view. Fixed in 9404364 on toolkit-name-2 with driver tests for hidden selections and changes during copying. Confirm the fix with a real editor on a scratch project before publishing.
-- **Caption quality:** Automatic captions on distant voices can be wrong. Short readings of 4 to 12 seconds that start and end in pauses are worth evaluating against whole-recording transcripts.
+- **Caption quality.** Fast replies now borrow time within bounds, with one planner for both kinds of captions. A balanced line break belongs only in the rendered title. Its name stays on one line for re-selection and duplicate checks. Verify actual Motion rendering, quiet speech and timing in Final Cut on scratch footage.
 - **The rename** is on toolkit-name-2 (3.6.0, build 29). The earlier build passed installer and upgrade checks. Run them again with this round of changes and test the signed app in Final Cut before merging.
 - **Editing Assistant.** The earlier review findings are covered in the keyboard, window activation and help changes. Verify both modes via Services in a scratch library before release.
 - **`main`** is 3.5.2 (build 28), finished, on the owner's Mac, not published. Only notes have changed since.
