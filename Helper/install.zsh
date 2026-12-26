@@ -42,6 +42,20 @@ newer() {
   done
   return 1
 }
+# A corrected package can keep its version number. In that case the build number decides.
+build_of() {
+  local value
+  value=$(/usr/bin/plutil -extract CFBundleVersion raw "$1/Contents/Info.plist" 2>/dev/null) || value=0
+  print -r -- "$value"
+}
+newer_bundle() {
+  local one two
+  one=$(version_of "$1")
+  two=$(version_of "$2")
+  if newer "$one" "$two"; then return 0; fi
+  if newer "$two" "$one"; then return 1; fi
+  newer "$(build_of "$1")" "$(build_of "$2")"
+}
 # Deletes an app only where its folder may be changed too. Without that right everything inside the app would go and an
 # empty shell of it stay behind, which is what happened until 3.4.2.
 remove() { [[ -w "${1:h}" ]] && /bin/rm -rf -- "$1" 2>/dev/null; }
@@ -76,24 +90,28 @@ in_home=(${(M)there:#$own/*})
 folder="$common"
 if [[ ! -w "$common" ]] || (( $#in_home && ! $#in_common )); then folder="$own"; fi
 target="$folder/$name"
-offered=$(version_of "$candidate")
-release="$offered"
+# The helper updates itself, so it can be newer than the download it once came from, and people run that installer
+# again: to fetch the speech model, or because a command is missing. Until 3.4.2 that put the old version back.
+download="$candidate"
+for copy in $there; do
+  if newer_bundle "$copy" "$candidate"; then candidate="$copy"; fi
+done
+offered=$(version_of "$download")
+release=$(version_of "$candidate")
+if [[ "$candidate" != "$download" && "$release" == "$offered" ]]; then
+  offered+=" (build $(build_of "$download"))"
+  release+=" (build $(build_of "$candidate"))"
+fi
 # An account that may not change /Applications uses the helper another account put there, if that is no older than this
 # one. macOS would go on using that one beside a second copy in the home folder.
-if [[ ! -w "$common" ]] && (( $#in_common && ! $#in_home )) && ! newer "$release" "$(version_of "$in_common[1]")"; then
-  target="$in_common[1]"
+if [[ ! -w "$common" ]] && (( $#in_common && ! $#in_home )); then
+  for copy in $in_common; do
+    if ! newer_bundle "$candidate" "$copy"; then target="$copy"; break; fi
+  done
 fi
 if [[ -e "$target" ]]; then
   verify_bundle "$target" || { print -u2 "A different or modified app is at $target. Move it aside before installing."; exit 1; }
 fi
-# The helper updates itself, so it can be newer than the download it once came from, and people run that installer
-# again: to fetch the speech model, or because a command is missing. Until 3.4.2 that put the old version back.
-for copy in $there; do
-  if newer "$(version_of "$copy")" "$release"; then
-    candidate="$copy"
-    release=$(version_of "$copy")
-  fi
-done
 if [[ "$candidate" -ef "$target" ]]; then
   print "Kept ${name:r} $release, which is newer than this release ($offered)."
 elif [[ ! -w "${target:h}" && -e "$target" ]]; then

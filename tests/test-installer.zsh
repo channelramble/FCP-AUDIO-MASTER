@@ -76,13 +76,18 @@ settings() {
   /usr/bin/plutil -insert FFSomething -string x "$folder/$id.plist"
   if [[ -n "${2:-}" ]]; then /usr/bin/plutil -insert FFDefaultSubtitleEffect -string "$2" "$folder/$id.plist"; fi
 }
-# there <name> [version] [folder] [app]: a helper is in this Mac's Applications folder already, or in another folder of the
+# there <name> [version] [folder] [app] [build]: a helper is in this Mac's Applications folder already, or in another folder of the
 # case, of another version when one is named, and under another of its names.
 there() {
   local place="$root/$1/${3:-Applications}/${4:-$app}"
   /usr/bin/ditto "$built" "$place"
   if [[ -n "${2:-}" ]]; then
     /usr/bin/plutil -replace CFBundleShortVersionString -string "$2" "$place/Contents/Info.plist"
+  fi
+  if [[ -n "${5:-}" ]]; then
+    /usr/bin/plutil -replace CFBundleVersion -string "$5" "$place/Contents/Info.plist"
+  fi
+  if [[ -n "${2:-}" || -n "${5:-}" ]]; then
     /usr/bin/codesign --force --deep --sign - "$place" 2>/dev/null
   fi
 }
@@ -111,6 +116,7 @@ setting() { /usr/bin/plutil -extract "$2" raw "$root/$1/home/Library/$3" 2>/dev/
 subtitle_is() { [[ "$(setting "$1" FFDefaultSubtitleEffect "Containers/$id/Data/Library/Preferences/$id.plist")" == "$2" ]] || fail "$1" "the default subtitle is not ${2:-as it was}"; }
 shortcut_in() { [[ "$(setting "$1" 'NSUserKeyEquivalents.Generate Quoted Captions' "$2")" == '@$j' ]] || fail "$1" "no shortcut in $2"; }
 version_in() { local is; is=$(/usr/bin/plutil -extract CFBundleShortVersionString raw "$root/$1/$2/$app/Contents/Info.plist" 2>/dev/null); [[ "$is" == "$3" ]] || fail "$1" "holds version ${is:-none} in $2, not $3"; }
+build_in() { local is; is=$(/usr/bin/plutil -extract CFBundleVersion raw "$root/$1/$2/$app/Contents/Info.plist" 2>/dev/null); [[ "$is" == "$3" ]] || fail "$1" "holds build ${is:-none} in $2, not $3"; }
 only_in() { local has; has=$(/bin/ls -A "$root/$1/$2" 2>/dev/null); [[ "$has" == "$3" ]] || fail "$1" "$2 holds ${has:-nothing}, not only $3"; }
 nothing_in() { [[ -z "$(/bin/ls "$root/$1/$2" 2>/dev/null)" ]] || fail "$1" "put something in $2"; }
 opened() { /usr/bin/grep -Fq -- "$2" "$root/$1/home/opened" 2>/dev/null; }
@@ -129,7 +135,10 @@ prepare guarded;  settings guarded
 prepare missing;  settings missing
 prepare old;      settings old
 prepare newer;    settings newer;   there newer 99.0
-prepare older;    settings older;   there older 3.3.0
+prepare older;    settings older;   there older 3.3.0 Applications "$app" 9999
+prepare later;    settings later;   there later '' Applications "$app" 9999
+prepare mixed;    settings mixed;   there mixed '' Applications "$app" 999; there mixed '' home/Applications "$former" 9999
+prepare shared;   settings shared;  there shared '' Applications "$former" 1; /bin/chmod 555 "$root/shared/Applications"
 prepare moved;    settings moved;   there moved 3.3.0;  there moved 99.0 home/Applications
 prepare twice;    settings twice;   there twice 99.0;   there twice 3.3.0 home/Applications
 prepare beside;   settings beside;  there beside;       /bin/chmod 555 "$root/beside/Applications"
@@ -189,6 +198,9 @@ WITHOUT_FINAL_CUT="$root/nowhere.app" run missing &
 run old &
 run newer &
 run older &
+run later &
+run mixed &
+run shared &
 run moved &
 run twice &
 run beside &
@@ -236,6 +248,15 @@ status_is old 1; says old 'needs macOS 26 or later, and this Mac has 15.7'; [[ -
 release=$(/usr/bin/plutil -extract CFBundleShortVersionString raw "$built/Contents/Info.plist")
 status_is newer 0; version_in newer Applications 99.0; says newer 'Kept FCP Toolkit 99.0, which is newer'; says newer 'Done.'
 status_is older 0; version_in older Applications "$release"; helper_in older Applications; silent older 'Kept FCP'
+
+# Builds break a tie only within one version, across both application folders and names.
+build=$(/usr/bin/plutil -extract CFBundleVersion raw "$built/Contents/Info.plist")
+build_in older Applications "$build"
+for case in later mixed; do
+  status_is "$case" 0; helper_in "$case" Applications; build_in "$case" Applications 9999
+  only_in "$case" Applications "$app"; nothing_in "$case" home/Applications; says "$case" 'build 9999'
+done
+status_is shared 0; helper_in shared home/Applications; build_in shared home/Applications "$build"; only_in shared Applications "$former"
 
 # A copy in both Applications folders: the newest of them stays, in the common one, and the other goes.
 for case in moved twice; do status_is $case 0; helper_in $case Applications; version_in $case Applications 99.0; nothing_in $case home/Applications; says $case 'Removed the earlier copy'; done
