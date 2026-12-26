@@ -527,7 +527,7 @@ final class CaptionService: NSObject, NSApplicationDelegate {
         }
     }
 
-    /// `making` is the folder with the picks the project is to be made of. Then nothing is read, asked or listened to, and Final Cut is only
+    /// `making` is the folder with the picks the project is to be made of. Only new caption lines may need proofreading. Final Cut is only
     /// needed at the end.
     private func startEdit(_ style: EditStyle, rehearsal: URL?, making: URL? = nil, leaveCuts: Bool? = nil) {
         guard job == nil || making != nil, edit == nil else { return }

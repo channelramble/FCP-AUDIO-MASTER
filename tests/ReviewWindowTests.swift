@@ -1694,6 +1694,20 @@ import os
         window.makeProject(nil)
         try await wait { text(window).contains { $0.contains("IMG_3") } }
         expect(ends.isEmpty && text(window).contains("Connect the drive with the files of IMG_1 and IMG_3 first, or take out what is from there."), "nor without a part of it: \(text(window))")
+        // The drive was asleep when Make Project was pressed. An edit before the answer
+        // comes back must not close the window and make a different project unchecked.
+        do {
+            let pending = open(cut(), Shelf())
+            var made = false
+            pending.ended = { _ in made = true }
+            pending.missing = { _, _ in nil }
+            let old = pending.review.choices
+            pending.makeProject(nil)
+            press(pending, 9, "v")
+            try await wait { made || text(pending).contains { $0.contains("picks changed") } }
+            expect(!made && pending.review.choices != old && text(pending).contains { $0.contains("picks changed") }, "changed picks cannot use the previous drive check")
+            pending.leave(.later)
+        }
         // What is asked for is only what is in the video.
         let asked = OSAllocatedUnfairLock(initialState: Set<Int>())
         window.missing = { _, pieces in asked.withLock { $0 = Set(pieces.map(\.recording)) }; return nil }

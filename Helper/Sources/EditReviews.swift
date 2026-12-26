@@ -123,6 +123,50 @@ struct EditReviews {
     /// Two texts have the same one only when they are the same.
     private static func stamp(_ text: String) -> String { SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined() }
 
+    /// Each set of picks owns its own caption reviews. Keep the approved changes and the
+    /// positions of intentionally unchanged lines, without keeping a second copy of the transcript.
+    /// This file follows a fork of the picks and expires with them. Never cache a failed response.
+    struct Proof: Codable {
+        private var context: String
+        private var agent: EditJudge.Agent
+        private var fullEffort: Bool
+        private var checked = [String: String]()
+
+        init(in folder: URL?, agent: EditJudge.Agent, fullEffort: Bool, transcript: String) {
+            context = stamp(EditJudge.readingRules + "\n" + EditJudge.readingForm + "\n" + transcript)
+            self.agent = agent
+            self.fullEffort = fullEffort
+            guard let folder, let data = try? Data(contentsOf: Self.path(folder)),
+                  let saved = try? JSONDecoder().decode(Self.self, from: data),
+                  saved.context == context, saved.agent == agent, saved.fullEffort == fullEffort else { return }
+            checked = saved.checked
+        }
+
+        private static func path(_ folder: URL) -> URL { folder.appendingPathComponent("proofreading.json") }
+
+        private func key(_ line: EditJudge.Line) -> String {
+            stamp("\(line.recording) \(line.second.bitPattern) \(line.text)")
+        }
+
+        /// Empty text records a reviewed line that stays as heard. Treat damaged wording
+        /// like a miss, and apply the same bleep and length rules on disk and on the wire.
+        func correction(_ line: EditJudge.Line) -> String? {
+            guard let text = checked[key(line)] else { return nil }
+            if text.isEmpty { return text }
+            let answer = ["fixes": [["n": 1, "text": text] as [String: Any]]]
+            guard EditJudge.fixes(from: answer, for: [line.text])[0] == text else { return nil }
+            return text
+        }
+
+        mutating func record(_ line: EditJudge.Line, correction: String?) {
+            checked[key(line)] = correction ?? ""
+        }
+
+        func save(in folder: URL) throws {
+            try JSONEncoder().encode(self).write(to: Self.path(folder), options: .atomic)
+        }
+    }
+
     /// The changes a project was made with, in the folder of its cut.
     private static func state(_ project: String, in place: URL) -> URL { place.appendingPathComponent("made-\(stamp(project).prefix(12)).json") }
 

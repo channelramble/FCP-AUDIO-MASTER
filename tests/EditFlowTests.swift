@@ -374,6 +374,30 @@ final class Host: NSObject, NSApplicationDelegate {
         expect(result.project.captions.map(\.text) == ["\"Can you pass me the table?\""], "the captions: \(result.project.captions)")
         expect(result.document.contains("Can you pass me the table?") && got("fixes.asked").contains("1. [clip 2, 15.9] Can you pass me the cable?") && got("fixes.asked").contains("== clip 1"), "it was read over with the talk in view: \(got("fixes.asked").suffix(200))")
         expect(said == ["Edit Vlog: Claude is reading what was said. This takes a minute or two…", "Edit Vlog: Claude is checking 1 caption…"], "what it said: \(said)")
+        // Same saved shoot, different project output. Only the first copy needs a review.
+        do {
+            var edit = AIEdit(style: .vlog), initial = job(.vlog) { $0.captions = true }
+            let thought = try await edit.think(initial)
+            let place = room.appendingPathComponent("Saved with captions")
+            try FileManager.default.createDirectory(at: place, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: place) }
+            edit.making = place
+            put(nil, "fixes.calls")
+            _ = try await edit.build(initial, thought)
+            initial.options.leaveCuts = true
+            put(#"{"is_error":true,"result":"Overloaded"}"#, "fixes.json")
+            let again = try await edit.build(initial, thought)
+            expect(got("fixes.calls") == "x" && again.project.captions.contains { $0.text.contains("table") }, "changing only the disabled clips spent another review or lost a correction")
+            // A different transcript cannot inherit a correction even if the same caption and its timing survive.
+            var other = thought
+            other.phrases[0].words[0].text += " More."
+            let failed = try await edit.build(initial, other)
+            expect(got("fixes.calls") == "xx" && failed.project.captions.contains { $0.text.contains("cable") }, "reused the review of different speech")
+            put(#"{"structured_output":{"fixes":[]}}"#, "fixes.json")
+            _ = try await edit.build(initial, other)
+            _ = try await edit.build(initial, other)
+            expect(got("fixes.calls") == "xxx", "failed reviews retry and a valid empty answer lasts")
+        }
         // When that fails, the captions are as they were heard, and the edit is none the worse.
         put("{\"is_error\": true, \"result\": \"Overloaded\"}", "fixes.json")
         result = try await run(.vlog) { $0.captions = true; $0.leaveCuts = true; $0.balance = true }

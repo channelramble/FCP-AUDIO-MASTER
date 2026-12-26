@@ -208,6 +208,9 @@ final class ReviewWindow: NSObject {
         make.keyEquivalentModifierMask = .command
         make.bezelColor = .controlAccentColor
         make.toolTip = "Makes the project in Final Cut Pro (⌘↩)"
+        if cut.job.options.captions && cut.job.options.mind != .own && cut.job.hasTitle {
+            make.toolTip = "Make Project (⌘↩) reuses matching caption reviews. New lines go to \(cut.job.options.agent.title) with the transcript and may use quota."
+        }
         later.toolTip = "Closes the window. Your picks are kept."
         showMe.toolTip = "Goes to the next place that is worth a look (Tab)"
         for button in [showMe, later, make] { button.controlSize = .large }
@@ -1259,16 +1262,20 @@ final class ReviewWindow: NSObject {
         quiet()
         (isLeaving, make.isEnabled, disabledClips.isEnabled) = (true, false, false)
         // A drive that is asleep takes seconds to say what is on it.
-        let missing = missing, job = cut.job, pieces = run.pieces
+        let missing = missing, job = cut.job, pieces = run.pieces, choices = review.choices
         Task.detached { [weak self] in
             let what = await missing(job, pieces)
-            await self?.make(without: what, job)
+            await self?.make(without: what, job, for: choices)
         }
     }
 
-    private func make(without missing: AIEdit.Missing?, _ job: AIEdit.Job) {
+    private func make(without missing: AIEdit.Missing?, _ job: AIEdit.Job, for choices: EditReview.Choices) {
         guard !isOver else { return }
         (isLeaving, make.isEnabled, disabledClips.isEnabled) = (false, run.seconds > 0, true)
+        guard choices == review.choices else {
+            say("Your picks changed while the drive was being checked. Press Make Project again when ready.", for: 12)
+            return
+        }
         switch missing {
         case .footage(let clips): say(clips.isEmpty ? "Connect the drive with the footage first. If it has another name now, close this window and choose \(review.style.way), on the same clips again." : "Connect the drive with \(AIEdit.listed(clips)) first, or take out what is from there.", for: 15)
         case .library: say("Connect the drive with the library “\(job.home.library.deletingPathExtension().lastPathComponent)” first. If you have moved it, close this window and choose \(review.style.way), on the same clips again.", for: 15)

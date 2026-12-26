@@ -45,7 +45,7 @@ struct AIEdit {
     /// Opens the window in which a cut that was put down is looked over. When somebody has just asked for it, it comes in front of
     /// everything, at the line they were at. Nil where there is no window, and false when it does not open: then the project is made at once.
     var opensReview: (@MainActor (URL, _ spot: EditReview.Spot?, _ isWanted: Bool) -> Bool)?
-    /// A cut that was looked over. The project is made of it, and nothing is read, asked or listened to.
+    /// Saved picks skip listening and line selection. New caption text can still need proofreading.
     var making: URL?
     /// The review window's choice applies to this project only, not future edits or saved picks.
     var reviewLeaveCuts: Bool?
@@ -996,20 +996,42 @@ struct AIEdit {
         let captions = project.captions
         guard !captions.isEmpty, agent.mind != .own else { return (captions, nil) }
         let (lines, places) = Self.asked(project)
-        do {
-            // Only an explicit match opts a whole edit into a longer review. Never change who receives an edit.
-            let full = CaptionReviewer.saved.agent == agent
-            let fixes = try await EditJudge.proofread(agent, lines, transcript: transcript, fullEffort: full, within: full ? 900 : 240)
-            return (zip(captions, places).map { caption, line in
-                guard let text = fixes[line] else { return caption }
-                var caption = caption
-                caption.text = EditCaptions.quoted(text, inOpening: project.pieces[caption.piece].isOpening)
-                return caption
-            }, nil)
-        } catch {
-            try Task.checkCancellation()
-            return (captions, "\(agent.title) could not read the captions over, so they are as they were heard.")
+        // Only an explicit match opts a whole edit into a longer review. Never change who receives an edit.
+        let full = CaptionReviewer.saved.agent == agent
+        var proof = EditReviews.Proof(in: making, agent: agent, fullEffort: full, transcript: transcript)
+        var fixes = [Int: String](), pending = [Int](), remark: String?
+        for (index, line) in lines.enumerated() {
+            if let text = proof.correction(line) {
+                if !text.isEmpty { fixes[index] = text }
+            } else { pending.append(index) }
         }
+        try Task.checkCancellation()
+        if !pending.isEmpty {
+            do {
+                let reply = try await EditJudge.proofread(agent, pending.map { lines[$0] }, transcript: transcript, fullEffort: full, within: full ? 900 : 240)
+                try Task.checkCancellation()
+                for (slot, index) in pending.enumerated() {
+                    fixes[index] = reply[slot]
+                    proof.record(lines[index], correction: reply[slot])
+                }
+                if let making {
+                    do { try proof.save(in: making) } catch {
+                        remark = "The corrections are in this project, but could not be saved with the picks. Making another project may use another caption review."
+                    }
+                }
+            } catch {
+                try Task.checkCancellation()
+                remark = pending.count == lines.count
+                    ? "\(agent.title) could not read the captions over, so they are as they were heard."
+                    : "\(agent.title) could not check the new captions. Earlier corrections were kept."
+            }
+        }
+        return (zip(captions, places).map { caption, line in
+            guard let text = fixes[line] else { return caption }
+            var caption = caption
+            caption.text = EditCaptions.quoted(text, inOpening: project.pieces[caption.piece].isOpening)
+            return caption
+        }, remark)
     }
 
     /// The lines somebody is asked to read over, and which of them each caption is.
