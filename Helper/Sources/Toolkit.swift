@@ -85,10 +85,6 @@ enum Toolkit {
               (try? library.resourceValues(forKeys: [.volumeSupportsSwapRenamingKey]))?.volumeSupportsSwapRenaming == true else { return }
         var goal = today
         if kind(today) == .typeDirectory, was == .typeDirectory {
-            // Projects play the tone directly from the path the helper had when it made them. If both paths
-            // are in use for different sounds, neither can be redirected to the other.
-            let oldTone = former.appendingPathComponent("Bleep.wav"), newTone = today.appendingPathComponent("Bleep.wav")
-            if kind(oldTone) != nil, kind(newTone) != nil, !files.contentsEqual(atPath: oldTone.path, andPath: newTone.path) { return }
             guard prepare(former, into: today) else { return }
             goal = today.appendingPathComponent("\(formerName) \(UUID().uuidString)", isDirectory: false)
         } else if kind(today) != nil, !isOurs(today) {
@@ -113,10 +109,34 @@ enum Toolkit {
     /// Whether it is a link of `moveIn`: that says today's name and nothing else. The editor's own link to a folder elsewhere is none.
     private static func isOurs(_ file: URL) -> Bool { (try? FileManager.default.destinationOfSymbolicLink(atPath: file.path)) == name }
 
+    /// A merge can change where a relative link points, or turn a link to the old model into a loop.
+    /// Leave both folders in use if either sound depends on a link. For a model the installer may
+    /// already have shared a hard link. Never read a gigabyte at startup to compare separate copies.
+    private static func canMergeSounds(_ old: URL, _ new: URL) -> Bool {
+        let files = FileManager.default
+        let a = old.appendingPathComponent("Bleep.wav"), b = new.appendingPathComponent("Bleep.wav")
+        guard [kind(a), kind(b)].allSatisfy({ $0 == nil || $0 == .typeRegular }) else { return false }
+        if kind(a) != nil, kind(b) != nil, !files.contentsEqual(atPath: a.path, andPath: b.path) { return false }
+
+        let roots = [old, new].map { $0.appendingPathComponent("models", isDirectory: false) }
+        var seen: [String: (dev_t, ino_t)] = [:]
+        for root in roots where kind(root) != nil {
+            guard kind(root) == .typeDirectory, let names = try? files.contentsOfDirectory(atPath: root.path) else { return false }
+            for name in names where name != ".DS_Store" {
+                let file = root.appendingPathComponent(name, isDirectory: false)
+                var info = stat()
+                guard lstat(file.path, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG else { return false }
+                let identity = (info.st_dev, info.st_ino)
+                if let other = seen.updateValue(identity, forKey: name.lowercased()), other != identity { return false }
+            }
+        }
+        return true
+    }
+
     /// Link missing files into the new tree before the swap. This costs no second copy of the model. In particular,
     /// if a subfolder is locked or the helper quits here, *all* the old paths still work until the next try.
     private static func prepare(_ old: URL, into new: URL, root: Bool = true) -> Bool {
-        guard let names = try? FileManager.default.contentsOfDirectory(atPath: old.path) else { return false }
+        guard !root || canMergeSounds(old, new), let names = try? FileManager.default.contentsOfDirectory(atPath: old.path) else { return false }
         for name in names {
             if root && name == "update" { continue }
             let one = old.appendingPathComponent(name, isDirectory: false), other = new.appendingPathComponent(name, isDirectory: false)

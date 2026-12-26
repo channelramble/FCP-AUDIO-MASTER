@@ -253,6 +253,32 @@ enum MoveTests {
             Toolkit.moveIn(in: different)
             expect(text(different, "\(old)/Bleep.wav") == "first tone" && text(different, "\(new)/Bleep.wav") == "second tone",
                    "two projects that use different tones keep playing their own")
+            // Merging the folders changes which file a relative tone link plays, even when the two links
+            // contain identical text. Keep both projects playing their original sound.
+            for hasSecondLink in [false, true] {
+                var links = ["\(old)/Bleep.wav": "file.wav"]
+                if hasSecondLink { links["\(new)/Bleep.wav"] = "file.wav" }
+                let tones = try MoveTests.library("tone-link-\(hasSecondLink)", ["\(old)/file.wav": "first", "\(new)/file.wav": "other"], links: links)
+                Toolkit.moveIn(in: tones)
+                expect(text(tones, "\(old)/Bleep.wav") == "first" && text(tones, "\(new)/Bleep.wav") == (hasSecondLink ? "other" : nil),
+                       "relative links still play their own tone, second link: \(hasSecondLink)")
+            }
+            let model = "models/speech.bin"
+            let distinct = try MoveTests.library("different-models", ["\(old)/\(model)": "verified", "\(new)/\(model)": "wrong"])
+            let redirect = try MoveTests.library("linked-models", ["\(old)/\(model)": "verified", "\(new)/models/other": "different"],
+                                                 links: ["\(new)/\(model)": "../../FCP Audio Master/\(model)"])
+            let directory = try MoveTests.library("linked-folder", ["\(old)/\(model)": "verified", "\(new)/file": "item"],
+                                                  links: ["\(new)/models": "../FCP Audio Master/models"])
+            for example in [distinct, redirect, directory] {
+                for _ in 0..<2 { Toolkit.moveIn(in: example) }
+                expect(Toolkit.place(.support, in: example).lastPathComponent == Toolkit.formerName &&
+                       text(example, "\(old)/\(model)") == "verified" && text(example, "\(new)/\(model)") == (example == distinct ? "wrong" : "verified"),
+                       "neither hide a verified model nor make a link cycle in \(example.lastPathComponent)")
+            }
+            let shared = try MoveTests.library("shared-model", ["\(old)/\(model)": "verified", "\(new)/models/other": "different"])
+            try files.linkItem(at: shared.appendingPathComponent("\(old)/\(model)"), to: shared.appendingPathComponent("\(new)/\(model)"))
+            Toolkit.moveIn(in: shared)
+            expect(link(shared, old) == Toolkit.name && text(shared, "\(new)/\(model)") == "verified", "a model already shared by the installer can move")
             // A read-only folder may hold some of the files already. A failed merge must not hide another file.
             let blocked = try MoveTests.library("blocked", ["\(old)/Bleep.wav": "tone", "\(old)/reviews/upload/cut.json": "picks", "\(new)/reviews/a.txt": "mine"])
             let subfolder = blocked.appendingPathComponent("\(new)/reviews")
