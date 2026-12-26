@@ -24,3 +24,26 @@ extension CaptionReviewer {
         return try await EditJudge.proofread(agent, lines, transcript: context, fullEffort: true, within: seconds)
     }
 }
+
+/// A tool's raw diagnostic may contain dialogue, an account name or a path. Only these short
+/// explanations can go in a caption notice or the shared caption log.
+extension EditJudge.Trouble: CaptionReviewProblem {
+    var localReason: String {
+        switch kind {
+        case .gone: return "Install \(mind.program) for AI review"
+        case .start: return "\(mind.program) could not start"
+        case .update: return "Update \(mind.program) for AI review"
+        case .sign: return "Sign in to \(mind.program) for AI review"
+        case .plan, .limit: return "\(mind.service) usage limit reached"
+        case .credit: return "No \(mind.service) credit left"
+        case .model: return "Selected AI model unavailable"
+        case .busy: return "\(mind.service) is busy"
+        case .offline: return "Could not reach \(mind.service)"
+        case .long: return "Clip too long for AI review"
+        case .late: return "AI review timed out"
+        case .refusal: return "AI review declined"
+        case .unread: return "Unusable AI reply"
+        case .other: return "AI review unavailable"
+        }
+    }
+}

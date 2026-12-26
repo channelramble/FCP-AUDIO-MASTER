@@ -141,8 +141,9 @@ struct CaptionWorkflow {
                 mode += " (\(reviewer.title))"
             } catch {
                 try Task.checkCancellation()
-                CaptionLog.note("AI caption review unavailable. Keeping local captions.")
-                mode += " (AI review unavailable, local captions used)"
+                let reason = (error as? CaptionReviewProblem)?.localReason ?? "AI review unavailable"
+                CaptionLog.note("\(reason). Keeping local captions.")
+                mode += " (\(reason), local captions used)"
             }
             try Task.checkCancellation()
             limit.reviewWait = max(0, Date().timeIntervalSince(began))

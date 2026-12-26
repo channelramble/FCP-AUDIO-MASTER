@@ -35,3 +35,8 @@ enum CaptionReviewer: String, CaseIterable {
         return result
     }
 }
+
+/// Do not put arbitrary text from a provider in a notice or log.
+protocol CaptionReviewProblem: Error {
+    var localReason: String { get }
+}

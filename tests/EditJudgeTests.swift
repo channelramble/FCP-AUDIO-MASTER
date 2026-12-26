@@ -580,6 +580,13 @@ import AppKit
         let astra = Agent(mind: .codex, model: "gpt-6.3-astra", effort: .ultra)
         expect(EditJudge.models(.codex).map(\.id) == (1...5).map { "lamp-\($0)" } && EditJudge.reported("gpt-6.3-astra", .codex)?.efforts == [.high, .ultra], "an explicit choice beyond the five shown")
         put(#"{"fixes":[{"n":1,"text":"Hello!"}]}"#, "answer")
+        // The helper can say how to recover without copying private details to the UI or log.
+        for (kind, short) in [(EditJudge.Trouble.Kind.sign(app: "sensitive"), "Sign in"),
+                              (.plan(until: "sensitive"), "limit"), (.limit(until: "sensitive"), "limit"),
+                              (.late, "timed out"), (.other("sensitive"), "unavailable"), (.offline, "reach")] {
+            let text = EditJudge.Trouble(mind: .codex, kind: kind).localReason
+            expect(text.contains(short) && !text.contains("sensitive"), "a safe reason for local captions: \(text)")
+        }
         expect(CaptionReviewer.off.agent == nil && CaptionReviewer.chatGPT.agent == astra && CaptionReviewer.claude.agent == opus, "explicit review presets")
         let base = CaptionTitle(text: "\"Hello.\"", startFrame: 30, frames: 20)
         let alternative = CaptionTitle(text: "\"Yellow!\"", startFrame: 27, frames: 23)
