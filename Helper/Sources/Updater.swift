@@ -374,22 +374,49 @@ enum Updater {
         do { try files.moveItem(at: waiting, to: beside) } catch {
             return "version \(version) could not be brought beside the helper: \(error.localizedDescription)"
         }
-        var discard = true
-        defer { if discard { try? files.removeItem(at: beside) } }
+        // Keep the folders open across validation. A manual install can replace either path while
+        // a signature or version is being checked. Never roll back over that other installation.
+        func stillThere(_ descriptor: Int32, _ url: URL) -> Bool {
+            var held = stat(), found = stat()
+            return fstat(descriptor, &held) == 0 && lstat(url.path, &found) == 0 &&
+                held.st_dev == found.st_dev && held.st_ino == found.st_ino
+        }
+        let flags = O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC
+        let candidate = open(beside.path, flags), original = open(target.path, flags)
+        var cleanup = candidate
+        defer {
+            if cleanup >= 0, stillThere(cleanup, beside) { try? files.removeItem(at: beside) }
+            if candidate >= 0 { close(candidate) }
+            if original >= 0 { close(original) }
+        }
+        guard candidate >= 0, original >= 0 else { return "could not open both helpers for the update" }
         if let error = fault(beside) { return "version \(version) was not used: \(error)" }
-        guard isRunningBuild(target) else { return "the installed helper changed while this one was running, so it was left alone" }
+        guard isRunningBuild(target), stillThere(original, target), stillThere(candidate, beside) else {
+            return "a helper changed while the update was being checked, so it was left alone"
+        }
         guard renamex_np(beside.path, target.path, UInt32(RENAME_SWAP)) == 0 else {
             return "the helper and version \(version) could not change places (\(String(cString: strerror(errno)))). The helper is as it was."
         }
-        // The old helper is now beside the new one. If rollback fails, never discard the working copy,
-        // even when permissions also prevent moving it to the recovery location.
-        guard let error = fault(target) else { return nil }
-        let message = "version \(version) failed its check in place (\(error))."
-        if renamex_np(beside.path, target.path, UInt32(RENAME_SWAP)) == 0 { return "\(message) The helper is as it was." }
-        discard = false
+        // Only delete the previous build on success. After a failed swap back, keep it recoverable.
+        cleanup = -1
+        let failure = fault(target)
+        guard stillThere(original, beside) else {
+            return "another install changed the previous helper during the swap. Check \(beside.lastPathComponent)."
+        }
+        let message: String
+        if stillThere(candidate, target) {
+            guard let failure else { cleanup = original; return nil }
+            message = "version \(version) failed its check in place (\(failure))."
+            if renamex_np(beside.path, target.path, UInt32(RENAME_SWAP)) == 0 {
+                cleanup = candidate
+                return "\(message) The helper is as it was."
+            }
+        } else {
+            message = "the installed helper changed during the update and was left alone."
+        }
         let backup = folder.appendingPathComponent("\(Toolkit.name) (previous).app")
         let saved = (try? files.moveItem(at: beside, to: backup)) == nil ? beside : backup
-        return "\(message) Could not change back. The previous helper is at \(saved.lastPathComponent)."
+        return "\(message) The previous helper is at \(saved.lastPathComponent)."
     }
 
     /// Gives an app that came as an update of FCP Audio Master its new name, and removes a copy under the former name beside one that has it

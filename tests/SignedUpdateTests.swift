@@ -58,6 +58,26 @@ import Foundation
                                   andPath: source.appendingPathComponent("Contents/MacOS/FCPToolkit").path) else {
             throw Failure("The installed copy differs from the candidate")
         }
+        // A manual install can finish between the automatic swap and its second validation.
+        // Even when that validation fails, do not undo the other install or delete either copy.
+        let manual = room.appendingPathComponent("manual")
+        try files.moveItem(at: target, to: manual)
+        try files.copyItem(at: Bundle.main.bundleURL, to: target)
+        try files.copyItem(at: source, to: waiting)
+        var manualIdentity = stat(), installedIdentity = stat()
+        guard lstat(manual.path, &manualIdentity) == 0 else { throw Failure("Missing manual install") }
+        var replaced = false
+        let conflict = Updater.replace(target, with: waiting, version: version) { app in
+            if app.path != target.path { return check(app) }
+            replaced = renamex_np(manual.path, target.path, UInt32(RENAME_SWAP)) == 0
+            return "simulated concurrent manual install"
+        }
+        let previous = room.appendingPathComponent("\(Toolkit.name) (previous).app")
+        guard replaced, conflict != nil, lstat(target.path, &installedIdentity) == 0,
+              installedIdentity.st_dev == manualIdentity.st_dev, installedIdentity.st_ino == manualIdentity.st_ino,
+              check(target) == nil, Updater.isRunningBuild(previous) else {
+            throw Failure("Rollback displaced a concurrent installation or discarded the previous build")
+        }
         print("Signed update checks passed for \(version), including damaged nested code and rollback.")
     }
 }
