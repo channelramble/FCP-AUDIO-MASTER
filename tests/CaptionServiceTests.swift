@@ -48,6 +48,9 @@ final class Host: NSObject, NSApplicationDelegate {
         }
         let service = CaptionService(), host = Host()
         NSApplication.shared.delegate = host
+        let current = CaptionService.probe(["--check"]), former = CaptionService.probe(["--check", "--formerly"])
+        expect(current?.hasPrefix(Toolkit.name + " ") == true && former?.hasPrefix(Toolkit.formerName + " ") == true, "both diagnostic names work without starting the service")
+        expect(CaptionService.probe(["--check", "--status", "output"]) == nil && CaptionService.probe([]) == nil, "the probe does not swallow other commands")
         func press(_ service: CaptionService = service) { service.quoteCaptions(NSPasteboard.withUniqueName(), userData: nil, error: AutoreleasingUnsafeMutablePointer(UnsafeMutablePointer<NSString?>.allocate(capacity: 1))) }
         func wait(_ seconds: Double) async throws { try await Task.sleep(nanoseconds: UInt64(seconds * 1e9)) }
         /// A caption that takes `seconds`, begun `ago` seconds in the past, on a clip of a given length.

@@ -78,8 +78,23 @@ final class CaptionService: NSObject, NSApplicationDelegate {
     /// How long the helper stays running with nothing to do, once it has served a command. The checks set less.
     static var linger: TimeInterval = 900
 
+    /// The updater checks a staged copy while the installed helper is still serving commands.
+    /// Never register that copy with Services, watch the editor, or expire saved picks.
+    static func diagnostic(former isFormer: Bool) -> String {
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"
+        return "\(isFormer ? Toolkit.formerName : Toolkit.name) \(version). Accessibility is \(AXIsProcessTrusted() ? "on" : "off"). Captions: \(CaptionFonts.inUse(CaptionStyle.saved)). AI review: \(CaptionReviewer.saved.title). \(SecondOpinion.state) \(EditJudge.state) \(Updater.state)"
+    }
+
+    /// Answer the installer's and both updaters' exact probes without running an application delegate.
+    /// Preserve the ordinary command parser for combinations with --status and developer options.
+    static func probe(_ args: [String]) -> String? {
+        if args == ["--check"] { return diagnostic(former: false) }
+        if args == ["--check", "--formerly"] { return diagnostic(former: true) }
+        return nil
+    }
+
     func applicationWillFinishLaunching(_ notification: Notification) {
-        NSApp.servicesProvider = self
+        if !CommandLine.arguments.contains("--check") { NSApp.servicesProvider = self }
     }
 
     /// Final Cut has quit: there is nothing left to work on. The helper lets go of the Whisper model and quits, unless
@@ -147,13 +162,15 @@ final class CaptionService: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(editorQuit(_:)), name: NSWorkspace.didTerminateApplicationNotification, object: nil)
-        sawEditor = FinalCut.running != nil
-        watchEditor()
-        // What an edit heard is kept for a month, also when no other edit follows.
-        DispatchQueue.global(qos: .utility).async {
-            EditListener.tidy()
-            EditReviews().tidy()
+        if !CommandLine.arguments.contains("--check") {
+            NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(editorQuit(_:)), name: NSWorkspace.didTerminateApplicationNotification, object: nil)
+            sawEditor = FinalCut.running != nil
+            watchEditor()
+            // What an edit heard is kept for a month, also when no other edit follows.
+            DispatchQueue.global(qos: .utility).async {
+                EditListener.tidy()
+                EditReviews().tidy()
+            }
         }
         var arguments = Array(CommandLine.arguments.dropFirst())
         // Started by its former name (Helper/Former/FCPAudioMaster.c): an older version wants to know whether this is an update for it.
@@ -310,9 +327,7 @@ final class CaptionService: NSObject, NSApplicationDelegate {
             report(SecondOpinion.available && WhisperServer.tool != nil ? "Whisper is loading." : "Whisper is not installed.", final: true)
             quit(after: Self.linger)
         case "--check":
-            // Says which version this is and whether macOS lets it drive Final Cut. It never asks for the permission.
-            let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"
-            answer("\(isFormer ? Toolkit.formerName : Toolkit.name) \(version). Accessibility is \(AXIsProcessTrusted() ? "on" : "off"). Captions: \(CaptionFonts.inUse(CaptionStyle.saved)). AI review: \(CaptionReviewer.saved.title). \(SecondOpinion.state) \(EditJudge.state) \(Updater.state)")
+            answer(Self.diagnostic(former: isFormer))
         case "--save-clipboard" where arguments.count > 1:
             let data = NSPasteboard.general.data(forType: NSPasteboard.PasteboardType(finalCutClipboardType))
             let saved = (try? data?.write(to: URL(fileURLWithPath: arguments[1]))) != nil
@@ -843,6 +858,10 @@ final class CaptionService: NSObject, NSApplicationDelegate {
         let app = NSApplication.shared
         // Never become the active app: the editor must keep keyboard focus.
         app.setActivationPolicy(.prohibited)
+        if let answer = CaptionService.probe(Array(CommandLine.arguments.dropFirst())) {
+            print(answer)
+            return
+        }
         let service = CaptionService()
         app.delegate = service
         withExtendedLifetime(service) { app.run() }
