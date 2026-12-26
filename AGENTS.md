@@ -27,14 +27,15 @@
 `Tools/handoff.zsh` replaces everything between the two marks.
 
 <!-- now -->
-**Written 2026-12-25 22:23 EST.**
+**Written 2026-12-25 22:30 EST.**
 
-**Toolkit maintenance.** Source branch toolkit-name-2 is pushed through 05f383f. The signed build passed all 21 default offline checks, both installer archives, signing compatibility against four older builds and a signed swap and rollback in isolated folders. Additional tests reproduced conflicting models, relative tone links, and a concurrent manual installation during rollback. Fixes are in progress. The GitHub release and installed helper are unchanged. Refresh this section every ten minutes during work and at handoff.
+**Toolkit maintenance.** The 3.6.0 source branch toolkit-name-2 is at 2ab94a1. New fixes cover conflicting speech models, linked tones, simultaneous installs, saving newer builds, repeated words after review and expiry of saved edits. The individual regression tests pass. The final full offline suite, signed candidate and developer probe are building on the test Mac. No release or live installation. Refresh this section every ten minutes during work and at handoff.
 
 - **Picks window.** Disabled primary clips occupy timeline time. Turn off **Keep disabled clips** for a continuous cut. This choice applies to one project. A successful proofread of identical lines can be reused from the picks folder. A new line may send the whole transcript again.
 - **Timeline selection.** Selecting a title can limit Select All to titles, even when the title has scrolled out of view. Fixed in 9404364 on toolkit-name-2 with driver tests for hidden selections and changes during copying. Confirm the fix with a real editor on a scratch project before publishing.
+- **Spelling and AI.** Customize Captions → Spellings… records one heard word and a preferred replacement. Treat unchanged text in an AI answer as already corrected. The synthetic tests exercise both fresh and cached replies. Keep proofreading optional. Do not send real material to a provider for testing without consent.
 - **Caption quality.** Fast replies now borrow time within bounds, with one planner for both kinds of captions. A balanced line break belongs only in the rendered title. Its name stays on one line for re-selection and duplicate checks. Verify actual Motion rendering, quiet speech and timing in Final Cut on scratch footage.
-- **The rename** is on toolkit-name-2 (3.6.0, build 29). The earlier build passed installer and upgrade checks. Run them again with this round of changes and test the signed app in Final Cut before merging.
+- **The rename** is on toolkit-name-2 (3.6.0, build 29). Under both app names compare the marketing version first and the numeric build second. Preserve the prior support folder on model or tone conflicts. Test a live upgrade, Accessibility and Services in Final Cut before merging.
 - **Editing Assistant.** The earlier review findings are covered in the keyboard, window activation and help changes. Verify both modes via Services in a scratch library before release.
 - **`main`** is 3.5.2 (build 28), finished, on the owner's Mac, not published. Only notes have changed since.
 - **Waits for the owner:** a yes to publishing 3.5.2, and an answer about zooming in on small devices.
