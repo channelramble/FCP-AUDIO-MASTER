@@ -59,6 +59,100 @@ import AppKit
         expect(standard == CaptionStyle() && CaptionReviewer.saved == .off && reopened.selectedReviewer == .off && reopened.percent == 100, "Use Default resets review and caption style together")
     }
 
+    @MainActor static func captionSpellingChoices() {
+        typealias Editor = CaptionStyleDialog.SpellingEditor
+        let defaults = UserDefaults.standard, key = "captionSpellings"
+        func stored() -> [String: String]? { defaults.dictionary(forKey: key) as? [String: String] }
+        let (alert, initial) = CaptionStyleDialog.screen(CaptionStyle())
+        alert.layout()
+        expect(initial.spellings.window === alert.window && initial.spellings.isEnabled && initial.spellings.action != nil && !initial.spellings.bounds.isEmpty, "the spelling editor is available from Customize Captions")
+        let fresh = Editor(initial.spellingList ?? [:])
+        fresh.alert.layout()
+        expect(!fresh.alert.window.isVisible && fresh.rows.count == 1 && !fresh.alert.buttons[0].isEnabled && !fresh.message.stringValue.isEmpty, "start with one empty row and instructions")
+        let first = fresh.rows[0]
+        expect(first.heard.window === fresh.alert.window && first.replacement.window === first.heard.window && !first.heard.frame.intersects(first.replacement.frame), "separate fields for what was heard and what to show")
+        first.replacement.stringValue = "Final Cut Pro"
+        for bad in ["", " ", "two words", "one.", "'one", "-one", "one-", "one--word", "1/2", "!!!"] {
+            first.heard.stringValue = bad
+            fresh.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: first.heard))
+            expect(!fresh.alert.buttons[0].isEnabled && !fresh.add.isEnabled && !fresh.message.stringValue.isEmpty, "reject an unusable source word: \(bad)")
+        }
+        first.heard.stringValue = " FCP  "
+        for bad in ["", "  ", "…", "two\nlines", "two\tcolumns"] {
+            first.replacement.stringValue = bad
+            expect(fresh.validate() == nil, "reject a missing or multiline replacement")
+        }
+        initial.stage(fresh, response: .alertFirstButtonReturn)
+        expect(initial.spellingList == [:], "invalid edits cannot be staged")
+        first.replacement.stringValue = "  Final Cut Pro "
+        expect(fresh.validate() == ["fcp": "Final Cut Pro"] && fresh.alert.buttons[0].isEnabled && fresh.add.isEnabled, "trim both fields, normalize the heard word and allow a phrase")
+        fresh.appendRow()
+        let second = fresh.rows[1]
+        second.heard.stringValue = "fcp"
+        second.replacement.stringValue = "Other"
+        expect(fresh.validate() == nil && fresh.message.stringValue.contains("already"), "reject duplicates even when the case differs")
+        first.heard.stringValue = "CAN’T"
+        second.heard.stringValue = "can't"
+        expect(fresh.validate() == nil, "both apostrophes match the same spoken word")
+        first.replacement.stringValue = "cannot"
+        second.heard.stringValue = "Wi-Fi"
+        second.replacement.stringValue = "Wi-Fi"
+        let wanted = ["can't": "cannot", "wi-fi": "Wi-Fi"]
+        expect(fresh.validate() == wanted, "apostrophes and hyphens inside words work")
+        initial.stage(fresh, response: .alertSecondButtonReturn)
+        expect(initial.spellingList == [:] && stored() == nil, "Cancel in Spellings discards edits")
+        initial.stage(fresh, response: .alertFirstButtonReturn)
+        expect(initial.spellingList == wanted && stored() == nil && initial.spellingSummary.stringValue.contains("2 custom spellings (unsaved)"), "Done stages both rows without writing them")
+        let reopened = Editor(initial.spellingList ?? [:])
+        reopened.removeRow(reopened.rows[0].remove)
+        initial.stage(reopened, response: .alertSecondButtonReturn)
+        expect(initial.spellingList == wanted && stored() == nil, "a cancelled second visit keeps the previous draft")
+        expect(CaptionStyleDialog.result(.alertSecondButtonReturn, choice: initial) == nil && stored() == nil, "Cancel in Customize Captions discards staged changes")
+
+        let original = ["eYePhOnE": "iPhone", "old phrase": "Legacy", "X": "X", "x": "Other"]
+        defaults.set(original, forKey: key)
+        let (_, choice) = CaptionStyleDialog.screen(CaptionStyle())
+        let editor = Editor(choice.spellingList ?? [:])
+        expect(editor.validate() == original, "keep existing Terminal entries as written even when they use older rules")
+        editor.appendRow()
+        editor.rows.last?.heard.stringValue = "eyephone"
+        editor.rows.last?.replacement.stringValue = "iPhone"
+        expect(editor.validate() == nil, "a new spelling cannot collide with an existing Terminal entry")
+        editor.rows.last?.heard.stringValue = "earpods"
+        editor.rows.last?.replacement.stringValue = "EarPods"
+        choice.stage(editor, response: .alertFirstButtonReturn)
+        _ = CaptionStyleDialog.result(.alertThirdButtonReturn, choice: choice)
+        expect(stored() == original, "Use Default never clears or commits spellings")
+        _ = CaptionStyleDialog.result(.alertFirstButtonReturn, choice: choice)
+        expect(stored() == original.merging(["earpods": "EarPods"]) { _, new in new } && CaptionBuilder.spellings["earpods"] == "EarPods", "Save preserves Terminal entries and immediately updates the running caption builder")
+        let (_, saved) = CaptionStyleDialog.screen(CaptionStyle())
+        let editing = Editor(saved.spellingList ?? [:])
+        while let row = editing.rows.last { editing.removeRow(row.remove) }
+        saved.stage(editing, response: .alertFirstButtonReturn)
+        expect(stored()?.count == 5 && saved.spellingList == [:] && saved.spellingSummary.stringValue.contains("remove all"), "removing all rows still requires Save")
+        _ = CaptionStyleDialog.result(.alertFirstButtonReturn, choice: saved)
+        expect(defaults.object(forKey: key) == nil && CaptionBuilder.spellings.isEmpty, "explicit removal of the last spelling clears the setting and the live dictionary")
+        defaults.set(["unreadable": 42], forKey: key)
+        let (_, malformed) = CaptionStyleDialog.screen(CaptionStyle())
+        _ = CaptionStyleDialog.result(.alertFirstButtonReturn, choice: malformed)
+        expect(!malformed.spellings.isEnabled && (defaults.dictionary(forKey: key) as? [String: Int]) == ["unreadable": 42], "saving style settings leaves an unreadable spelling list alone")
+        defaults.removeObject(forKey: key)
+
+        let many = Editor(Dictionary(uniqueKeysWithValues: (1...20).map { ("item\($0)", "Item \($0)") }))
+        many.alert.layout()
+        many.appendRow()
+        expect(many.document.frame.height > many.scroll.contentSize.height && many.document.visibleRect.contains(many.rows.last!.heard.frame), "a long spelling list scrolls the new entry into view")
+        let active = many.rows.last!
+        active.replacement.stringValue = "MacBook"
+        if let input = active.heard.currentEditor() as? NSTextView {
+            input.string = "macboook"
+            input.didChangeText()
+            expect(many.alert.buttons[0].isEnabled && many.validate()?["macboook"] == "MacBook", "Done can accept what is still being typed without tabbing out first")
+            many.removeRow(active.remove)
+            expect(many.validate()?.count == 20, "deleting a row that was being edited removes that draft too")
+        } else { expect(false, "a newly added row puts the cursor in Heard as") }
+    }
+
     static func main() {
         let targets = MixTargets(defaults: UserDefaults(suiteName: "fcp-toolkit-tests-\(UUID().uuidString)")!)
 
@@ -773,6 +867,7 @@ import AppKit
             let (_, odd) = CaptionStyleDialog.screen(CaptionStyle(font: "Helvetica", size: 85))
             expect(odd.percent == 85 && odd.size.titleOfSelectedItem == "85 %", "a size from elsewhere is kept and listed")
             captionReviewChoices()
+            captionSpellingChoices()
         }
 
         // Timecode to frames, including drop-frame.
