@@ -507,6 +507,8 @@ What counts as music (`MixPlanner`):
 
 ## Hard-won facts about Final Cut
 
+- **Caption recovery.** An equal number of selected titles can be somebody else’s selection. Before any automatic cleanup check the complete batch, exact timings relative to the shift, previous titles, project, timeline focus, Undo Paste, selection and enabled Delete. Use one press without retries. Ambiguity means leave the titles for inspection. A manual line break can appear in the accessibility label. Normalize it for duplicate detection, and keep exact labels for destructive comparisons.
+
 - It only lets another app select a clip, or read its timecode, while the clip is drawn in the timeline. Scroll (`AXHorizontalScrollBar`, 0 to 1) and zoom to reach clips. Clips a few pixels wide expose no timecode.
 - Sound files are not cut on frame boundaries. A connected music clip can be drawn one frame from its computed start, so match with ±1 frame and fall back to the clip's end.
 - A clip after a transition is drawn starting half the transition earlier.
@@ -599,6 +601,8 @@ What counts as music (`MixPlanner`):
 Machine names, paths, signing details and the user's project names are kept out of this public file. They are in the working agent's local memory notes for this workspace.
 
 ## Checks
+
+For the signed swap test, set the build’s `FCP_TOOLKIT_SIGN_ID` and run `tests/test-signed-update.zsh "/path/to/FCP Toolkit.app"`. This exercises the actual signature checks and rollback on disposable copies. It never calls the live updater.
 
 The 3.6.0 branch has 21 default offline groups, including `model` (no download) and `style` (synthetic XML). `notice` is only run explicitly. Synthetic XML is neither an installable title nor a substitute for the factory-template check. Run `tests/test-package.zsh "/path/to/FCP Toolkit.app"` on the signed candidate. It checks both archives and handles corrupt ZIPs, incompatible helpers, missing resources, dangling links and a collision during delivery. Use a local hard-link capable volume. `--check` and the legacy launcher probe no longer register a second Services provider or age out saved edits.
 

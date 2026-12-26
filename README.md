@@ -304,6 +304,8 @@ No recognizer gets everything. On a hard project (a quiet voice off camera, in a
 
 If a caption ever fails to appear, press ⇧⌘J again. A caption that has not finished after 45 seconds is given up on by itself. A long clip gets 15 % of its length on top of that, and the time macOS takes to fetch its speech model for a new language does not count. `~/Library/Logs/FCP Toolkit.log` records how long each step of every caption took.
 
+If Final Cut appears to paste captions in the wrong place, the helper checks the full batch, timing, project and current selection before removing anything. If it cannot verify the batch, it leaves the titles in place and asks you to check them.
+
 A clip that already has its SF Outline captions is left alone, so a second keypress cannot stack duplicates. Delete its captions first to caption it again. The helper goes by the words and where they stand, so a voice-over connected to a captioned clip, or a clip under a captioned voice-over, still gets captions of its own.
 
 The same command is in the menu at **Final Cut Pro → Services → Generate Quoted Captions**. If your Final Cut command set already uses **Command–Shift–J** for another command, remove that binding in **Final Cut Pro → Command Sets → Customize**, or use the Services menu.
@@ -436,7 +438,7 @@ tests/run.zsh caption plan   # only some of them: the head of the script lists a
 
 Whole balances, echo runs and Undo are checked against a stand-in for Final Cut Pro (`tests/StandIn.swift`): a timeline that is read, changed, cut and stopped halfway like a real one.
 
-Test both release archives and failure recovery with `tests/test-package.zsh "/tmp/FCP Toolkit.app"`. The tests run in temporary folders.
+Test both release archives and failure recovery with `tests/test-package.zsh "/tmp/FCP Toolkit.app"`. With the same `FCP_TOOLKIT_SIGN_ID` as the build, run `tests/test-signed-update.zsh "/tmp/FCP Toolkit.app"` to check the real signature, replacement and rollback code on temporary copies. Neither test installs the helper.
 
 Two more checks need the `Subtitle.moti` from inside your copy of Final Cut Pro. The first checks the caption title. The second runs `Install.command` through a new Mac, one that keeps Terminal out of Final Cut's settings, one that holds the downloaded app back, one with the app under its former names and others, each in a temporary home folder:
 
