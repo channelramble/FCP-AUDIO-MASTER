@@ -58,6 +58,51 @@ import Foundation
         expect(Updater.reason != nil, "a program that is not the installed app does not update: \(Updater.reason ?? "nil")")
         expect(Updater.apply() == nil, "and puts nothing in place")
 
+        if let executable = Bundle.main.executableURL {
+            // An executable copied into an isolated directory has the running build's code hash. No installed
+            // app, live update settings, launch services, network or developer certificate is needed here.
+            do {
+                let directory = files.temporaryDirectory.appendingPathComponent("swap-\(UUID().uuidString)", isDirectory: true)
+                try files.createDirectory(at: directory, withIntermediateDirectories: true)
+                defer {
+                    try? files.setAttributes([.posixPermissions: 0o755], ofItemAtPath: directory.path)
+                    try? files.removeItem(at: directory)
+                }
+                let target = directory.appendingPathComponent("current"), waiting = directory.appendingPathComponent("waiting")
+                let next = Data("next".utf8), other = Data("already replaced".utf8)
+                try files.copyItem(at: executable, to: target)
+                try next.write(to: waiting)
+                let rejected = Updater.replace(target, with: waiting, version: "1.0") { $0 == target ? "bad second check" : nil }
+                expect(rejected != nil && Updater.isRunningBuild(target), "a failed recheck swaps the running build back")
+                try next.write(to: waiting)
+                let stale = Updater.replace(target, with: waiting, version: "1.0") { _ in
+                    try? other.write(to: target, options: .atomic)
+                    return nil
+                }
+                expect(stale != nil && (try? Data(contentsOf: target)) == other, "a staged update never overwrites a newer manual install")
+                try files.removeItem(at: target)
+                try files.copyItem(at: executable, to: target)
+                try next.write(to: waiting)
+                var checks = 0
+                let success = Updater.replace(target, with: waiting, version: "1.0") { file in
+                    checks += 1
+                    return (try? Data(contentsOf: file)) == next ? nil : "wrong file"
+                }
+                expect(success == nil && checks == 2 && (try? Data(contentsOf: target)) == next &&
+                       (try? files.contentsOfDirectory(atPath: directory.path)) == ["current"], "only the checked build stays")
+                try files.removeItem(at: target)
+                try files.copyItem(at: executable, to: target)
+                try next.write(to: waiting)
+                let failed = Updater.replace(target, with: waiting, version: "1.0") { file in
+                    guard file == target else { return nil }
+                    try? files.setAttributes([.posixPermissions: 0o555], ofItemAtPath: directory.path)
+                    return "bad second check"
+                }
+                let left = try files.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+                expect(failed != nil && left.contains(where: Updater.isRunningBuild), "a rollback without permission leaves a working copy")
+            } catch { expect(false, "replacing the helper: \(error)") }
+        }
+
         failures += MoveTests.run()
 
         print(failures == 0 ? "All updater checks passed." : "\(failures) updater checks failed.")
@@ -197,6 +242,57 @@ enum MoveTests {
             Toolkit.moveIn(in: library)
             expect(link(library, old) == "FCP Toolkit" && text(library, "\(new)/undo A 1.json") == "undo", "as soon as it can be, it is")
         } catch { expect(false, "a folder that cannot be renamed: \(error)") }
+        do {
+            // The installer may already have put a model under today's name by the time the very first command runs.
+            let first = "Application Support/SF Outline Captions"
+            let library = try library("first-after-model", ["\(first)/last-audio-balance.json": "undo", "\(new)/models/speech.bin": "model"])
+            Toolkit.moveIn(in: library)
+            expect(text(library, "\(new)/last-audio-balance.json") == "undo" && text(library, "\(new)/models/speech.bin") == "model",
+                   "a model installed before the first command does not hide the pre-2.2 undo record")
+            let different = try MoveTests.library("different-tones", ["\(old)/Bleep.wav": "first tone", "\(new)/Bleep.wav": "second tone"])
+            Toolkit.moveIn(in: different)
+            expect(text(different, "\(old)/Bleep.wav") == "first tone" && text(different, "\(new)/Bleep.wav") == "second tone",
+                   "two projects that use different tones keep playing their own")
+            // A read-only folder may hold some of the files already. A failed merge must not hide another file.
+            let blocked = try MoveTests.library("blocked", ["\(old)/Bleep.wav": "tone", "\(old)/reviews/upload/cut.json": "picks", "\(new)/reviews/a.txt": "mine"])
+            let subfolder = blocked.appendingPathComponent("\(new)/reviews")
+            try files.setAttributes([.posixPermissions: 0o555], ofItemAtPath: subfolder.path)
+            defer { try? files.setAttributes([.posixPermissions: 0o755], ofItemAtPath: subfolder.path) }
+            Toolkit.moveIn(in: blocked)
+            expect(text(blocked, "\(old)/Bleep.wav") == "tone" && text(blocked, "\(old)/reviews/upload/cut.json") == "picks" &&
+                   Toolkit.place(.support, in: blocked).lastPathComponent == "FCP Audio Master", "a blocked move keeps all original paths usable")
+            try files.setAttributes([.posixPermissions: 0o755], ofItemAtPath: subfolder.path)
+            Toolkit.moveIn(in: blocked)
+            expect(link(blocked, old) == "FCP Toolkit" && text(blocked, "\(new)/reviews/upload/cut.json") == "picks" &&
+                   text(blocked, "\(old)/Bleep.wav") == "tone", "a blocked merge resumes when it is allowed")
+            // An interrupted merge already linked a large file, but has not changed the folder names yet.
+            let half = try MoveTests.library("interrupted-merge", ["\(old)/Bleep.wav": "tone", "\(old)/undo.json": "undo", "\(new)/edit.txt": "rules"])
+            try files.linkItem(at: half.appendingPathComponent("\(old)/Bleep.wav"), to: half.appendingPathComponent("\(new)/Bleep.wav"))
+            Toolkit.moveIn(in: half)
+            expect(link(half, old) == "FCP Toolkit" && text(half, "\(old)/Bleep.wav") == "tone" && text(half, "\(new)/undo.json") == "undo" &&
+                   names(half, new) == ["Bleep.wav", "edit.txt", "undo.json"], "an interrupted merge does not leave a duplicate tree")
+        } catch { expect(false, "a partial move: \(error)") }
+        do {
+            // An unrelated file with the old folder name or a folder where the old log would be cannot
+            // belong to the helper. Leave both in place, even if the new locations are already populated.
+            let stray = try library("stray", [old: "mine", "Caches/FCP Audio Master": "mine", "Caches/FCP Toolkit/cache": "test",
+                                              "Logs/FCP Audio Master.log/notes": "mine", "Logs/FCP Toolkit.log": "log"])
+            Toolkit.moveIn(in: stray)
+            expect(text(stray, old) == "mine" && text(stray, "Caches/FCP Audio Master") == "mine" &&
+                   text(stray, "Logs/FCP Audio Master.log/notes") == "mine", "unrelated files and folders are never removed or renamed")
+            expect(Toolkit.place(.support, in: stray).lastPathComponent == "FCP Toolkit" &&
+                   Toolkit.place(.caches, in: stray).lastPathComponent == "FCP Toolkit" &&
+                   Toolkit.place(.log, in: stray).lastPathComponent == "FCP Toolkit.log", "a wrong-type item does not block the helper")
+            let linked = try library("user-link", ["\(new)/models/base.bin": "model", "drive/item": "outside", "\(old)/reviews/one": "data"],
+                                     links: ["\(old)/saved": "../../drive/item"])
+            Toolkit.moveIn(in: linked)
+            expect(link(linked, "\(new)/saved") == "../../drive/item" && text(linked, "\(old)/saved") == "outside" &&
+                   text(linked, "drive/item") == "outside", "a merged user link still points to the same external file")
+            let staged = try library("link-before-swap", ["\(old)/Bleep.wav": "tone"], links: [new: "FCP Toolkit"])
+            Toolkit.moveIn(in: staged)
+            expect(text(staged, "\(old)/Bleep.wav") == "tone" && link(staged, old) == "FCP Toolkit" &&
+                   text(staged, "\(new)/Bleep.wav") == "tone", "a temporary link left just before the swap is reusable")
+        } catch { expect(false, "existing names: \(error)") }
         return failures
     }
 }

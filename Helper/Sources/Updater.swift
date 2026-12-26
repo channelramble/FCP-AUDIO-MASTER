@@ -351,30 +351,10 @@ enum Updater {
         let was = current
         guard let wanted = requirement() else { return nil }
         guard let target = installed else { return nil }
-        let beside = target.deletingLastPathComponent().appendingPathComponent(".\(Toolkit.name).update-\(waiting.version)")
-        try? FileManager.default.removeItem(at: beside)
-        defer { try? FileManager.default.removeItem(at: beside) }
-        do { try FileManager.default.moveItem(at: waiting.app, to: beside) } catch {
-            CaptionLog.note("update: version \(waiting.version) could not be brought beside the helper: \(error.localizedDescription)")
-            clear()
-            return nil
-        }
-        if let fault = fault(in: beside, version: waiting.version, over: was, wanted: wanted) {
-            CaptionLog.note("update: version \(waiting.version) was not used: \(fault)")
-            clear()
-            return nil
-        }
-        guard renamex_np(beside.path, target.path, UInt32(RENAME_SWAP)) == 0 else {
-            CaptionLog.note("update: the helper and version \(waiting.version) could not change places (\(String(cString: strerror(errno)))). The helper is as it was.")
-            clear()
-            return nil
-        }
-        // `beside` now holds the helper that was installed.
-        if let fault = fault(in: target, version: waiting.version, over: was, wanted: wanted) {
-            let back = renamex_np(beside.path, target.path, UInt32(RENAME_SWAP)) == 0
-            CaptionLog.note("update: version \(waiting.version) failed its check in place (\(fault)). \(back ? "The helper is as it was." : "It could not be changed back.")")
-            // If it could not be changed back, the old helper stays where it is, beside the app, for a person to find.
-            if !back { _ = try? FileManager.default.moveItem(at: beside, to: target.deletingLastPathComponent().appendingPathComponent("\(Toolkit.name) (previous).app")) }
+        if let error = replace(target, with: waiting.app, version: waiting.version, checking: {
+            fault(in: $0, version: waiting.version, over: was, wanted: wanted)
+        }) {
+            CaptionLog.note("update: \(error)")
             clear()
             return nil
         }
@@ -384,6 +364,32 @@ enum Updater {
         // Final Cut's Services menu is told about the new one. Not on the caller's thread: it can take a while.
         DispatchQueue.global(qos: .utility).async { tell(of: target, seconds: 20) }
         return waiting.version
+    }
+
+    /// Install a staged copy only over this running build. The installer or another account may already have
+    /// replaced it since this helper last checked. The same validation runs both before and after the swap.
+    static func replace(_ target: URL, with waiting: URL, version: String, checking fault: (URL) -> String?) -> String? {
+        let files = FileManager.default, folder = target.deletingLastPathComponent()
+        let beside = folder.appendingPathComponent(".\(Toolkit.name).update-\(version)-\(UUID().uuidString)")
+        do { try files.moveItem(at: waiting, to: beside) } catch {
+            return "version \(version) could not be brought beside the helper: \(error.localizedDescription)"
+        }
+        var discard = true
+        defer { if discard { try? files.removeItem(at: beside) } }
+        if let error = fault(beside) { return "version \(version) was not used: \(error)" }
+        guard isRunningBuild(target) else { return "the installed helper changed while this one was running, so it was left alone" }
+        guard renamex_np(beside.path, target.path, UInt32(RENAME_SWAP)) == 0 else {
+            return "the helper and version \(version) could not change places (\(String(cString: strerror(errno)))). The helper is as it was."
+        }
+        // The old helper is now beside the new one. If rollback fails, never discard the working copy,
+        // even when permissions also prevent moving it to the recovery location.
+        guard let error = fault(target) else { return nil }
+        let message = "version \(version) failed its check in place (\(error))."
+        if renamex_np(beside.path, target.path, UInt32(RENAME_SWAP)) == 0 { return "\(message) The helper is as it was." }
+        discard = false
+        let backup = folder.appendingPathComponent("\(Toolkit.name) (previous).app")
+        let saved = (try? files.moveItem(at: beside, to: backup)) == nil ? beside : backup
+        return "\(message) Could not change back. The previous helper is at \(saved.lastPathComponent)."
     }
 
     /// Gives an app that came as an update of FCP Audio Master its new name, and removes a copy under the former name beside one that has it

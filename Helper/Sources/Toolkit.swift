@@ -18,6 +18,14 @@ enum Toolkit {
         case caches = "Caches"
         case log = "Logs"
 
+        fileprivate var type: FileAttributeType { self == .log ? .typeRegular : .typeDirectory }
+
+        /// A file where a folder is expected (or vice versa) is not this helper's to move or delete.
+        fileprivate func recognizes(_ file: URL) -> Bool {
+            let found = Toolkit.kind(file)
+            return found == type || found == .typeSymbolicLink
+        }
+
         /// Without a slash at the end, also for a folder: with one, a link would be followed where the link itself is meant.
         fileprivate func named(_ name: String, in library: URL) -> URL {
             library.appendingPathComponent(rawValue, isDirectory: true).appendingPathComponent(self == .log ? name + ".log" : name, isDirectory: false)
@@ -34,7 +42,7 @@ enum Toolkit {
     /// that is the place, and everything is used there. Otherwise it is the one with today's name.
     static func place(_ part: Part, in library: URL = Toolkit.library) -> URL {
         let now = part.named(name, in: library), before = part.named(formerName, in: library)
-        return kind(before) == nil || isOurs(before) ? now : before
+        return part.recognizes(before) && !isOurs(before) ? before : now
     }
 
     // MARK: Moving in
@@ -57,32 +65,47 @@ enum Toolkit {
         guard gate >= 0, flock(gate, LOCK_EX | LOCK_NB) == 0 else { return }
         for part in [Part.caches, .log] {
             let old = part.named(formerName, in: library), new = part.named(name, in: library)
-            // Both can be made again. Where there are two, today's stays.
-            if renamex_np(old.path, new.path, UInt32(RENAME_EXCL)) != 0, errno == EEXIST { try? files.removeItem(at: old) }
+            guard part.recognizes(old) else { continue }
+            // Both can be made again. Where there are two, today's stays. Do not remove a user-supplied link.
+            if renamex_np(old.path, new.path, UInt32(RENAME_EXCL)) != 0, errno == EEXIST,
+               kind(old) == part.type, kind(new) == part.type { try? files.removeItem(at: old) }
         }
-        // Before 2.2 the helper was called SF Outline Captions.
-        if kind(former) == nil { _ = renamex_np(Part.support.named("SF Outline Captions", in: library).path, today.path, UInt32(RENAME_EXCL)) }
+        // Before 2.2 the helper was called SF Outline Captions. The installer can already have made today's
+        // folder for the speech model. Keep that model and bring over the earlier Undo record as well.
+        if !Part.support.recognizes(former) {
+            let first = Part.support.named("SF Outline Captions", in: library)
+            guard Part.support.recognizes(first) else { return }
+            if renamex_np(first.path, today.path, UInt32(RENAME_EXCL)) != 0, kind(first) == .typeDirectory,
+               kind(today) == .typeDirectory, prepare(first, into: today) {
+                finish(first, into: today)
+            }
+            return
+        }
         guard let was = kind(former), !isOurs(former), files.isWritableFile(atPath: former.deletingLastPathComponent().path),
               (try? library.resourceValues(forKeys: [.volumeSupportsSwapRenamingKey]))?.volumeSupportsSwapRenaming == true else { return }
         var goal = today
         if kind(today) == .typeDirectory, was == .typeDirectory {
-            // There are both: an older version was put back for a while. What today's folder lacks goes into it, nothing is written over, and
-            // what is left of the former one is kept inside it.
-            try? files.removeItem(at: former.appendingPathComponent("update"))
-            merge(former, into: today)
-            goal = today.appendingPathComponent("\(formerName) \(UUID().uuidString.prefix(4))", isDirectory: false)
+            // Projects play the tone directly from the path the helper had when it made them. If both paths
+            // are in use for different sounds, neither can be redirected to the other.
+            let oldTone = former.appendingPathComponent("Bleep.wav"), newTone = today.appendingPathComponent("Bleep.wav")
+            if kind(oldTone) != nil, kind(newTone) != nil, !files.contentsEqual(atPath: oldTone.path, andPath: newTone.path) { return }
+            guard prepare(former, into: today) else { return }
+            goal = today.appendingPathComponent("\(formerName) \(UUID().uuidString)", isDirectory: false)
         } else if kind(today) != nil, !isOurs(today) {
             // A link or a file of the editor's own. Everything is used where it is.
             return
         }
-        symlink(name, goal.path)
+        // Today's name can already be the temporary link if a previous launch was interrupted.
+        guard symlink(name, goal.path) == 0 || (goal == today && isOurs(today)) else { return }
         guard renamex_np(former.path, goal.path, UInt32(RENAME_SWAP)) == 0 else {
             CaptionLog.note("“\(formerName)” could not be renamed (\(String(cString: strerror(errno)))) and is used as it is")
             if isOurs(goal) { unlink(goal.path) }
             return
         }
-        // Goes only when nothing is left in it.
-        if goal != today { rmdir(goal.path) }
+        if goal != today {
+            try? files.removeItem(at: goal.appendingPathComponent("update"))
+            finish(goal, into: today)
+        }
     }
 
     private static func kind(_ file: URL) -> FileAttributeType? { (try? FileManager.default.attributesOfItem(atPath: file.path))?[.type] as? FileAttributeType }
@@ -90,15 +113,38 @@ enum Toolkit {
     /// Whether it is a link of `moveIn`: that says today's name and nothing else. The editor's own link to a folder elsewhere is none.
     private static func isOurs(_ file: URL) -> Bool { (try? FileManager.default.destinationOfSymbolicLink(atPath: file.path)) == name }
 
-    /// Puts into the second folder what only the first one has. What is in both stays where it is.
-    private static func merge(_ old: URL, into new: URL) {
+    /// Link missing files into the new tree before the swap. This costs no second copy of the model. In particular,
+    /// if a subfolder is locked or the helper quits here, *all* the old paths still work until the next try.
+    private static func prepare(_ old: URL, into new: URL, root: Bool = true) -> Bool {
+        guard let names = try? FileManager.default.contentsOfDirectory(atPath: old.path) else { return false }
+        for name in names {
+            if root && name == "update" { continue }
+            let one = old.appendingPathComponent(name, isDirectory: false), other = new.appendingPathComponent(name, isDirectory: false)
+            if kind(one) == .typeDirectory {
+                if kind(other) == nil, mkdir(other.path, 0o700) != 0 { return false }
+                guard kind(other) == .typeDirectory, prepare(one, into: other, root: false) else { return false }
+            } else if kind(other) == nil {
+                // Darwin link() follows symlinks. Link the item itself, never its target.
+                guard linkat(AT_FDCWD, one.path, AT_FDCWD, other.path, 0) == 0 else { return false }
+            }
+        }
+        return true
+    }
+
+    /// Only the old side of a hard link can go. A distinct file with the same name stays in the backup, as
+    /// does anything written or replaced after the merge started. Never follow a link into another folder.
+    private static func finish(_ old: URL, into new: URL) {
         for name in (try? FileManager.default.contentsOfDirectory(atPath: old.path)) ?? [] {
             let one = old.appendingPathComponent(name, isDirectory: false), other = new.appendingPathComponent(name, isDirectory: false)
-            if renamex_np(one.path, other.path, UInt32(RENAME_EXCL)) == 0 { continue }
             if kind(one) == .typeDirectory, kind(other) == .typeDirectory {
-                merge(one, into: other)
-                rmdir(one.path)
-            } else if name == ".DS_Store" { unlink(one.path) }
+                finish(one, into: other)
+            } else {
+                var a = stat(), b = stat()
+                if name == ".DS_Store" || (lstat(one.path, &a) == 0 && lstat(other.path, &b) == 0 && a.st_dev == b.st_dev && a.st_ino == b.st_ino) {
+                    unlink(one.path)
+                }
+            }
         }
+        rmdir(old.path)
     }
 }
