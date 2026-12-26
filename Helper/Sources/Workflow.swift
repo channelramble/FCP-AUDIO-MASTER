@@ -112,9 +112,10 @@ struct CaptionWorkflow {
         let rate = Int((1 / clip.format.frameDuration.seconds).rounded())
         let origin = MixDriver.frame(of: item.start, rate: rate)
         func checkExisting(_ titles: [CaptionTitle], against existing: [TimelineItem]) throws {
+            let byName = Dictionary(grouping: existing) { Self.oneLine($0.name) }
             let same = titles.filter { title in
-                existing.contains { caption in
-                    guard caption.name == "\(title.text) - SF Outline", item.contains(caption) else { return false }
+                (byName[Self.oneLine("\(title.text) - SF Outline")] ?? []).contains { caption in
+                    guard item.contains(caption) else { return false }
                     guard let origin, let place = MixDriver.frame(of: caption.start, rate: rate) else { return true }
                     return abs(place - origin - title.startFrame) <= rate / 2
                 }
@@ -264,6 +265,10 @@ struct CaptionWorkflow {
         return false
     }
 
+    /// A manual wrap may show up as a line break in a title's accessibility label. Compare
+    /// spoken words without the wrap, but keep the exact label when identifying a selection.
+    private static func oneLine(_ name: String) -> String { name.split(whereSeparator: \.isWhitespace).joined(separator: " ") }
+
     private func paste(_ data: Data, onto item: TimelineItem, titles: [CaptionTitle], clip: SourceClip, in fcp: FinalCut, beforePaste: ([TimelineItem]) throws -> Void) async throws {
         let pasteboard = NSPasteboard.general
         // With skimming on, Final Cut pastes under the pointer. Pause it so the playhead decides.
@@ -273,6 +278,10 @@ struct CaptionWorkflow {
         defer { if skimming { _ = fcp.menuItem(["View", "Skimming"])?.press() } }
 
         func current() -> AXUIElement? { Self.find(item, in: fcp)?.element }
+        func sameTimeline() -> Bool {
+            guard let now = try? FinalCut() else { return false }
+            return now.process.processIdentifier == fcp.process.processIdentifier && now.projectName == fcp.projectName
+        }
         func goToClipStart() async throws -> Bool {
             guard let clip = current(), fcp.select([clip]) else { return false }
             try await fcp.choose(["Mark", "Go to", "Range Start"])
@@ -288,6 +297,7 @@ struct CaptionWorkflow {
         // So the captions already there are listed now, at the last moment, or an older one would be taken for a new one.
         let existing = fcp.captions()
         try beforePaste(existing)
+        guard sameTimeline(), current() != nil, fcp.playhead == item.start else { throw Self.changed }
         let loan = try ClipboardLoan.shared.borrow()
         defer { ClipboardLoan.shared.end(loan) }
         pasteboard.clearContents()
@@ -299,12 +309,12 @@ struct CaptionWorkflow {
         func key(_ title: TimelineItem) -> String { "\(title.label)|\(title.start)|\(title.end)" }
         var known = [String: Int]()
         for title in existing { known[key(title), default: 0] += 1 }
-        let pasted = Set(titles.map { "\($0.text) - SF Outline" })
+        let pasted = Set(titles.map { Self.oneLine("\($0.text) - SF Outline") })
         func newTitles() -> [TimelineItem] {
             var remaining = known
             return fcp.captions().filter { title in
                 if let count = remaining[key(title)], count > 0 { remaining[key(title)] = count - 1; return false }
-                return pasted.contains(title.name)
+                return pasted.contains(Self.oneLine(title.name))
             }
         }
         var added = [TimelineItem]()
@@ -339,25 +349,45 @@ struct CaptionWorkflow {
            let offset = TimelineItem.frames(from: item.start, to: first.start, rate: rate) {
             placed = offset == titles[0].startFrame
         }
+        func selection() -> [String] { fcp.selected.map { key(TimelineItem($0)) }.sorted() }
+        let expected = added.map(key).sorted()
+        let selected = selection()
+        let mayReselect = selected.isEmpty || selected == [key(item)] || selected == expected
         guard placed else {
             CaptionLog.note("misplaced: \(added.count) of \(titles.count) there, \(readable.count) with a place, from \(sorted.first?.start ?? "-") to \(sorted.last?.end ?? "-"), wanted from frame \(titles[0].startFrame) of \(item.start) to \(item.end)\(stands ? "" : ", where the clip is no longer")")
-            // Take back a paste that landed anywhere but on the clip. Only the titles just added are removed, and none when it is not
-            // clear which those are.
-            var removed = added.isEmpty
-            if !added.isEmpty, added.count <= titles.count, fcp.select(added.map(\.element)) {
-                try? await Task.sleep(nanoseconds: 200_000_000)
-                let chosen = fcp.selected
-                if chosen.count == added.count, chosen.allSatisfy({ TimelineItem($0).isCaption }) {
-                    removed = (try? await fcp.choose(["Edit", "Delete"])) != nil
+            // A misplaced paste is a single shift of the complete batch. A partial match could
+            // be an older title that just came into view or one the editor has already changed.
+            guard !added.isEmpty else { throw CaptionError("Final Cut did not paste the captions for “\(item.name)”. Try again.") }
+            func exactBatch() -> Bool {
+                guard sorted.count == titles.count, added.count == sorted.count, let first = sorted.first,
+                      let beginning = TimelineItem.frames(from: item.start, to: first.start, rate: rate) else { return false }
+                let shift = beginning - titles[0].startFrame
+                return shift != 0 && zip(sorted, titles).allSatisfy { actual, wanted in
+                    known[key(actual)] == nil && actual.name == "\(wanted.text) - SF Outline" &&
+                        TimelineItem.frames(from: item.start, to: actual.start, rate: rate) == shift + wanted.startFrame &&
+                        TimelineItem.frames(from: actual.start, to: actual.end, rate: rate) == wanted.frames
                 }
             }
-            if let clip = current() { _ = fcp.select([clip]) }
-            if added.isEmpty { throw CaptionError("Final Cut did not paste the captions for “\(item.name)”. Try again.") }
+            var removed = false
+            if mayReselect, exactBatch(), !fcp.projectName.isEmpty, sameTimeline(), current() != nil,
+               fcp.undoTitle == "Undo Paste", fcp.select(added.map(\.element)) {
+                try await Task.sleep(nanoseconds: 200_000_000)
+                // AX items are addressed by position. Check the old titles as well as the ones
+                // selected, then press once. A retry while the menu is dimmed can hit another selection.
+                if sameTimeline(), current() != nil, fcp.blockingWindow == nil,
+                   fcp.captions().map(key).sorted() == (existing + added).map(key).sorted(),
+                   let delete = fcp.menuItem(["Edit", "Delete"]), (delete.attribute("AXEnabled") as? NSNumber)?.boolValue == true,
+                   fcp.undoTitle == "Undo Paste", (fcp.area.attribute("AXFocused") as? NSNumber)?.boolValue == true,
+                   selection() == expected, !Task.isCancelled {
+                    removed = delete.press()
+                }
+            }
+            if removed, let clip = current() { _ = fcp.select([clip]) }
             throw CaptionError(removed ? "Final Cut misplaced the captions for “\(item.name)”, so they were removed. Try again."
-                                       : "Final Cut misplaced the captions for “\(item.name)”. Press ⌘Z to remove them.")
+                                       : "Could not verify the captions for “\(item.name)”. Check their placement in the timeline. Nothing was removed.")
         }
-        // Leave the clip selected with the playhead on its first frame, where the first caption shows.
-        _ = try? await goToClipStart()
+        // Leave the clip selected unless the editor has moved on since the paste.
+        if mayReselect, sameTimeline() { _ = try? await goToClipStart() }
     }
 
     /// Waits for a copy as long as the balance does. One that came later would take the place of what the editor had copied.

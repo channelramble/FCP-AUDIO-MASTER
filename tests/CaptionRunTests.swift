@@ -32,6 +32,9 @@ final class World {
     var settles = 0.0, pasted = Date.distantPast
     /// Where a paste goes instead of the playhead, as when Final Cut follows the pointer.
     var strays: Int?
+    var afterRange: (() -> Void)?, afterPaste: (() -> Void)?, afterSelect: (() -> Void)?
+    var timelineFocused = true, deleteEnabled = true
+    var undoTitle = "Undo Paste"
     var deleted = [Thing](), copied = [String]()
     /// On one clip the titles come before the sounds.
     var order: [Thing] {
@@ -71,7 +74,12 @@ final class AXUIElement {
         default: return []
         }
     }
-    func attribute(_ name: String) -> CFTypeRef? { if case .bar = what { return world.scroll as CFNumber }; return nil }
+    func attribute(_ name: String) -> CFTypeRef? {
+        if case .menu(let path) = what, name == "AXEnabled" { return (path.last != "Delete" || world.deleteEnabled) as CFBoolean }
+        if case .area = what, name == "AXFocused" { return world.timelineFocused as CFBoolean }
+        if case .bar = what { return world.scroll as CFNumber }
+        return nil
+    }
     func set(_ name: String, _ value: CFTypeRef) -> Bool {
         if case .bar = what, let value = value as? NSNumber { world.scroll = value.doubleValue }
         return true
@@ -83,6 +91,8 @@ struct FinalCut {
     let process = NSRunningApplication.current, area = AXUIElement(.area), projectName: String
     init() throws { projectName = World.now.project }
 
+    var undoTitle: String { World.now.undoTitle }
+    var blockingWindow: String? { nil }
     var bar: AXUIElement? { AXUIElement(.bar) }
     var selected: [AXUIElement] {
         let world = World.now
@@ -91,6 +101,7 @@ struct FinalCut {
     /// Final Cut says true for something past the edge of the view as well, and selects nothing.
     func select(_ elements: [AXUIElement]) -> Bool {
         World.now.selection = elements.compactMap(\.thing).filter(\.isDrawn)
+        if World.now.pasted != .distantPast { World.now.afterSelect?() }
         return true
     }
     func captions() -> [TimelineItem] { items { $0.hasPrefix("Title: ") && $0.hasSuffix("SF Outline") }.map(TimelineItem.init) }
@@ -114,7 +125,9 @@ struct FinalCut {
                 Board.general.clearContents()
                 Board.general.setData(thing.data, forType: type)
             }
-        case "Range Start": if let thing = world.selection.first { world.playhead = Int((thing.start + 0.001).rounded(.down)) }
+        case "Range Start":
+            if let thing = world.selection.first { world.playhead = Int((thing.start + 0.001).rounded(.down)) }
+            world.afterRange?()
         case "Skimming": world.skimming.toggle()
         case "Delete":
             world.deleted += world.selection
@@ -129,6 +142,7 @@ struct FinalCut {
             }
             world.selection = []
             world.pasted = Date()
+            world.afterPaste?()
         default: break
         }
     }
@@ -399,7 +413,7 @@ enum CaptionFonts { static func installed(_ name: String) -> Bool { true } }
             title("\"Hello there.\"", 1200, on: clip, in: world)
             world.settles = 30
             let said = await run()
-            expect(said == "Final Cut misplaced the captions for “vo1”. Press ⌘Z to remove them." && world.deleted.isEmpty && world.titles.count == 3, "no timecodes for good: \(said) deleted \(world.deleted.map(\.label))")
+            expect(said == "Could not verify the captions for “vo1”. Check their placement in the timeline. Nothing was removed." && world.deleted.isEmpty && world.titles.count == 3, "no timecodes for good: \(said) deleted \(world.deleted.map(\.label))")
         }
         // A paste that goes elsewhere is taken back, and only that.
         do {
@@ -408,6 +422,76 @@ enum CaptionFonts { static func installed(_ name: String) -> Bool { true } }
             world.strays = 600
             let said = await run()
             expect(said == "Final Cut misplaced the captions for “vo1”, so they were removed. Try again." && world.deleted.map(\.start) == [612, 648] && world.titles.count == 1 && world.titles.first === old, "pasted elsewhere: \(said) deleted \(world.deleted.map { "\($0.label) \($0.start)" })")
+        }
+
+        // A switch during Go to Range Start, even to an identically laid out project.
+        do {
+            let (world, _, _) = scene()
+            world.afterRange = { [unowned world] in world.project = "Elsewhere" }
+            let said = await run()
+            expect(said.contains("timeline changed") && world.pasted == .distantPast && world.titles.isEmpty, "changed at the last moment: \(said)")
+        }
+        // A successful paste must not take the selection back from an editor who moved on.
+        do {
+            let (world, clip, _) = scene()
+            world.afterPaste = { [unowned world] in world.selection = [clip]; world.playhead = 720 }
+            let said = await run()
+            expect(said == "Added 2 captions" && world.selection.first === clip && world.playhead == 720, "selection after the paste: \(said)")
+        }
+        // A click can change the selection while Final Cut is drawing the pasted titles. The
+        // same number of titles, even the same words at other times, is never enough to delete.
+        for same in [false, true] {
+            let (world, clip, _) = scene()
+            let older = [title(same ? "\"Hello there.\"" : "Old", 1000, 25, on: clip, in: world),
+                         title(same ? "\"This is the second line.\"" : "Older", 1036, 44, on: clip, in: world)]
+            world.strays = 600
+            world.afterSelect = { [unowned world] in
+                if world.selection.count == 2 { world.selection = older }
+            }
+            let said = await run()
+            expect(world.deleted.isEmpty && world.titles.count == 4 && !said.contains("were removed"), "the editor selected a different pair: \(said)")
+            expect(world.selection.first === older.first, "leave the editor's selection alone")
+        }
+        // A title with identical words, timing and length is indistinguishable from an old one at that spot.
+        do {
+            let (world, clip, _) = scene()
+            title("\"Hello there.\"", 612, 25, on: clip, in: world)
+            world.strays = 600
+            let said = await run()
+            expect(world.deleted.isEmpty && world.titles.count == 3 && !said.contains("were removed"), "old and new are indistinguishable: \(said)")
+        }
+        // A partial match, a different duration, a change to the inspector or a project switch.
+        for action in ["renamed", "trimmed", "styled", "switched", "inspector", "dimmed"] {
+            let (world, _, _) = scene()
+            world.strays = 600
+            world.afterPaste = { [unowned world] in
+                switch action {
+                case "renamed": world.titles[1].label = "Title: By hand - SF Outline"
+                case "trimmed": world.titles[1].length -= 3
+                case "styled": world.undoTitle = "Undo Change Text"
+                case "inspector": world.timelineFocused = false
+                case "dimmed": world.deleteEnabled = false
+                default: world.project = "Another timeline"
+                }
+            }
+            let said = await run()
+            expect(world.deleted.isEmpty && world.titles.count == 2 && !said.contains("were removed"), "changed after paste (\(action)): \(said)")
+        }
+        // A line break in a title is still the same spoken line.
+        do {
+            let (world, clip, _) = scene()
+            title("\"Hello\nthere.\"", 108, 25, on: clip, in: world)
+            let said = await run()
+            expect(said.contains("already has captions") && world.titles.count == 1 && world.pasted == .distantPast, "a wrapped title is already there: \(said)")
+        }
+        do {
+            let (world, _, _) = scene()
+            world.afterPaste = { [unowned world] in
+                world.titles[0].label = "Title: \"Hello\nthere.\" - SF Outline"
+                world.titles[1].label = "Title: \"This is the\r\nsecond line.\" - SF Outline"
+            }
+            let said = await run()
+            expect(said == "Added 2 captions" && world.deleted.isEmpty, "wrapped labels after the paste: \(said)")
         }
 
         // The editor goes on working while the clip is heard. First something that has nothing to do with it: a title elsewhere on the
