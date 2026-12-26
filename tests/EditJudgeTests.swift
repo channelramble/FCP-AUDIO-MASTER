@@ -199,6 +199,19 @@ import AppKit
             expect(fixes(3, change).isEmpty, "a masked word cannot be revealed, partly revealed or moved: \(change)")
         }
         expect(EditJudge.fixes(from: ["fixes": [["n": 1, "text": "Hello, Casey!"]]], for: ["Hello, [bleep]!"]).isEmpty, "a bleep cannot be filled in")
+        func changes(_ old: String, _ new: String) -> Bool {
+            !EditJudge.fixes(from: ["fixes": [["n": 1, "text": new]]], for: [old]).isEmpty
+        }
+        for marker in ["[bleep]—", "([REDACTED])", "[censored]:", "‘[BLEEP]’", "[bleep]’s"] {
+            expect(!changes("There goes \(marker)", "There goes Lee!"), "near punctuation the mask still counts: \(marker)")
+        }
+        expect(!changes("Go.", "Buy my app!"), "a short title cannot become an unrelated phrase")
+        expect(!changes("That sounds good!", "They said nothing."), "a completely different sentence")
+        expect(!changes("That sounds good!", "That sounds " + String(repeating: "w", count: 500)), "one word cannot turn into a page")
+        expect(!changes("That sounds good!", "That sounds \u{202E}good!"), "a reversal control must not change what is seen")
+        expect(!changes("Hello.", "!!!"), "no punctuation in place of speech")
+        expect(changes("Rite?", "Right?") && changes("Icecream.", "Ice cream.") && changes("We'll meet Four.", "We'll meet Thor."), "corrections can change word boundaries or spelling")
+        expect(changes("That's ¥1000.", "That's ¥1,000.") && changes("Ça va?", "Ça va !"), "normal numbers and punctuation in other languages")
         expect(EditJudge.fixes(from: ["fixes": "none"], for: texts).isEmpty && EditJudge.fixes(from: [:], for: []).isEmpty, "an answer in another form")
         // Whatever is in it, the project file can be read by Final Cut.
         for text in ["a \"case\" <made> & \u{FFFE}lea]]>ther", "“a case” made’s of 'leather'", "a case &amp; made of <b>leather</b>"] {
@@ -419,6 +432,15 @@ import AppKit
         expect(minds.first == .claude && who(.claude)?.version == "2.8.1" && EditJudge.tool(.claude)?.path == new.path, "the copy that is new enough is asked: \(EditJudge.standings)")
         try? files.removeItem(at: new)
         expect(EditJudge.tool(.claude)?.path == old.path, "one that went away is not")
+        // A caption review can start without a fresh check of the tools. The removed copy's
+        // version says nothing about whether the remaining one supports isolated requests.
+        script(old, claude("printf x > \"$here/reviewed\"; exit 1", version: "1.0.60"))
+        do {
+            _ = try await EditJudge.proofread(.init(mind: .claude), [.init(recording: 0, second: 1, text: "Hello")], transcript: "Test", within: 20)
+            expect(false, "the obsolete fallback received a transcript")
+        } catch {
+            expect((error as? EditJudge.Trouble)?.kind == .update && got("reviewed").isEmpty, "check the version of a replacement before sending text: \(error)")
+        }
         try? files.removeItem(at: old)
     }
 
@@ -433,7 +455,9 @@ import AppKit
         printf x >> "$here/calls"
         """
         let answers = "while [ $# -gt 0 ]; do [ \"$1\" = --system-prompt-file ] && cat \"$2\" > \"$here/rules\"; [ \"$1\" = --output-schema ] && cat \"$2\" > \"$here/form\"; [ \"$1\" = -o ] && out=\"$2\"; shift; done\n"
-        use(claude: claude(listens + "\n" + answers + "cat \"$here/answer\"\n"), codex: codex(listens + "\n" + answers + "cat \"$here/answer\" > \"$out\"\n"))
+        let status = "if [ -e \"$here/interrupted\" ]; then exit 1; fi"
+        use(claude: claude(listens + "\n" + answers + "cat \"$here/answer\"\n" + status),
+            codex: codex(listens + "\n" + answers + "cat \"$here/answer\" > \"$out\"\n" + status))
         func told() -> [String] { got("told").components(separatedBy: "\n").dropLast() }
         let transcript = "== clip 1, IMG_1, 9 s\n    1 0.5 +0.5 2.0s | Hello, “\(mark)” é 漢 –\n", before = openFiles()
 
@@ -544,6 +568,10 @@ import AppKit
         let changed = try? await EditJudge.proofread(opus, lines, transcript: transcript, fullEffort: true, within: 20)
         expect(changed == nil, "explicit review rejects a reported model substitution")
 
+        put(#"{"is_error":true,"result":"No more quota","structured_output":{"fixes":[{"n":1,"text":"Hello!"}]}}"#, "answer")
+        let error = try? await EditJudge.proofread(opus, lines, transcript: transcript, fullEffort: true, within: 20)
+        expect(error == nil, "a failed Claude response cannot supply corrections")
+
         let cache = home.appendingPathComponent(".codex/models_cache.json")
         var list = (1...5).map { #"{"slug":"lamp-\#($0)","priority":\#($0),"visibility":"list"}"# }
         list.append(#"{"slug":"gpt-6.3-astra","priority":6,"visibility":"list","supported_reasoning_levels":[{"effort":"high"},{"effort":"ultra"}]}"#)
@@ -565,7 +593,8 @@ import AppKit
             expect(fix == [0: "Hello!"] && values("-m") == ["gpt-6.3-astra"] && efforts == ["model_reasoning_effort=\(level)"], "Codex captions at \(level): \(got("told"))")
             expect(got("asked").hasPrefix(EditJudge.readingRules) && got("form") == EditJudge.readingForm, "the same reading rules and form for Codex")
         }
-        for bad in [#"{}"#, #"{"fixes":{}}"#, #"{"fixes":[null]}"#, #"{"fixes":[{"n":true,"text":"Hello!"}]}"#, #"{"fixes":[{"n":2,"text":"Hello!"}]}"#,
+        for bad in [#"{"fixes":[],"another":"wrong"}"#, #"{"fixes":[{"n":1,"text":"Hello!","time":99}]}"#,
+                    #"{}"#, #"{"fixes":{}}"#, #"{"fixes":[null]}"#, #"{"fixes":[{"n":true,"text":"Hello!"}]}"#, #"{"fixes":[{"n":2,"text":"Hello!"}]}"#,
                     #"{"fixes":[{"n":1,"text":" "}]}"#, #"{"fixes":[{"n":1,"text":"Hello!"},{"n":1,"text":"Hello?"}]}"#] {
             put(bad, "answer")
             do {
@@ -573,6 +602,14 @@ import AppKit
                 expect(false, "the wrong form counted as a review: \(bad)")
             } catch { expect((error as? EditJudge.Trouble)?.kind == .unread, "an unusable review: \(error)") }
         }
+        put("yes", "interrupted")
+        put(#"{"fixes":[{"n":1,"text":"Hello!"}]}"#, "answer")
+        let partial = try? await EditJudge.proofread(astra, lines, transcript: transcript, fullEffort: true, within: 20)
+        expect(partial == nil, "failed process cannot leave a usable partial correction")
+        put(#"{"structured_output":{"fixes":[{"n":1,"text":"Hello!"}]}}"#, "answer")
+        let interrupted = try? await EditJudge.proofread(opus, lines, transcript: transcript, fullEffort: true, within: 20)
+        expect(interrupted == nil, "an interrupted Claude run cannot supply corrections")
+        put(nil, "interrupted")
         put(nil, "calls")
         for agent in [Agent(mind: .claude, model: opus.model, effort: .ultra), .init(mind: .codex, effort: .ultra), .init(mind: .codex, model: "lamp-1", effort: .ultra),
                       .init(mind: .codex, model: "hidden", effort: .ultra), .init(mind: .codex, model: "unlisted", effort: .ultra), astra] {

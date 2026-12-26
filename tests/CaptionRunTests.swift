@@ -234,6 +234,12 @@ enum CaptionFonts { static func installed(_ name: String) -> Bool { true } }
 
     static func main() async {
         guard NSHomeDirectory().hasPrefix("/tmp") || NSHomeDirectory().hasPrefix("/private/tmp") else { print("Set HOME and CFFIXED_USER_HOME to a folder in /tmp first."); exit(2) }
+        // macOS can share a preference domain between concurrent test executables even with
+        // separate home folders. Override only this process's review choice, including Off.
+        func chooseReview(_ reviewer: CaptionReviewer) {
+            UserDefaults.standard.setVolatileDomain(["captionReviewer": reviewer.rawValue], forName: UserDefaults.argumentDomain)
+        }
+        chooseReview(.off)
         try! Data([0, 1, 2]).write(to: file)
         // The words of the scene, on the sound that begins at frame 96, and on the clip.
         let onVoice = ["\"Hello there.\" 108+25", "\"This is the second line.\" 144+44"], onClip = ["\"Hello there.\" 12+25", "\"This is the second line.\" 48+44"]
@@ -254,13 +260,13 @@ enum CaptionFonts { static func installed(_ name: String) -> Bool { true } }
         }
 
         do {
-            expect(CaptionReviewer.saved == .off && CaptionReviewer.passes == 0, "review defaults off")
+            expect(CaptionReviewer.saved == .off && CaptionReviewer.passes == 0, "review stays off while disabled")
             defer {
-                CaptionReviewer.saved = .off
+                chooseReview(.off)
                 CaptionReviewer.meanwhile = {}
                 SecondOpinion.available = false
             }
-            CaptionReviewer.saved = .chatGPT
+            chooseReview(.chatGPT)
             SecondOpinion.available = true
             let (world, clip, _) = scene()
             world.selection = [clip]
@@ -288,10 +294,34 @@ enum CaptionFonts { static func installed(_ name: String) -> Bool { true } }
             CaptionReviewer.meanwhile = { changed.project = "Other" }
             let moved = await run()
             expect(moved.contains("timeline changed") && new(changed).isEmpty, "a review cannot paste into another project")
+            // A review can take minutes. Someone can put a title in or switch off the provider in the meantime.
+            for line in ["\"Hello there.\"", "\"Hello, there!\""] {
+                let (other, picture, _) = scene()
+                other.selection = [picture]
+                CaptionReviewer.meanwhile = { title(line, 12, on: picture, in: other) }
+                let refused = await run()
+                expect(refused.contains("already has captions") && other.titles.count == 1 && other.deleted.isEmpty && other.pasted == .distantPast, "new captions during a review are protected: \(refused)")
+            }
+            CaptionReviewer.meanwhile = {}
+            for change in [CaptionReviewer.off, .claude] {
+                chooseReview(.chatGPT)
+                let (local, _, _) = scene()
+                let sent = CaptionReviewer.passes
+                Transcriber.meanwhile = { chooseReview(change) }
+                let result = await run()
+                expect(CaptionReviewer.passes == sent && new(local) == onVoice, "changed consent before sending keeps text here: \(result)")
+            }
+            chooseReview(.off)
+            let (startedLocal, _, _) = scene()
+            var pending = CaptionWorkflow()
+            pending.limited = { _ in chooseReview(.chatGPT) }
+            let previous = CaptionReviewer.passes
+            _ = try? await pending.run()
+            expect(CaptionReviewer.saved == .chatGPT && CaptionReviewer.passes == previous && new(startedLocal) == onVoice, "opting in after the shortcut leaves this caption local")
             let (privateRun, _, _) = scene()
             CaptionReviewer.meanwhile = {}
             let passes = CaptionReviewer.passes
-            workflow.rehearsal = file.deletingLastPathComponent().appendingPathComponent("rehearsal")
+            workflow.rehearsal = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("rehearsal")
             let rehearsal = try? await workflow.run()
             expect(rehearsal?.contains("Rehearsed") == true && passes == CaptionReviewer.passes && new(privateRun).isEmpty, "a rehearsal never calls the provider")
         }

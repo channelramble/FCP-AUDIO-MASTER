@@ -625,8 +625,8 @@ enum EditJudge {
         if fullEffort, agent.model != nil, rerouted != nil { throw Trouble(mind: agent.mind, kind: .model) }
         // An empty list means there was nothing to correct. Missing or malformed entries mean the review failed.
         var seen = Set<Int>()
-        guard let items = answer["fixes"] as? [[String: Any]], items.allSatisfy({ item in
-            guard let n = item["n"] as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(),
+        guard answer.count == 1, let items = answer["fixes"] as? [[String: Any]], items.allSatisfy({ item in
+            guard item.count == 2, let n = item["n"] as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(),
                   let number = Int(n.stringValue), (1...lines.count).contains(number), seen.insert(number).inserted,
                   let text = item["text"] as? String else { return false }
             return !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -639,6 +639,8 @@ enum EditJudge {
     static func fixes(from answer: [String: Any], for texts: [String]) -> [Int: String] {
         (answer["fixes"] as? [[String: Any]] ?? []).reduce(into: [:]) { found, item in
             guard let number = numbers(item["n"], upTo: texts.count).first, let text = item["text"] as? String else { return }
+            // Also bound bytes. A long run of combining marks can be a single visible character.
+            guard text.utf8.count <= 2048, !text.unicodeScalars.contains(where: { $0.properties.isBidiControl }) else { return }
             /// The words, without anything that is neither written nor seen.
             func words(_ text: String) -> [String] {
                 text.split(whereSeparator: \.isWhitespace).map { String(String.UnicodeScalarView($0.unicodeScalars.filter { ![.control, .unassigned, .privateUse].contains($0.properties.generalCategory) })) }.filter { !$0.isEmpty }
@@ -650,7 +652,9 @@ enum EditJudge {
                 var result = [Int: String]()
                 for (i, word) in words.enumerated() {
                     let token = word.trimmingCharacters(in: CharacterSet(charactersIn: ".,!?…\"'“”‘’"))
-                    if word.contains("*") || ["[bleep]", "[censored]", "[redacted]"].contains(token.lowercased()) { result[i] = token }
+                    // A dash, colon or apostrophe next to a bleep does not make it a normal word.
+                    let lower = token.lowercased()
+                    if word.contains("*") || ["[bleep]", "[censored]", "[redacted]"].contains(where: { lower.contains($0) }) { result[i] = token }
                 }
                 return result
             }
@@ -658,7 +662,16 @@ enum EditJudge {
             let protected = masks(old)
             guard !new.isEmpty, new != old, masks(new) == protected,
                   abs(new.count - old.count) <= (protected.isEmpty ? max(2, old.count * 2 / 5) : 0) else { return }
-            found[number - 1] = new.joined(separator: " ")
+            // Word count alone lets a completely unrelated sentence replace a caption. Require
+            // at least half the letters and digits across the two readings to match in order.
+            // Case, word breaks and punctuation do not count. Keep the comparison caption-sized.
+            let original = texts[number - 1], corrected = new.joined(separator: " ")
+            guard corrected.count <= max(original.count, CaptionBuilder.maxCharacters + 5),
+                  max(original.count, corrected.count) <= 128 else { return }
+            func spoken(_ line: String) -> String { line.lowercased().filter { $0.isLetter || $0.isNumber } }
+            let before = spoken(original), after = spoken(corrected)
+            guard !after.isEmpty, after.difference(from: before).count * 2 <= before.count + after.count else { return }
+            found[number - 1] = corrected
         }
     }
 
@@ -733,8 +746,10 @@ enum EditJudge {
             throw trouble(.other("Ultra effort requires a Codex model that lists it."))
         }
         guard let tool = tool(mind) else { throw trouble(.gone) }
-        // One that was too slow for `ready` was not looked at yet, and what an old one does with these options is not harmless.
-        var version = standings[mind]?.version
+        // A review can run long after `ready`. If the selected executable disappeared, the fallback
+        // must pass its own version check before it receives the transcript.
+        let previous = standings[mind]
+        var version = previous?.tool == tool ? previous?.version : nil
         if version == nil {
             let said = await words(tool, ["--version"])
             try Task.checkCancellation()
@@ -764,7 +779,7 @@ enum EditJudge {
                 let settings = (try? String(contentsOf: codexHome.appendingPathComponent("config.toml"), encoding: .utf8)) ?? ""
                 if let store = settings.firstMatch(of: #/(?m)^\s*(cli_auth_credentials_store\s*=\s*"\w+")/#) { arguments += ["-c", String(store.1)] }
                 let (status, errors) = try await run(arguments + ["-"])
-                if let answer = object(in: papers.answer) { return (answer, answered(agent.model, beginning: Self.text(of: papers.errors, isStart: true), end: Self.text(of: papers.errors))) }
+                if status == 0, let answer = object(in: papers.answer) { return (answer, answered(agent.model, beginning: Self.text(of: papers.errors, isStart: true), end: Self.text(of: papers.errors))) }
                 throw status == 0 ? trouble(.unread) : failure(status, errors)
             }
 
@@ -778,7 +793,7 @@ enum EditJudge {
                 if let model = agent.model { arguments += ["--model", model] }
                 let (status, errors) = try await run(arguments, more: more)
                 guard let object = object(in: papers.output) else { throw failure(status, errors) }
-                if let answer = object["structured_output"] as? [String: Any] { return (answer, answered(agent.model, object["modelUsage"])) }
+                if status == 0, object["is_error"] as? Bool != true, let answer = object["structured_output"] as? [String: Any] { return (answer, answered(agent.model, object["modelUsage"])) }
                 // Its troubles come as an answer in words. Without one, what it wrote is an answer in the wrong form.
                 guard object["is_error"] as? Bool == true, (object["subtype"] as? String)?.contains("structured_output") != true else { throw trouble(.unread) }
                 throw failure(0, object["result"] as? String ?? (object["errors"] as? [String])?.last ?? "")
@@ -831,6 +846,7 @@ enum EditJudge {
 
     /// Starts a tool and waits for it to end. Gives its exit status. It is stopped when the time is up, or with the task.
     private static func launch(_ tool: URL, _ arguments: [String], more: [String: String] = [:], in room: URL, input: URL?, output: URL, errors: URL, within seconds: Double) async throws -> Int32 {
+        try Task.checkCancellation()
         for file in [output, errors] { FileManager.default.createFile(atPath: file.path, contents: nil) }
         let files = try input.map { [try FileHandle(forReadingFrom: $0)] } ?? [], outputs = try [output, errors].map { try FileHandle(forWritingTo: $0) }
         let process = Process()
