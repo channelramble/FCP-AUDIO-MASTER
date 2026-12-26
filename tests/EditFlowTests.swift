@@ -2122,6 +2122,34 @@ final class Host: NSObject, NSApplicationDelegate {
         func names(_ found: [EditReviews.Last]) -> [String] { found.map(\.folder.lastPathComponent) }
         func clear() { try? FileManager.default.removeItem(at: reviews.folder) }
 
+        // Expire our own old files, leaving any other material and linked folders alone.
+        do {
+            let files = FileManager.default
+            let expired = try keep(800, key: key), fresh = try keep(799, key: key), mixed = try keep(798)
+            let loose = reviews.folder.appendingPathComponent("notes.txt")
+            let extra = mixed.appendingPathComponent("my translation.txt")
+            let other = reviews.folder.appendingPathComponent("tech-examples")
+            try files.createDirectory(at: other, withIntermediateDirectories: true)
+            for item in [loose, extra, other.appendingPathComponent("cut.json")] {
+                try Data("mine".utf8).write(to: item)
+            }
+            for dir in [expired, fresh, mixed, other] {
+                for item in try files.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) + [dir] {
+                    try files.setAttributes([.modificationDate: ago(800)], ofItemAtPath: item.path)
+                }
+            }
+            try files.setAttributes([.modificationDate: ago(800)], ofItemAtPath: loose.path)
+            try touch(fresh, 2)
+            let linked = reviews.folder.appendingPathComponent("tech-\(UUID().uuidString)-20200101-000000-000")
+            try files.createSymbolicLink(at: linked, withDestinationURL: other)
+            reviews.tidy()
+            expect(!files.fileExists(atPath: expired.path) && !files.fileExists(atPath: mixed.appendingPathComponent("timeline.archive").path), "stale picks and their timeline copies expire")
+            expect(files.fileExists(atPath: fresh.appendingPathComponent("changes.json").path), "a recent change keeps old picks")
+            expect([extra, loose, other.appendingPathComponent("cut.json"), linked].allSatisfy { files.fileExists(atPath: $0.path) },
+                   "cleanup leaves notes, unrelated folders and links alone")
+            clear()
+        }
+
         // A cut has the same name for the same stretches that can be heard, whatever else was done to them.
         var other = made
         other.shoot.recordings[0].settings = [(0, EditSetting(volume: -6))]

@@ -583,7 +583,7 @@ import AVFoundation
         func age(_ file: URL, days: Double) throws { try files.setAttributes([.modificationDate: Date().addingTimeInterval(-days * 86_400)], ofItemAtPath: file.path) }
         func ours(_ ending: String = "") -> String { "fcp-toolkit-\(UUID().uuidString)\(ending)" }
         let former = "fcp-audio-master-\(UUID().uuidString)"
-        let left = [ours(".wav"): 2.0, ours(".json"): 2, ours(): 2, former + ".wav": 2, former: 2], stay = [ours(".wav"): 0.5, ours(): 0.5, "holiday.wav": 90, "fcp-toolkit-notes": 90, "fcp-audio-master-notes": 90, "fcp-audio-master-\(UUID().uuidString).wav": 0.5, "\(UUID().uuidString).wav": 90]
+        let left = [ours(".wav"): 2.0, ours(".json"): 2, ours(): 2, former + ".wav": 2, former: 2], stay = [ours("-notes.txt"): 90, ours(".wav.bak"): 90, ours(".wav"): 0.5, ours(): 0.5, "holiday.wav": 90, "fcp-toolkit-notes": 90, "fcp-audio-master-notes": 90, "fcp-audio-master-\(UUID().uuidString).wav": 0.5, "\(UUID().uuidString).wav": 90]
         for (name, days) in left.merging(stay, uniquingKeysWith: { $1 }) {
             let place = Transcriber.folder.appendingPathComponent(name)
             if name.contains(".") { try Data("x".utf8).write(to: place) } else {
@@ -592,9 +592,14 @@ import AVFoundation
             }
             try age(place, days: days)
         }
+        let notes = kept.appendingPathComponent("index.txt"), examples = kept.appendingPathComponent("examples.json")
+        try files.createDirectory(at: examples, withIntermediateDirectories: false)
+        try Data("notes".utf8).write(to: notes)
+        for path in [notes, examples] { try age(path, days: 31) }
         try age(file("one"), days: 31)
         try age(file("half"), days: 29)
         EditListener.tidy(kept, temporary: Transcriber.folder)
+        expect([notes, examples].allSatisfy { files.fileExists(atPath: $0.path) }, "ignore unrelated cache files and directories")
         expect(!files.fileExists(atPath: file("one").path) && files.fileExists(atPath: file("half").path) && files.fileExists(atPath: file("both").path), "what was heard more than a month ago is forgotten, and only that")
         expect(names(in: Transcriber.folder) == Set(stay.keys), "what is old and ours goes, and nothing else: \(names(in: Transcriber.folder)), not \(stay.keys.sorted())")
         for name in stay.keys { try? files.removeItem(at: Transcriber.folder.appendingPathComponent(name)) }

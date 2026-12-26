@@ -473,16 +473,27 @@ enum EditListener {
     /// the helper is ended in the middle: sound for the recognizers, a hundred megabytes for every hour, and the folder with the
     /// transcript.
     static func tidy(_ folder: URL = cache, days: Double = 30, temporary: URL = Transcriber.folder) {
-        func clean(_ folder: URL, days: Double, _ isOurs: (String) -> Bool) {
-            for file in (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.contentModificationDateKey])) ?? [] where isOurs(file.lastPathComponent) {
-                let date = (try? file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? Date()
-                if Date().timeIntervalSince(date) > days * 86400 { try? FileManager.default.removeItem(at: file) }
+        func clean(_ folder: URL, days: Double, _ isOurs: (String, FileAttributeType) -> Bool) {
+            let files = FileManager.default, cutoff = Date().addingTimeInterval(-days * 86400)
+            for name in (try? files.contentsOfDirectory(atPath: folder.path)) ?? [] {
+                guard name.hasPrefix("fcp-") || name.hasSuffix(".json") else { continue }
+                let file = folder.appendingPathComponent(name, isDirectory: false)
+                guard let info = try? files.attributesOfItem(atPath: file.path),
+                      let type = info[.type] as? FileAttributeType, isOurs(name, type),
+                      let date = info[.modificationDate] as? Date, date < cutoff else { continue }
+                if type == .typeDirectory { try? files.removeItem(at: file) }
+                else { unlink(file.path) }
             }
         }
-        clean(folder, days: days) { _ in true }
-        // The helper names all of these alike, and did so under its former name. Nothing else in there is its own to remove.
-        clean(temporary, days: 1) { file in
-            ["fcp-toolkit-", "fcp-audio-master-"].contains { file.hasPrefix($0) && UUID(uuidString: String(file.dropFirst($0.count).prefix(36))) != nil }
+        clean(folder, days: days) { $1 == .typeRegular && $0.hasSuffix(".json") }
+        // This is the shared temporary folder. Require the entire name and the expected kind,
+        // so a copy with a suffix or a folder named after a sound is never removed.
+        clean(temporary, days: 1) { file, type in
+            guard let prefix = ["fcp-toolkit-", "fcp-audio-master-"].first(where: { file.hasPrefix($0) }) else { return false }
+            let rest = file.dropFirst(prefix.count)
+            guard UUID(uuidString: String(rest.prefix(36))) != nil else { return false }
+            let suffix = rest.dropFirst(36)
+            return type == .typeDirectory ? suffix.isEmpty : type == .typeRegular && (suffix == ".wav" || suffix == ".json")
         }
     }
 }

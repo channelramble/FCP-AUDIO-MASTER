@@ -102,7 +102,7 @@ struct EditReviews {
 
     var folder = Toolkit.support.appendingPathComponent("reviews", isDirectory: true)
 
-    private enum Part { static let kept = "cut.json", changes = "changes.json", unread = "changes-unread.json", about = "about.json", timeline = "timeline.archive", heard = "heard.json" }
+    private enum Part { static let kept = "cut.json", changes = "changes.json", unread = "changes-unread.json", about = "about.json", timeline = "timeline.archive", heard = "heard.json", proof = "proofreading.json" }
 
     // MARK: Names
 
@@ -142,7 +142,7 @@ struct EditReviews {
             checked = saved.checked
         }
 
-        private static func path(_ folder: URL) -> URL { folder.appendingPathComponent("proofreading.json") }
+        private static func path(_ folder: URL) -> URL { folder.appendingPathComponent(Part.proof) }
 
         private func key(_ line: EditJudge.Line) -> String {
             stamp("\(line.recording) \(line.second.bitPattern) \(line.text)")
@@ -421,11 +421,25 @@ struct EditReviews {
 
     /// Forgets the cuts that nobody has opened or changed for a month.
     func tidy(days: Double = 30) {
-        for place in (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? [] {
-            let dates = [Part.kept, Part.changes].compactMap { (try? FileManager.default.attributesOfItem(atPath: place.appendingPathComponent($0).path))?[.modificationDate] as? Date }
-            // One that is being written has no file with a date yet.
-            let date = dates.max() ?? (try? FileManager.default.attributesOfItem(atPath: place.path))?[.modificationDate] as? Date ?? Date()
-            if Date().timeIntervalSince(date) > days * 86400 { try? FileManager.default.removeItem(at: place) }
+        let files = FileManager.default, cutoff = Date().addingTimeInterval(-days * 86400)
+        let names: Set<String> = [Part.kept, Part.changes, Part.unread, Part.about, Part.timeline, Part.heard, Part.proof]
+        let timestamp = #"[0-9]{8}-[0-9]{6}-[0-9]{3}"#
+        for place in places() {
+            // A real cut is named with a recording key or UUID and the time it was made.
+            // Never walk a link or recursively delete a folder containing the editor's notes.
+            let name = String(place.lastPathComponent.drop { $0 != "-" }.dropFirst())
+            guard name.range(of: #"^([a-f0-9]{24}|[A-Fa-f0-9-]{36})-"# + timestamp + "$", options: .regularExpression) != nil,
+                  let info = try? files.attributesOfItem(atPath: place.path), info[.type] as? FileAttributeType == .typeDirectory else { continue }
+            let dates = [Part.kept, Part.changes, Part.unread, Part.proof].compactMap {
+                (try? files.attributesOfItem(atPath: place.appendingPathComponent($0).path))?[.modificationDate] as? Date
+            }
+            guard let date = dates.max() ?? info[.modificationDate] as? Date, date < cutoff else { continue }
+            for entry in (try? files.contentsOfDirectory(atPath: place.path)) ?? [] {
+                guard names.contains(entry) || entry.range(of: #"^made-([a-f0-9]{12}|"# + timestamp + #")\.json$"#, options: .regularExpression) != nil else { continue }
+                let file = place.appendingPathComponent(entry, isDirectory: false)
+                if (try? files.attributesOfItem(atPath: file.path)[.type] as? FileAttributeType) == .typeRegular { unlink(file.path) }
+            }
+            rmdir(place.path)
         }
     }
 }

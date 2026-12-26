@@ -903,6 +903,16 @@ import AVFoundation
             try rest.write(to: tone.file)
             expect(EditDress.tone(in: library, defaults: defaults, folder: own) == tone, "a damaged one of \(rest.count) bytes is made again")
         }
+        // A tone linked to a disconnected drive is neither damaged nor ours to replace.
+        let away = own.appendingPathComponent("external.wav")
+        try files.moveItem(at: tone.file, to: away)
+        try files.createSymbolicLink(atPath: tone.file.path, withDestinationPath: "unplugged.wav")
+        expect(EditDress.tone(in: library, defaults: defaults, folder: own) == nil &&
+               (try? files.destinationOfSymbolicLink(atPath: tone.file.path)) == "unplugged.wav", "do not replace the editor's offline tone")
+        try files.moveItem(at: away, to: own.appendingPathComponent("unplugged.wav"))
+        expect(EditDress.tone(in: library, defaults: defaults, folder: own) == tone, "the linked tone is usable after reconnecting")
+        try files.removeItem(at: tone.file)
+        try files.moveItem(at: own.appendingPathComponent("unplugged.wav"), to: tone.file)
         // The editor's own, by name. One that is not there, or no sound, gives way to the made one.
         try EditDress.beep(seconds: 1, rate: 44100).write(to: media[0].appendingPathComponent("Censor Beep.wav"))
         try Data("no sound".utf8).write(to: media[0].appendingPathComponent("broken.wav"))
